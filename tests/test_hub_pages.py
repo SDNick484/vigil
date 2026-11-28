@@ -135,3 +135,37 @@ def test_hub_pages_404_on_a_local_vigil(web_client: TestClient) -> None:
 @pytest.mark.parametrize("path", ["/sessions/x", "/usage"])
 def test_local_pages_stay_404_on_hub(hub_client_for: ClientFor, path: str) -> None:
     assert hub_client_for(FULL).get(path).status_code == 404
+
+
+def test_hub_marks_background_and_terminal_sessions(hub_client_for: ClientFor) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP, status="background")[0]
+    client = hub_client_for(FULL)
+    attach = f"claude attach {first['id'][:8]}"
+    listing = client.get("/").text
+    assert 'class="session live-background"' in listing
+    assert f'class="copy" data-copy="{attach}">Copy attach</button>' in listing
+    html = page(client, "laptop", first)
+    assert "Running in the background on laptop." in html
+    assert f"<code>{attach}</code>" in html
+    assert html.index("callout live-background") < html.index("Resume on laptop")
+
+    push(hub_client_for, "laptop", PUSH_LAPTOP, status="running", open_url=LINK)
+    listing = client.get("/").text
+    assert 'class="session live-running"' in listing
+    assert ">in terminal</span>" in listing
+    html = page(client, "laptop", first)
+    assert "Open in a terminal window on laptop." in html
+    assert "join it from the link below" in html
+    assert "claude attach" not in html.split("<script>")[0]
+
+
+def test_hub_stale_background_session_offers_no_attach(
+    hub_app: FastAPI, hub_client_for: ClientFor
+) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP, status="background")[0]
+    store = hub_app.state.vigil.hub
+    assert isinstance(store, HubStore)
+    store._clock = lambda: datetime.now(UTC) + timedelta(seconds=181)
+    client = hub_client_for(FULL)
+    assert "claude attach" not in client.get("/").text.split("<script>")[0]
+    assert 'class="callout' not in page(client, "laptop", first)

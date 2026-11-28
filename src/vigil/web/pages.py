@@ -12,6 +12,7 @@ in `static/`) only adds the live search filter and the inline results of Resume 
 edits. Viewing works without JavaScript. The state-changing POSTs are the ones in `vigil.web.api`.
 """
 
+import shlex
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -44,7 +45,7 @@ from vigil.peers import (
     review_from_dict,
     with_machine,
 )
-from vigil.resume import TERMINAL_ALLOWED
+from vigil.resume import TERMINAL_ALLOWED, attach_argv
 from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock
 from vigil.review.store import list_reviews
 from vigil.serialize import apply_status, display_name
@@ -146,6 +147,15 @@ def is_active(row: SessionRow) -> bool:
 
 
 templates.env.globals["is_active"] = is_active
+
+
+def attach_command(row: SessionRow) -> str:
+    """The command that reattaches a terminal to `row` while it runs in the background, on the
+    machine that runs it."""
+    return shlex.join(attach_argv(row.session_id))
+
+
+templates.env.globals["attach_command"] = attach_command
 
 
 @dataclass(frozen=True)
