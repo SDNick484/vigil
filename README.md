@@ -797,10 +797,10 @@ clone of this repository, as root (`--dry-run` prints what it would do and chang
 It creates the system user `vigil`; `/etc/vigil` (root:vigil, 0750) with a placeholder
 `config.toml` copied from `config.example.toml` when there is none; `/var/lib/vigil` (vigil, 0700)
 for the data; and `/etc/init.d/vigil`, which runs `vigil serve` as `vigil` with
-`XDG_CONFIG_HOME=/etc` and `XDG_DATA_HOME=/var/lib`. Run it again to upgrade: it replaces the code
-and keeps the config and the data. `--from` takes another checkout or a pip requirement, e.g.
-`--from 'vigil-sessions @ git+https://github.com/SDNick484/vigil'`. It does not start anything.
-Edit the config first (below), then:
+`XDG_CONFIG_HOME=/etc` and `XDG_DATA_HOME=/var/lib`. Run it again to upgrade: it replaces the code,
+keeps the config and the data, and restarts the service if it is running. `--from` takes another checkout or a pip requirement, e.g.
+`--from 'vigil-sessions @ git+https://github.com/SDNick484/vigil'`. A first install starts
+nothing. Edit the config first (below), then:
 
     rc-update add vigil default
     rc-service vigil start

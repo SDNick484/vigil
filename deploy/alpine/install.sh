@@ -22,7 +22,8 @@ usage() {
 Usage: sh install.sh [options]
 
 Installs vigil as an OpenRC service run by the system user "vigil". Running it again upgrades
-the code and keeps /etc/vigil/config.toml and everything in /var/lib/vigil.
+the code, keeps /etc/vigil/config.toml and everything in /var/lib/vigil, and restarts the
+service if it is running.
 
 Options:
   --from SPEC    what to install: a folder holding a vigil checkout, or a pip requirement
@@ -144,6 +145,30 @@ install_files() {
     fi
 }
 
+# An upgrade of a hub that is running: restart it, or it keeps serving the old code (with the new
+# templates, which can fail every page). A first install starts nothing, and neither does a
+# staging tree (ROOT), whose service is not the one running here.
+restart_if_running() {
+    RESTARTED=0
+    [ -z "$ROOT" ] || return 0
+    if [ "$DRY_RUN" = 1 ]; then
+        say "would run: rc-service vigil restart (if it is running)"
+        return 0
+    fi
+    if rc-service vigil status >/dev/null 2>&1; then
+        run rc-service vigil restart
+        RESTARTED=1
+    fi
+}
+
+upgraded() {
+    emit <<EOF2
+
+vigil is upgraded in $PREFIX_DIR and restarted, with the existing config and data.
+Check it: curl -s 127.0.0.1:7787/api/v1/health
+EOF2
+}
+
 next_steps() {
     emit <<EOF2
 
@@ -174,7 +199,12 @@ main() {
     install_python
     install_vigil
     install_files
-    next_steps
+    restart_if_running
+    if [ "$RESTARTED" = 1 ]; then
+        upgraded
+    else
+        next_steps
+    fi
 }
 
 main "$@"
