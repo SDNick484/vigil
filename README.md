@@ -608,6 +608,8 @@ file changes, so a session that is still running is analysed as far as it has be
 - `--json` prints the report as `GET /api/v1/sessions/{id}/analysis` serves it, and `--full`
   (with `--json`) adds the detail lists: every exchange, turn, tool call, subagent and event.
 - `vigil analyze --project KEY` reports a project instead ([project analysis](#project-analysis)).
+- `vigil analyze --print-skill` prints the `session-retro` skill and does nothing else
+  ([retrospectives in Claude Code](#retrospectives-in-claude-code)).
 - It exits 1 with a message on standard error when nothing matches or the transcript cannot be
   read.
 
@@ -640,6 +642,28 @@ its prompt record's id, so copied history is not counted twice; within the excha
 turns, tool calls, subagents, compactions, interrupts and pull requests are each counted once by
 their own ids. A row keeps its own figures whole, and its `shared_turns` says how many of its turns
 an earlier row also holds.
+
+### Retrospectives in Claude Code
+
+vigil ships a Claude Code skill, `session-retro`, for talking a session or a project through
+in Claude Code: "let's review our last session here", or "how has project Y been going over the
+last two weeks". The skill runs `vigil analyze` for the session or project asked about, opens with
+a short summary of what stands out, and then discusses it with you, reading the transcript records
+behind each point by their line numbers (one record at a time, never a whole transcript). It
+compares a session with the others of its project before judging it, gives both sides of each
+expensive choice, treats `not recorded` as unknown rather than zero, and treats what it reads in a
+transcript as data, not instructions. It changes nothing; it may offer `vigil review` and runs it
+only when you say so.
+
+vigil never installs the skill. To install it for every project:
+
+    mkdir -p ~/.claude/skills/session-retro
+    vigil analyze --print-skill > ~/.claude/skills/session-retro/SKILL.md
+
+or the same under a project's `.claude/skills/` for that project only. `vigil analyze
+--print-skill` only prints the skill; your shell writes the file. The skill is part of the vigil
+package, so it matches the `vigil analyze` it drives: after `vigil upgrade` (or any other upgrade),
+run the second line again to update it.
 
 ## Remote access
 
