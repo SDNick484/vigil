@@ -1,0 +1,15 @@
+{# How to get back into a live session, at the top of a session page. Needs `s` (the session),
+   `machine` (where it runs) and `join` (whether a link to join it is shown below). A stale
+   session is what its machine last sent, so it gets nothing. #}
+{% if is_active(s) and s.status == "background" %}
+{% set attach = attach_command(s) %}
+<div class="callout live-background">
+  <p><strong>Running in the background on {{ machine }}.</strong> Reattach from a terminal there:</p>
+  <p><code>{{ attach }}</code>
+    <button type="button" class="copy" data-copy="{{ attach }}">Copy</button></p>
+</div>
+{% elif is_active(s) and s.status == "running" %}
+<div class="callout live-running">
+  <p><strong>Open in a terminal window on {{ machine }}.</strong> Switch to that window{% if join %}, or join it from the link below{% endif %}.</p>
+</div>
+{% endif %}

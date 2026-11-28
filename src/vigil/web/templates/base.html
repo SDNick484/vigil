@@ -133,6 +133,7 @@
       var code = button.parentElement ? button.parentElement.querySelector("code") : null;
       function select() {
         if (!code) return;
+        code.hidden = false;  // a row's Copy attach keeps its command hidden until it is needed
         var range = document.createRange();
         range.selectNodeContents(code);
         var selection = window.getSelection();

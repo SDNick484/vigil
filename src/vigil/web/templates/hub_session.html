@@ -16,6 +16,7 @@
 <section>
   <h2>Continue</h2>
   {% if row.stale %}<p class="result refused">{{ row.machine }} last seen {{ last_seen|when }}; this is what it last sent.</p>{% endif %}
+  {% with s = row, machine = row.machine, join = row.open_url %}{% include "_live_callout.html" %}{% endwith %}
   {% if row.open_url %}<p><a class="open" href="{{ row.open_url }}" rel="noopener">Join the running session</a></p>{% endif %}
   {% if row.remote_url and row.remote_url != row.open_url %}
   <p><a href="{{ row.remote_url }}" rel="noopener">Last Remote Control link</a>

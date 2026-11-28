@@ -496,3 +496,34 @@ def test_detail_shows_token_panel(vigil_env: VigilEnv, web_client: TestClient) -
     # No panel when the transcript cannot be read, or for a session without usage.
     sql(vigil_env, "UPDATE sessions SET transcript_path = '/nonexistent.jsonl' WHERE 1")
     assert "Where the tokens went" not in web_client.get(f"/sessions/{NAMED}").text
+
+
+def test_live_rows_say_terminal_or_background(web_client: TestClient) -> None:
+    make_live(web_client, {NAMED: "background", FORKED: "interactive"})
+    page = web_client.get("/").text
+    background = row_html(page, f"row-{NAMED}")
+    assert 'class="session live-background"' in background
+    assert ">background · attachable</span>" in background
+    assert f"<code hidden>claude attach {NAMED[:8]}</code>" in background
+    assert f'class="copy" data-copy="claude attach {NAMED[:8]}">Copy attach</button>' in background
+    terminal = row_html(page, f"row-{FORKED}")
+    assert 'class="session live-running"' in terminal
+    assert ">in terminal</span>" in terminal
+    assert "claude attach" not in terminal
+    idle = row_html(page, f"row-{PLAIN}")
+    assert "live-" not in idle and "claude attach" not in idle
+
+
+def test_detail_callout_says_how_to_get_back_in(web_client: TestClient) -> None:
+    assert 'class="callout' not in web_client.get(f"/sessions/{NAMED}").text
+    make_live(web_client, {NAMED: "background", FORKED: "interactive"})
+    detail = web_client.get(f"/sessions/{NAMED}").text
+    callout = detail[detail.index('class="callout live-background"') : detail.index("</div>")]
+    assert "Running in the background on " in callout
+    assert f"<code>claude attach {NAMED[:8]}</code>" in callout
+    assert f'class="copy" data-copy="claude attach {NAMED[:8]}">Copy</button>' in callout
+    assert detail.index("callout live-background") < detail.index('id="command"')
+    detail = web_client.get(f"/sessions/{FORKED}").text
+    assert 'class="callout live-running"' in detail
+    assert "Open in a terminal window on " in detail
+    assert "claude attach" not in detail.split("<script>")[0]
