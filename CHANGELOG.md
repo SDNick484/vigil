@@ -48,6 +48,7 @@ All notable changes to this project are recorded here, in the style of
 - Live sessions stand out on the sessions lists and session pages, local and hub: green "background · attachable" with a Copy attach button (`claude attach <job id>`), amber "in terminal", and a box on the session page saying how to get back in.
 - Analysis core (`vigil.analysis`): turns, prompts, exchanges and tool calls read from a transcript, with handmade fixtures.
 - Session analysis report: summary and detail, with subagents, hooks, permissions, compactions and pull request links; content-free by test.
+- Analysis reports are cached per session in the index, keyed on the transcript's and subagent files' size and modification time.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.
