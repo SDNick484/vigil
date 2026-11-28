@@ -513,3 +513,11 @@ def test_hostile_names(claude_home: Path) -> None:
     assert "x" * 201 not in text
     assert report["call_list"][0]["tool"] == "mcp__[31m" + "x" * 191
     assert list(report["mcp"]) == ["[31m" + "x" * 191]  # from the cleaned tool name
+
+
+def test_call_skill(report: dict[str, Any]) -> None:
+    """A `Skill` call carries the skill it invoked (the project report counts invocations in a
+    window from it); every other call has none."""
+    skills = {call["n"]: call["skill"] for call in report["call_list"] if call["skill"]}
+    assert skills == {6: "fixture-skill"}
+    assert report["call_list"][5]["tool"] == "Skill"

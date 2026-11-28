@@ -162,3 +162,89 @@ def test_session_analysis_scopes(vigil_env: VigilEnv, analysis_home: Path, tmp_p
             assert response.status_code == 403, path
             assert response.json() == {"detail": "needs scope read"}
         assert remote.get(url(), headers=bearer()).json()["session_id"] == MAIN
+
+
+# `GET /api/v1/analysis` (analysis plan, Task 10).
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+import vigil.web.analysis  # noqa: E402
+from vigil.analysis import check_report, project_report  # noqa: E402
+
+REPO = "/home/user/src/retro-repo"
+"""The analysis fixtures' project key."""
+
+
+def test_project_analysis(client: TestClient, vigil_env: VigilEnv) -> None:
+    response = client.get("/api/v1/analysis", params={"project": REPO, "since": "2026-11-01"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["format"] == FORMAT
+    assert (body["project_key"], body["project_label"]) == (REPO, "retro-repo")
+    assert [row["session_id"] for row in body["sessions"]] == [
+        MAIN,
+        "55555555-5555-4555-8555-555555555555",
+    ]
+    assert body["totals"]["turns"]["total"] == 18
+    assert check_report(body) == []
+    conn = connect(vigil_env.index)
+    try:
+        assert body == project_report(conn, REPO, datetime(2026, 11, 1, tzinfo=UTC))
+    finally:
+        conn.close()
+    # A time with an offset, and one without (taken as UTC), clip the window alike.
+    for since in ("2026-11-20T11:41:40+01:00", "2026-11-20T10:41:40"):
+        clipped = client.get("/api/v1/analysis", params={"project": REPO, "since": since}).json()
+        assert [row["session_id"] for row in clipped["sessions"]] == [
+            "55555555-5555-4555-8555-555555555555"
+        ]
+        assert clipped["since"].startswith("2026-11-20T10:41:40")
+
+
+def test_project_analysis_until(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/analysis",
+        params={"project": REPO, "since": "2026-11-01", "until": "2026-11-20T10:01:39Z"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["totals"]["turns"]["total"] == 9
+
+
+def test_project_analysis_unknown(client: TestClient) -> None:
+    response = client.get("/api/v1/analysis", params={"project": "/nowhere"})
+    assert response.status_code == 404
+    assert response.json() == {"detail": "no project /nowhere"}
+    # A label is not a key here.
+    assert client.get("/api/v1/analysis", params={"project": "retro-repo"}).status_code == 404
+
+
+def test_project_analysis_422(client: TestClient) -> None:
+    response = client.get(
+        "/api/v1/analysis",
+        params={"project": REPO, "since": "2026-11-20", "until": "2026-11-19"},
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "until is before since"}
+    assert client.get("/api/v1/analysis").status_code == 422  # project is required
+    bad = client.get("/api/v1/analysis", params={"project": REPO, "since": "14d"})
+    assert bad.status_code == 422  # the API takes ISO 8601 only
+
+
+def test_project_analysis_default_since(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
+    monkeypatch.setattr(vigil.web.analysis, "_now", lambda: now)
+    body = client.get("/api/v1/analysis", params={"project": REPO}).json()
+    assert datetime.fromisoformat(body["since"]) == now - timedelta(days=14)
+    assert body["until"] is None
+    assert len(body["sessions"]) == 2
+    monkeypatch.setattr(vigil.web.analysis, "_now", lambda: now + timedelta(days=30))
+    later = client.get("/api/v1/analysis", params={"project": REPO}).json()
+    assert later["sessions"] == []
+
+
+def test_project_analysis_not_on_a_hub(hub_client_for: Callable[..., TestClient]) -> None:
+    for token in (FULL, READ):
+        response = hub_client_for(token).get("/api/v1/analysis", params={"project": REPO})
+        assert response.status_code == 404
+        assert response.json() == {"detail": "not available on a hub"}

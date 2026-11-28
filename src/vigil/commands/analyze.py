@@ -3,9 +3,12 @@ steering, failures and outcomes), without their content (`vigil.analysis`).
 
     vigil analyze ID [--full] [--json]
     vigil analyze --last [--cwd PATH] [--exclude ID]... [--full] [--json]
+    vigil analyze --project KEY [--since WHEN] [--until WHEN] [--json]
+    vigil analyze --project --cwd PATH [--since WHEN] [--until WHEN] [--json]
 
-`--json` prints the report as `GET /api/v1/sessions/{id}/analysis` serves it, and `--full` adds
-the detail lists. Without `--json`, a plain-text summary (`vigil.analysis.render`). The command
+`--json` prints the report as `GET /api/v1/sessions/{id}/analysis` (or, for a project,
+`GET /api/v1/analysis`) serves it, and `--full` adds a session's detail lists. Without `--json`,
+plain text (`vigil.analysis.render`). The command
 opens the index and scans, like the other reading commands; it does not need `vigil serve`.
 """
 
@@ -15,12 +18,15 @@ import os
 import sqlite3
 import sys
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
-from vigil.analysis import load_report, summary_of
-from vigil.analysis.render import render_session
+from vigil.analysis import load_report, project_report, summary_of
+from vigil.analysis.project import DEFAULT_SINCE, parse_when
+from vigil.analysis.records import clean_name
+from vigil.analysis.render import render_project, render_session
 from vigil.commands import find_session, open_index
 from vigil.config import Config
-from vigil.index.queries import SessionRow, list_sessions
+from vigil.index.queries import SessionRow, list_projects, list_sessions
 from vigil.projects import project_for
 
 _ALL_ROWS = 1_000_000_000
@@ -68,8 +74,19 @@ def pick_last(
 
 def _misused(args: argparse.Namespace) -> str | None:
     """Why the options given do not go together, beyond what argparse checks; None when they do."""
-    if args.last is False and (args.cwd is not None or args.exclude):
-        return "--cwd and --exclude go with --last"
+    project = args.project is not None
+    if args.cwd is not None and not (args.last or project):
+        return "--cwd goes with --last or --project"
+    if args.exclude and not args.last:
+        return "--exclude goes with --last"
+    if (args.since is not None or args.until is not None) and not project:
+        return "--since and --until go with --project"
+    if project and args.full:
+        return "--full adds a session's detail lists; a project report has none"
+    if project and args.project and args.cwd is not None:
+        return "--project takes a KEY or --cwd PATH, not both"
+    if project and not args.project and args.cwd is None:
+        return "--project needs a KEY, or --cwd PATH for the project that folder belongs to"
     if args.full and not args.json:
         return "--full adds the detail lists to --json; use both"
     return None
@@ -88,11 +105,19 @@ class AnalyzeCommand:
         target.add_argument(
             "--last", action="store_true", help="the session with the newest activity"
         )
+        target.add_argument(
+            "--project",
+            metavar="KEY",
+            nargs="?",
+            const="",
+            help="a project's sessions side by side: a project key, or a label only one project "
+            "has (any case); with no KEY, the project --cwd belongs to",
+        )
         parser.add_argument(
             "--cwd",
             metavar="PATH",
             help="with --last: only sessions in this folder (made absolute, not resolved), else "
-            "the newest of the project it belongs to",
+            "the newest of the project it belongs to; with --project: that project",
         )
         parser.add_argument(
             "--exclude",
@@ -100,6 +125,15 @@ class AnalyzeCommand:
             action="append",
             default=[],
             help="with --last: leave this session out (a full id or a unique prefix; repeatable)",
+        )
+        parser.add_argument(
+            "--since",
+            metavar="WHEN",
+            help=f"with --project: the window's start, 14d, 36h or an ISO 8601 date or time "
+            f"(default {DEFAULT_SINCE})",
+        )
+        parser.add_argument(
+            "--until", metavar="WHEN", help="with --project: the window's end (default now)"
         )
         parser.add_argument("--full", action="store_true", help="with --json: add the detail lists")
         parser.add_argument("--json", action="store_true", help="print JSON, as the API serves it")
@@ -110,6 +144,8 @@ class AnalyzeCommand:
             print(f"vigil analyze: {problem}", file=sys.stderr)
             return 2
         cwd = os.path.abspath(args.cwd) if args.cwd is not None else None
+        if args.project is not None:
+            return _run_project(args, config, cwd)
         conn = open_index(config)
         try:
             if args.last:
@@ -146,3 +182,58 @@ class AnalyzeCommand:
 
 
 COMMAND = AnalyzeCommand()
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def resolve_project(conn: sqlite3.Connection, text: str) -> tuple[str | None, list[str]]:
+    """The project key `text` names: a key exactly, else the one project whose label equals it
+    regardless of case. `(None, keys)` when the label is ambiguous, `(None, [])` when nothing
+    matches."""
+    projects = list_projects(conn)
+    if any(project.project_key == text for project in projects):
+        return text, []
+    folded = text.casefold()
+    keys = [project.project_key for project in projects if project.label.casefold() == folded]
+    return (keys[0], []) if len(keys) == 1 else (None, keys)
+
+
+def _run_project(args: argparse.Namespace, config: Config, cwd: str | None) -> int:
+    """`vigil analyze --project`: the window parsed (a bad one is exit 2, like a usage error),
+    the project resolved, its report printed; exit 1 when there is no such project."""
+    now = _now()
+    try:
+        since = parse_when(args.since if args.since is not None else DEFAULT_SINCE, now)
+        until = parse_when(args.until, now) if args.until is not None else None
+    except ValueError as error:
+        print(f"vigil analyze: {error}", file=sys.stderr)
+        return 2
+    if until is not None and until < since:
+        print("vigil analyze: --until is before --since", file=sys.stderr)
+        return 2
+    conn = open_index(config)
+    try:
+        if args.project:
+            key, ambiguous = resolve_project(conn, args.project)
+            asked = f"project {args.project!r}"
+        else:
+            key, ambiguous = project_for(cwd)[0], []
+            asked = f"project {key!r} (the project of {cwd})"
+        if ambiguous:
+            listed = ", ".join(clean_name(found) for found in ambiguous)
+            print(
+                f"vigil: more than one project is labelled {args.project!r}; give its key: "
+                f"{listed}",
+                file=sys.stderr,
+            )
+            return 1
+        report = project_report(conn, key, since, until) if key is not None else None
+    finally:
+        conn.close()
+    if report is None:
+        print(f"vigil: no {asked} to analyze", file=sys.stderr)
+        return 1
+    print(json.dumps(report, indent=2) if args.json else render_project(report))
+    return 0

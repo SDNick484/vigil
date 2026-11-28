@@ -51,6 +51,7 @@ All notable changes to this project are recorded here, in the style of
 - Analysis reports are cached per session in the index, keyed on the transcript's and subagent files' size and modification time.
 - `vigil analyze ID|--last [--cwd PATH] [--exclude ID] [--full] [--json]` and `GET /api/v1/sessions/{id}/analysis`: what a session's transcript records, without its content.
 - A peer's session can be analysed by that peer (`/peers/{name}/api/v1/sessions/{id}/analysis`); its answer is checked and cleaned before it is served.
+- `vigil analyze --project KEY [--since WHEN] [--until WHEN]` and `GET /api/v1/analysis`: a project's sessions side by side, with totals that count forked and copied history once.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.

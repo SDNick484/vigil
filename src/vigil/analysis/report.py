@@ -15,6 +15,7 @@ import copy
 import math
 import re
 import statistics
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
@@ -410,6 +411,7 @@ def _call(call: Call) -> dict[str, Any]:
         "exchange": call.exchange,
         "line": call.line,
         "result_line": call.result_line,
+        "skill": call.skill,
     }
 
 
@@ -452,6 +454,8 @@ _KINDS: dict[str, Callable[[str], bool]] = {
     "url": lambda value: PR_URL.fullmatch(value) is not None,
     "repository": lambda value: _REPOSITORY.fullmatch(value) is not None,
     "file": lambda value: _AGENT_PATH.fullmatch(value) is not None,
+    "project": lambda value: _is_project(value),
+    "reason": lambda value: value in OMITTED_REASONS,
 }
 
 STRING_KEYS: dict[str, str] = {
@@ -491,6 +495,13 @@ STRING_KEYS: dict[str, str] = {
     "url": "url",
     "repository": "repository",
     "file": "file",
+    "chain_id": "id",
+    "date": "time",
+    "since": "time",
+    "until": "time",
+    "project_key": "project",
+    "project_label": "project",
+    "reason": "reason",
 }
 """The keys whose string values are allowed, and the §7 kind each must be (a list under one of
 these keys holds strings of that kind)."""
@@ -530,6 +541,7 @@ _OTHER_KEYS = frozenset(
         "api_ms_without_retries",
         "background",
         "blocked",
+        "by_day",
         "by_hook",
         "bytes",
         "cache_hit_share",
@@ -554,6 +566,7 @@ _OTHER_KEYS = frozenset(
         "exchange",
         "exchange_list",
         "exchanges",
+        "exchanges_in_window",
         "failed",
         "failures",
         "finished",
@@ -582,6 +595,7 @@ _OTHER_KEYS = frozenset(
         "model_ms",
         "ms",
         "n",
+        "omitted",
         "nonzero_exits",
         "number",
         "outcomes",
@@ -592,6 +606,7 @@ _OTHER_KEYS = frozenset(
         "post_tokens",
         "pre_tokens",
         "prompts",
+        "prompts_from_author",
         "pull_requests",
         "repeat_after_failure",
         "repeat_of",
@@ -601,6 +616,8 @@ _OTHER_KEYS = frozenset(
         "result_chars",
         "result_line",
         "seen",
+        "sessions",
+        "shared_turns",
         "skipped_lines",
         "slowest",
         "spawn_call",
@@ -621,11 +638,14 @@ _OTHER_KEYS = frozenset(
         "tool_ms",
         "tool_uses",
         "tools",
+        "totals",
         "total",
         "total_tokens",
+        "truncated",
         "turn",
         "turn_list",
         "turns",
+        "turns_in_window",
         "unmatched_calls",
         "wall_ms",
     }
@@ -953,6 +973,7 @@ REPORT_SHAPE: dict[str, Shape] = {
             "exchange": "number",
             "line": "number",
             "result_line": "number",
+            "skill": "name",
         }
     ),
     "agent_list": _Each(_AGENT_SHAPE),
@@ -1038,3 +1059,20 @@ def _clean_scalar(value: Any, kind: str) -> Any:
     if len(value) > URL_CHARS or not _KINDS[kind](value):
         return _DROP
     return value
+
+
+# The project report's own strings (spec §7: `project_key`, `project_label` and
+# `omitted.sessions[].reason`).
+
+TRANSCRIPT_UNREADABLE = "transcript cannot be read"
+OMITTED_REASONS: frozenset[str] = frozenset({TRANSCRIPT_UNREADABLE})
+"""Why a session in a project report's window was not analysed: vigil's own fixed strings."""
+
+
+def _is_project(value: str) -> bool:
+    """A project key or label as the index holds it (`GET /api/v1/projects` serves the same): no
+    control, format or other invisible character, and no line or paragraph separator."""
+    return not any(
+        unicodedata.category(char).startswith("C") or unicodedata.category(char) in ("Zl", "Zp")
+        for char in value
+    )

@@ -354,6 +354,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice) and `error` (why it failed, or a note such as going over the budget). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
+| `GET /api/v1/analysis` | A project's sessions side by side ([project analysis](#project-analysis)): `project` (a project key, required), `since` and `until` (ISO 8601, UTC when they carry no offset; `since` defaults to 14 days ago, `until` to open-ended). Returns `format`, `project_key`, `project_label`, `since`, `until`, `sessions` (one row per session whose activity overlaps the window, oldest first), `totals`, `by_day`, `by_model`, `by_skill`, `by_tool` and `omitted` (`sessions` that could not be read, with a `reason`, and `truncated` when more than 200 matched). 404 for an unknown project and on a hub, 422 when `until` is before `since`. |
 | `GET /api/v1/reviews/{rid}` | One review by its id, with the fields of the list above. 404 when there is none. |
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
@@ -606,8 +607,39 @@ file changes, so a session that is still running is analysed as far as it has be
   session out, for example the one you are running it from.
 - `--json` prints the report as `GET /api/v1/sessions/{id}/analysis` serves it, and `--full`
   (with `--json`) adds the detail lists: every exchange, turn, tool call, subagent and event.
+- `vigil analyze --project KEY` reports a project instead ([project analysis](#project-analysis)).
 - It exits 1 with a message on standard error when nothing matches or the transcript cannot be
   read.
+
+### Project analysis
+
+Work often spans several sessions with different jobs, so `vigil analyze` can also put a
+project's sessions side by side:
+
+    vigil analyze --project KEY [--since WHEN] [--until WHEN] [--json]
+    vigil analyze --project --cwd PATH [--since WHEN] [--until WHEN] [--json]
+
+`KEY` is a project key (as `GET /api/v1/projects` lists it) or a label that only one project has,
+in any case; a label two projects share is an error that lists both keys. With `--cwd PATH` and no
+key, it is the project that folder belongs to. `--since` (default `14d`) and `--until` (default
+now) take `14d`, `36h`, or an ISO 8601 date or time (a date is its midnight UTC; a time with no
+offset is UTC). The text output is a table with one row per session, a totals line and one line
+per day; `--json` prints the report as `GET /api/v1/analysis` serves it.
+
+**The window.** A session is listed when its activity overlaps the window, and its row describes
+the whole session. The totals, the daily series and the breakdowns by model, skill and tool count
+only what falls inside the window: an exchange (a prompt and everything up to the next one, with
+its turns, tool calls, tokens and times) belongs to the moment its prompt was recorded, a subagent
+to its first record, and a compaction, interrupt or pull request link to its own record. Up to
+the newest 200 sessions are read; a session whose transcript cannot be read is listed under
+`omitted`. The reported cost carries no time, so it is in the rows only.
+
+**Counting once.** A forked session (`--fork-session`) or one moved into a worktree starts as a
+copy of an earlier session's records, with the same ids. The totals count each exchange once, by
+its prompt record's id, so copied history is not counted twice; within the exchanges that remain,
+turns, tool calls, subagents, compactions, interrupts and pull requests are each counted once by
+their own ids. A row keeps its own figures whole, and its `shared_turns` says how many of its turns
+an earlier row also holds.
 
 ## Remote access
 

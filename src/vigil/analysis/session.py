@@ -100,6 +100,7 @@ class Call:
     turn: int
     exchange: int
     agent_id: str | None  # toolUseResult.agentId of an Agent/Task call
+    skill: str | None = None  # input.skill of a Skill call, the only part of an input kept
 
 
 @dataclass
@@ -309,6 +310,9 @@ class _Reader:
         raw_id = block.get("id")
         if isinstance(raw_id, str) and raw_id not in self.by_tool_use_id:
             self.by_tool_use_id[raw_id] = call
+        tool_input = block.get("input")
+        if block.get("name") == "Skill" and isinstance(tool_input, dict):
+            call.skill = clean_name(tool_input.get("skill"))
         if "input" in block:
             canonical = json.dumps(block["input"], sort_keys=True, separators=(",", ":"))
             digest = hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()

@@ -5,13 +5,15 @@ Read-only and local: a hub holds no transcripts, so every route here is `local_o
 function per endpoint.
 """
 
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from vigil.analysis import load_report, summary_of
+from vigil.analysis import load_report, project_report, summary_of
+from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.report import clean_report
 from vigil.index.queries import get_session
 from vigil.peers import PEER_TIMEOUT, is_session_id
@@ -91,3 +93,37 @@ def session_analysis_on_peer(
         reason = f"{peer}: {PEER_UNREADABLE}"
         return JSONResponse({"ok": False, "reason": reason}, status_code=502)
     return {**(report if detail == "full" else summary_of(report)), "machine": peer}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _utc(at: datetime) -> datetime:
+    """A query time; one with no offset is UTC."""
+    return (at if at.tzinfo is not None else at.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+@router.get("/api/v1/analysis", response_model=dict[str, Any])
+def project_analysis(
+    request: Request,
+    project: Annotated[str, Query(description="a project key, as `/api/v1/projects` lists it")],
+    since: Annotated[
+        datetime | None, Query(description="the window's start (ISO 8601); 14 days ago if absent")
+    ] = None,
+    until: Annotated[
+        datetime | None, Query(description="the window's end (ISO 8601); open if absent")
+    ] = None,
+) -> dict[str, Any]:
+    """The project report (`vigil.analysis.project_report`): the project's sessions in the window
+    side by side, with totals that count forked and copied history once. 404 for an unknown
+    project, 422 when `until` is before `since`."""
+    start = _utc(since) if since is not None else parse_when(DEFAULT_SINCE, _now())
+    end = _utc(until) if until is not None else None
+    if end is not None and end < start:
+        raise HTTPException(status_code=422, detail="until is before since")
+    with connection(request) as conn:
+        report = project_report(conn, project, start, end)
+    if report is None:
+        raise HTTPException(status_code=404, detail=f"no project {project}")
+    return report
