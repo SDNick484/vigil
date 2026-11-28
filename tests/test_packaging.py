@@ -62,3 +62,12 @@ def test_ebuild_installs_contrib_without_enabling_anything() -> None:
     # No system-wide autostart entry and no enabled service.
     for forbidden in ("/etc/xdg", "systemd_dounit", "doinitd", "systemctl", "rc-update"):
         assert forbidden not in text
+
+
+def test_wheel_ships_package_data() -> None:
+    # Hatchling puts every file under `src/vigil` that git does not ignore into the wheel, so
+    # package data (the `session-retro` skill, the review prompt, migrations, templates) needs no
+    # list of its own. An include or exclude filter here would have to name them.
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
+    assert data["tool"]["hatch"]["build"]["targets"]["wheel"] == {"packages": ["src/vigil"]}
+    assert (ROOT / "src" / "vigil" / "skills" / "session-retro" / "SKILL.md").is_file()

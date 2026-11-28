@@ -5,11 +5,14 @@ steering, failures and outcomes), without their content (`vigil.analysis`).
     vigil analyze --last [--cwd PATH] [--exclude ID]... [--full] [--json]
     vigil analyze --project KEY [--since WHEN] [--until WHEN] [--json]
     vigil analyze --project --cwd PATH [--since WHEN] [--until WHEN] [--json]
+    vigil analyze --print-skill
 
 `--json` prints the report as `GET /api/v1/sessions/{id}/analysis` (or, for a project,
 `GET /api/v1/analysis`) serves it, and `--full` adds a session's detail lists. Without `--json`,
 plain text (`vigil.analysis.render`). The command
 opens the index and scans, like the other reading commands; it does not need `vigil serve`.
+`--print-skill` prints the `session-retro` skill (`vigil.skills`) and does nothing else: the
+author installs it by redirecting that into a skills folder; vigil never writes it anywhere.
 """
 
 import argparse
@@ -19,6 +22,7 @@ import sqlite3
 import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from importlib import resources
 
 from vigil.analysis import load_report, project_report, summary_of
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
@@ -31,6 +35,17 @@ from vigil.projects import project_for
 
 _ALL_ROWS = 1_000_000_000
 """No limit: `--last` looks at every indexed session."""
+
+_SKILL = "session-retro/SKILL.md"
+"""The skill `--print-skill` prints, inside the `vigil.skills` package."""
+
+_OPTIONS = ("cwd", "exclude", "since", "until", "full", "json")
+"""The options besides the target, which `--print-skill` takes none of."""
+
+
+def skill_text() -> str:
+    """The `session-retro` skill, exactly as packaged."""
+    return resources.files("vigil.skills").joinpath(_SKILL).read_text(encoding="utf-8")
 
 
 def _excluded(rows: Sequence[SessionRow], exclude: Sequence[str]) -> set[str]:
@@ -74,6 +89,11 @@ def pick_last(
 
 def _misused(args: argparse.Namespace) -> str | None:
     """Why the options given do not go together, beyond what argparse checks; None when they do."""
+    if args.print_skill:
+        given = [f"--{name}" for name in _OPTIONS if getattr(args, name) not in (None, False, [])]
+        if given:
+            return f"--print-skill takes no other option ({', '.join(given)})"
+        return None
     project = args.project is not None
     if args.cwd is not None and not (args.last or project):
         return "--cwd goes with --last or --project"
@@ -113,6 +133,11 @@ class AnalyzeCommand:
             help="a project's sessions side by side: a project key, or a label only one project "
             "has (any case); with no KEY, the project --cwd belongs to",
         )
+        target.add_argument(
+            "--print-skill",
+            action="store_true",
+            help="print the session-retro skill for Claude Code, to install by hand, and exit",
+        )
         parser.add_argument(
             "--cwd",
             metavar="PATH",
@@ -143,6 +168,9 @@ class AnalyzeCommand:
         if problem is not None:
             print(f"vigil analyze: {problem}", file=sys.stderr)
             return 2
+        if args.print_skill:
+            sys.stdout.write(skill_text())
+            return 0
         cwd = os.path.abspath(args.cwd) if args.cwd is not None else None
         if args.project is not None:
             return _run_project(args, config, cwd)

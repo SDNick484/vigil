@@ -34,6 +34,8 @@ CI runs exactly this; run it before every commit:
 - Peers forward Resume, Restart with Remote Control, Review and every suggestion action, and apply the same checks as for a local request.
 - Hub mode (`mode = "hub"`) must start and serve without `claude` or a Claude home, and never runs `claude`.
 - Ingest (`/ingest/*`) accepts only `push` credentials, each bound to one machine name.
+- Analysis (`vigil.analysis`) reports names, ids, counts, sizes, timings, line numbers and validated GitHub pull request links only, never transcript content; every string goes through its cleaner. Its cache holds the same and nothing more.
+- vigil ships the `session-retro` skill as package data and prints it on request; it never installs it. Analysis is local and peer-forwarded; a hub neither computes nor stores it.
 
 ## Append points
 
