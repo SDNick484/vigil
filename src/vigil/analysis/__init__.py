@@ -2,6 +2,7 @@
 `docs/superpowers/specs/2026-11-28-vigil-analysis-design.md`)."""
 
 from vigil.analysis.cache import fingerprint, load_report
+from vigil.analysis.project import project_report
 from vigil.analysis.records import FORMAT
 from vigil.analysis.report import DETAIL_KEYS, check_report, summary_of
 from vigil.analysis.session import analyze_session
@@ -13,5 +14,6 @@ __all__ = [
     "check_report",
     "fingerprint",
     "load_report",
+    "project_report",
     "summary_of",
 ]
