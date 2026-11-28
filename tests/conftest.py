@@ -547,3 +547,28 @@ def hub_transport(hub_app: FastAPI) -> Iterator[HubRelay]:
     relay = HubRelay(hub_app)
     yield relay
     relay.close_hub()
+
+
+# Analysis (analysis plan, Task 2).
+ANALYSIS_FIXTURES = FIXTURE_TRANSCRIPTS / "handmade" / "analysis"
+"""The hand-made analysis fixtures, written by `build.py` in that folder."""
+ANALYSIS_PROJECT_DIR = "-home-user-src-retro-repo"
+"""Where `analysis_home` puts them, as Claude Code names the project folder of their `cwd`."""
+T0 = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+"""The time the fixtures count from."""
+MAIN = "44444444-4444-4444-8444-444444444444"
+"""The main hand-made session: every record kind the analysis reads, and two subagents."""
+COPY = "55555555-5555-4555-8555-555555555555"
+"""A session that starts as a copy of MAIN's records (same ids), then has an exchange of its own."""
+
+
+@pytest.fixture
+def analysis_home(claude_home: Path) -> Path:
+    """Copy the analysis fixtures (not `build.py`) into
+    `claude_home/projects/ANALYSIS_PROJECT_DIR/` and freeze the whole `claude_home`. Returns that
+    project folder, so a transcript is `analysis_home / f"{MAIN}.jsonl"`. Request it after any
+    fixture that writes into `claude_home` (`index_db`, `vigil_env`)."""
+    folder = claude_home / "projects" / ANALYSIS_PROJECT_DIR
+    shutil.copytree(ANALYSIS_FIXTURES, folder, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    freeze_tree(claude_home)
+    return folder

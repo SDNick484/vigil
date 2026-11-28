@@ -46,6 +46,7 @@ All notable changes to this project are recorded here, in the style of
 - `[hub]`: `vigil serve` pushes this machine's sessions to a hub, with live state probed every `hub.live_interval` seconds.
 - `deploy/alpine/`: install a hub on Alpine (OpenRC, standalone Python 3.14 via uv), and a README section on running a hub.
 - Live sessions stand out on the sessions lists and session pages, local and hub: green "background · attachable" with a Copy attach button (`claude attach <job id>`), amber "in terminal", and a box on the session page saying how to get back in.
+- Analysis core (`vigil.analysis`): turns, prompts, exchanges and tool calls read from a transcript, with handmade fixtures.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.

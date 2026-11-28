@@ -99,3 +99,36 @@ user prompt, an assistant reply, two `bridge_status` system records with placeho
 links (`session_PLACEHOLDER01`, older, and `02`, newer) and one whose `url` is not a claude.ai link.
 The shared helpers in `tests/conftest.py` leave it out of the fixture tree; the tests that use it
 copy it themselves.
+
+## `transcripts/handmade/analysis/`: generated sessions for `vigil.analysis`
+
+Written by `build.py` in that folder and committed; `tests/test_analysis_fixtures.py` checks that
+the committed files equal what the script writes, so change the script and rerun it, never the
+files:
+
+    python tests/fixtures/transcripts/handmade/analysis/build.py
+
+The record shapes are those the analysis spec
+(`docs/superpowers/specs/2026-11-28-vigil-analysis-design.md`, §14) records as observed on
+**Claude Code 2.1.325**, with only the fields §14 lists plus the identity fields every record
+carries (`parentUuid`, `isSidechain`, `type`, `uuid`, `timestamp`, `sessionId`, `cwd`, `version`,
+`gitBranch`). Where §14 names a field but not its nesting, the script places it as follows:
+attachment fields inside `attachment`; `reasonType`, `classifierCategory` inside
+`permissionDecision`; `trigger`, `preTokens`, `postTokens` and `durationMs` inside
+`compactMetadata`; `toolDenialKind`, `toolUseResult` and `permissionDecision` on the `user` record
+that holds the tool result. All content is placeholder text holding the marker `LEAK-MARKER` (every
+prompt, tool input and output, `toolUseResult` text, hook command and output, agent description
+and prompt), so a test can prove no content reaches a report. Times count from
+`T0 = 2026-11-20T10:00:00Z`; every main turn's usage is 10 input, 20 output, 100 cache write and
+1000 cache read tokens.
+
+| File | Session |
+| --- | --- |
+| `44444444-….jsonl` (`MAIN`) | Five exchanges: typed, slash command (`/retro`), typed, a task notification (`promptSource: system`) and a queued prompt. 17 turns on two models and two efforts (turns 6 to 9 on `claude-opus-5-5` with `requestedModel` `claude-sonnet-5-5`), 14 tool calls: parallel calls, a failed call followed by a call to the same tool, an exact repeat, denials of kind `automode-blocked` and `user-rejected`, a foreground, a background and a failed `Agent` call, a background Bash call, a timeout, a `Skill` and an MCP call. Also: hook attachments and a `stop_hook_summary`, `turn_duration` records (one with a pending background agent), an interrupt marker, `permission-mode` records, a compaction with its summary, an API error, a refusal, three `pr-link` records (two for one pull request, one whose URL is not a pull request link), a `cost-state` record, an unknown record type, a line that is not JSON, and a last line cut off with no newline. |
+| `44444444-…/subagents/agent-aaaa1111.jsonl` (+ `.meta.json`) | The foreground subagent of call 10: two turns on `claude-haiku-5-5`, a Read call that succeeds and a Bash call that fails. |
+| `44444444-…/subagents/agent-bbbb2222.jsonl` (+ `.meta.json`) | The background subagent of call 11 (`requestShape: background`): one turn on `claude-sonnet-5-5`; its reported figures are in MAIN's `queued_command` attachment. |
+| `55555555-….jsonl` (`COPY`) | MAIN's records from the first prompt to the interrupt marker, byte for byte but for `sessionId` (as a fork or a move into a worktree copies them), then one exchange of its own an hour later. No subagent folder. |
+
+`tests/conftest.py` names them (`ANALYSIS_FIXTURES`, `MAIN`, `COPY`, `T0`), and its
+`analysis_home` fixture copies them into a read-only Claude home. The shapes were taken from
+2.1.325 transcripts by structure only; no real content was copied.
