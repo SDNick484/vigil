@@ -140,6 +140,19 @@ class MainChain:
     exchanges: list[Exchange]
 
 
+def analyze_session(path: Path) -> dict[str, Any]:
+    """The report of the session whose transcript is `path` (spec §6.2): its summary and detail
+    keys (`vigil.analysis.report`). Reads the transcript and its `subagents` folder, read-only.
+    Raises OSError when the transcript cannot be read."""
+    # Imported here: both modules build on this one.
+    from vigil.analysis.report import assemble
+    from vigil.analysis.subagents import read_subagents
+
+    main = read_main(path)
+    agents, unmatched = read_subagents(path, main)
+    return assemble(main, agents, unmatched)
+
+
 def read_main(path: Path) -> MainChain:
     """Read the transcript at `path` (read-only) and return its main chain. Raises OSError when
     the file cannot be read."""
