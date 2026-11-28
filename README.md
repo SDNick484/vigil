@@ -353,6 +353,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice) and `error` (why it failed, or a note such as going over the budget). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
+| `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
 | `GET /api/v1/reviews/{rid}` | One review by its id, with the fields of the list above. 404 when there is none. |
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
@@ -566,6 +567,41 @@ if the file is still exactly as previewed (otherwise show the change again).
   the text for you to add yourself.
 
 Existing text and settings are never changed, only added to.
+
+## Session analysis
+
+`vigil analyze` reports what a session's transcript (and its subagents' transcripts) records:
+prompts and where they came from, turns per model and effort, tokens, every tool call with its
+duration, result size, failure or denial, subagents, hooks, permission modes and denials,
+interrupts, compactions, the pull requests Claude Code linked, and the cost Claude Code itself
+recorded. It runs from the index and the transcript on disk; it does not need `vigil serve`, and
+it never runs `claude`.
+
+The report holds no content: only names the transcript uses as identifiers (tools, skills,
+models, hooks and the like, with control characters removed and cut to 200 characters), ids,
+times, counts, sizes, durations, line numbers in the transcript, and GitHub pull request links.
+No prompt, tool input or output, path, hook command or title is read into it. A line number
+points at the record in the transcript, so you can read that one record yourself.
+
+Some records are sparse by nature, and older versions of Claude Code do not write them at all.
+A section with no record of its kind (hooks, permissions, interrupts, errors, compactions, pull
+requests) says `"seen": false`, and a figure that was not recorded is `null`: either it did not
+happen or Claude Code did not write it down, and vigil cannot tell which. The text output prints
+`not recorded` for both; neither means zero.
+
+Reports are cached per session in vigil's index and recomputed when the transcript or a subagent
+file changes, so a session that is still running is analysed as far as it has been written.
+
+- `vigil analyze ID` prints a one-screen summary of a session (`ID` is a session id, a unique id
+  prefix or its exact title).
+- `vigil analyze --last` picks the session with the newest activity. `--cwd PATH` keeps only
+  sessions in that folder (made absolute, not resolved through symbolic links), else those of the
+  project it belongs to, and says so on standard error. `--exclude ID` (repeatable) leaves a
+  session out, for example the one you are running it from.
+- `--json` prints the report as `GET /api/v1/sessions/{id}/analysis` serves it, and `--full`
+  (with `--json`) adds the detail lists: every exchange, turn, tool call, subagent and event.
+- It exits 1 with a message on standard error when nothing matches or the transcript cannot be
+  read.
 
 ## Remote access
 
