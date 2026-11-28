@@ -973,6 +973,7 @@ REPORT_SHAPE: dict[str, Shape] = {
             "exchange": "number",
             "line": "number",
             "result_line": "number",
+            "skill": "name",
         }
     ),
     "agent_list": _Each(_AGENT_SHAPE),
