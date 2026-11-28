@@ -76,10 +76,12 @@ FORMAT = 1
 NAME_CHARS = 200
 PR_URL = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]+)")
 
+
 @dataclass(frozen=True)
 class Rec:
-    line: int              # 1-based
+    line: int  # 1-based
     data: dict[str, Any]
+
 
 @dataclass(frozen=True)
 class Source:
@@ -88,12 +90,15 @@ class Source:
     skipped_lines: int
     partial_last_line: bool
 
-def read_records(path: Path) -> tuple[list[Rec], Source]: ...   # raises OSError
-def clean_name(value: Any) -> str: ...        # "unknown" for non-strings and for empty results
-def clean_id(value: Any) -> str | None: ...   # clean_name, but None instead of "unknown"
+
+def read_records(path: Path) -> tuple[list[Rec], Source]: ...  # raises OSError
+def clean_name(value: Any) -> str: ...  # "unknown" for non-strings and for empty results
+def clean_id(value: Any) -> str | None: ...  # clean_name, but None instead of "unknown"
 def when(value: Any) -> datetime | None: ...  # vigil.transcript._timestamp
-def iso(at: datetime | None) -> str | None: ...  # UTC, "Z"-free isoformat as the rest of the API uses
-def integer(value: Any) -> int | None: ...    # int and not bool, else None
+def iso(
+    at: datetime | None,
+) -> str | None: ...  # UTC, "Z"-free isoformat as the rest of the API uses
+def integer(value: Any) -> int | None: ...  # int and not bool, else None
 def ms_between(a: datetime | None, b: datetime | None) -> int | None: ...
 ```
 
@@ -207,6 +212,7 @@ Depends on Issue 1.
 AGENT_FILE = re.compile(r"agent-([A-Za-z0-9_-]+)\.jsonl")
 TASK_ID = re.compile(r"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
 
+
 def read_subagents(path: Path, main: MainChain) -> tuple[list[dict[str, Any]], int]:
     """One entry per subagent file (spec §6.3 fields plus `by_tool`), in start order, and the
     number of Agent/Task calls matched to no file."""
@@ -250,10 +256,13 @@ A section with nothing seen is exactly `{"seen": False}`. `hooks.by_hook` is a l
 
 ```python
 DETAIL_KEYS = ("exchange_list", "turn_list", "call_list", "agent_list", "event_list")
-TOP = 10; LISTED = 20; AGENTS = 50
+TOP = 10
+LISTED = 20
+AGENTS = 50
 
-def analyze_session(path: Path) -> dict[str, Any]: ...   # summary and detail keys; raises OSError
-def summary_of(report: dict[str, Any]) -> dict[str, Any]: ...   # without DETAIL_KEYS
+
+def analyze_session(path: Path) -> dict[str, Any]: ...  # summary and detail keys; raises OSError
+def summary_of(report: dict[str, Any]) -> dict[str, Any]: ...  # without DETAIL_KEYS
 def check_report(report: Any) -> list[str]: ...
 ```
 
@@ -294,7 +303,7 @@ CREATE TABLE session_analysis (
 **Interfaces (produces):**
 
 ```python
-def fingerprint(path: Path) -> str: ...   # raises OSError when the transcript is missing
+def fingerprint(path: Path) -> str: ...  # raises OSError when the transcript is missing
 def load_report(conn: sqlite3.Connection, row: SessionRow) -> dict[str, Any]: ...  # raises OSError
 ```
 
@@ -327,9 +336,15 @@ Depends on Issue 3.
 
 ```python
 # commands/analyze.py
-COMMAND: Command   # name "analyze"
-def pick_last(conn: sqlite3.Connection, cwd: str | None, exclude: Sequence[str]) -> tuple[SessionRow | None, bool]:
+COMMAND: Command  # name "analyze"
+
+
+def pick_last(
+    conn: sqlite3.Connection, cwd: str | None, exclude: Sequence[str]
+) -> tuple[SessionRow | None, bool]:
     """The newest session, and whether the project fallback was used."""
+
+
 # render.py
 def render_session(report: dict[str, Any]) -> str: ...
 ```
@@ -354,9 +369,14 @@ Depends on Issue 4. Can run alongside Issue 7.
 
 ```python
 MAX_SESSIONS = 200
-def parse_when(text: str, now: datetime) -> datetime: ...   # "14d", "36h", ISO date or time; ValueError otherwise
-def project_report(conn: sqlite3.Connection, project_key: str, since: datetime,
-                   until: datetime | None = None) -> dict[str, Any] | None: ...   # None: unknown project
+
+
+def parse_when(
+    text: str, now: datetime
+) -> datetime: ...  # "14d", "36h", ISO date or time; ValueError otherwise
+def project_report(
+    conn: sqlite3.Connection, project_key: str, since: datetime, until: datetime | None = None
+) -> dict[str, Any] | None: ...  # None: unknown project
 ```
 
 `parse_when`: `<n>d` and `<n>h` with `1 <= n <= 3650` mean that long before `now`; an ISO date means its midnight UTC; a naive ISO time is UTC. Sessions: every indexed session of the project (`all=True`, archived included) whose `[started_at, last_activity_at]` overlaps `[since, until]`, newest `MAX_SESSIONS` by `last_activity_at`, then ordered by `(started_at, session_id)`. Each is loaded with `load_report`; an `OSError` puts it in `omitted` with reason `"transcript cannot be read"`. Rows, the window rule and counting once are spec §8.3; the dedupe keys are `exchange_list[].uuid`, `turn_list[].message_id`, `call_list[].tool_use_id`, `agent_list[].agent_id`, `event_list[].uuid` (pull requests by `(repository, number)`). A turn or call with `exchange == 0` belongs to `span.started_at`. An item whose key is null is never treated as a duplicate.
