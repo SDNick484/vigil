@@ -454,6 +454,12 @@ pages:
   `/peers/{name}/sessions/{id}/review`, `/peers/{name}/reviews/{rid}/suggestions/{i}/…`,
   `/peers/{name}/api/v1/sessions/{id}/reviews` and so on) that forwards it to that peer, which
   checks and carries it out itself; answers carry `"machine": "<name>"`.
+- `GET /peers/{name}/api/v1/sessions/{id}/analysis` (with `detail`) is the analysis of a peer's
+  session, computed by that peer: only the id and `detail` are sent, and its answer is rebuilt
+  here before it is served, plus `"machine": "<name>"`. Keys this vigil does not know and values
+  of the wrong type are left out, and every name and id goes through the same cleaner as a local
+  report. The peer's 404 comes back with its reason; 502 when the peer cannot be reached, refuses
+  the request, or sends an analysis this vigil cannot read. Nothing is cached here.
 
 The pages also fetch two HTML fragments: `GET /sessions/{id}/reviews/{rid}` (one review, which
 reloads itself while it runs) and `GET /reviews/{rid}/suggestions/{i}/change` (a file
