@@ -398,3 +398,117 @@ def _reported(reported: Any) -> str:
         f"{figure}, as Claude Code recorded it (line {_int(reported.get('line'))}); "
         "it may cover only part of the session",
     )
+
+
+def render_project(report: dict[str, Any]) -> str:
+    """A project report: what was asked for, one table row per session (start, short id, active
+    time, prompts from the author, turns, subagents, failed calls, pull requests, reported cost),
+    a totals line over the window, then one line per day. Every line is within `WIDTH`."""
+    rows = [row for row in report.get("sessions") or [] if isinstance(row, dict)]
+    since = report.get("since")
+    until = report.get("until")
+    end = _when(until) if until is not None else "now"
+    lines = [
+        _row(
+            "Project",
+            f"{_name(report.get('project_label'), 60)} ({_name(report.get('project_key'), 120)})",
+        ),
+        _row("Window", f"{_when(since)} to {end}; {_plural(len(rows), 'session')}"),
+    ]
+    omitted = _section(report, "omitted")
+    left_out = [e for e in omitted.get("sessions") or [] if isinstance(e, dict)]
+    if left_out:
+        ids = ", ".join(clean_name(e.get("session_id"))[:8] for e in left_out[:LISTED])
+        lines.append(
+            _row(
+                "Omitted",
+                f"{_plural(len(left_out), 'session')} whose transcript cannot be read: "
+                f"{ids}{_more(len(left_out) - LISTED)}",
+            )
+        )
+    if omitted.get("truncated") is True:
+        lines.append(_row("Truncated", "only the newest sessions in the window were read"))
+    lines.extend(["", *_session_table(rows), ""])
+    lines.append(_row("Totals", _project_totals(_section(report, "totals"), rows)))
+    days = [day for day in report.get("by_day") or [] if isinstance(day, dict)]
+    lines.append(_row("By day (UTC)", "" if days else "nothing in the window"))
+    for day in days:
+        lines.append(
+            f"  {_name(day.get('date'), 10)}  {_plural(day.get('sessions'), 'session')}, "
+            f"{_ms(day.get('active_ms'))} active, "
+            f"{_plural(day.get('prompts_from_author'), 'prompt')} from the author, "
+            f"{_plural(day.get('turns'), 'turn')}, {_plural(day.get('tool_calls'), 'tool call')} "
+            f"({_int(day.get('tool_failures'))} failed), "
+            f"{_plural(day.get('subagents'), 'subagent')}, "
+            f"{_plural(day.get('pull_requests'), 'pull request')}"
+        )
+    return "\n".join(line[:WIDTH].rstrip() for line in lines)
+
+
+_COLUMNS = (
+    "Started",
+    "Session",
+    "Active",
+    "Author prompts",
+    "Turns",
+    "Subagents",
+    "Failed calls",
+    "Pull requests",
+    "Reported cost",
+)
+
+
+def _session_table(rows: list[dict[str, Any]]) -> list[str]:
+    if not rows:
+        return ["No session in the window."]
+    cells = [list(_COLUMNS)]
+    for row in rows:
+        cells.append(
+            [
+                _when(row.get("started_at")),
+                clean_name(row.get("session_id"))[:8],
+                _ms(_section(row, "time").get("active_ms")),
+                _int(_section(row, "prompts").get("from_author")),
+                _int(_section(row, "turns").get("total")),
+                _int(_section(row, "subagents").get("count")),
+                _int(_section(row, "tools").get("failed")),
+                _numbers(row.get("pull_requests")),
+                _cost(_section(row, "reported").get("cost_usd")),
+            ]
+        )
+    widths = [max(len(line[column]) for line in cells) for column in range(len(_COLUMNS))]
+    return ["  ".join(c.ljust(w) for c, w in zip(line, widths, strict=True)) for line in cells]
+
+
+def _numbers(pulls: Any) -> str:
+    """Pull request numbers, `#7, #9`; `not recorded` when the transcript holds no link."""
+    if not isinstance(pulls, list):
+        return NOT_RECORDED
+    numbers = [f"#{_int(number)}" for number in pulls]
+    return (", ".join(numbers[:3]) or "none") + (
+        f" +{len(numbers) - 3}" if len(numbers) > 3 else ""
+    )
+
+
+def _cost(cost: Any) -> str:
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        return NOT_RECORDED
+    return f"${cost:,.2f}" if cost == 0 or abs(cost) >= 0.01 else f"${cost:.4f}"
+
+
+def _project_totals(totals: dict[str, Any], rows: list[dict[str, Any]]) -> str:
+    time = _section(totals, "time")
+    prompts = _section(totals, "prompts")
+    tools = _section(totals, "tools")
+    shared = sum(_number(row.get("shared_turns")) for row in rows)
+    parts = [
+        f"{_ms(time.get('active_ms'))} active",
+        f"{_plural(prompts.get('from_author'), 'prompt')} from the author "
+        f"({_int(prompts.get('total'))} in all)",
+        _plural(_section(totals, "turns").get("total"), "turn")
+        + (f" ({_plural(shared, 'copied turn')} counted once)" if shared else ""),
+        f"{_plural(tools.get('calls'), 'tool call')} ({_int(tools.get('failed'))} failed)",
+        _plural(_section(totals, "subagents").get("count"), "subagent"),
+        f"pull requests {_numbers(totals.get('pull_requests'))}",
+    ]
+    return ", ".join(parts)

@@ -313,3 +313,213 @@ def test_render_bounded(analysis_home: Path) -> None:
     text = render_session(report)
     assert len(text.splitlines()) <= 40
     assert all(len(line) <= 200 for line in text.splitlines())
+
+
+# `vigil analyze --project` (analysis plan, Task 10).
+from datetime import UTC, datetime, timedelta  # noqa: E402
+
+SINCE = "2026-11-01"
+"""A window start before everything the analysis fixtures record."""
+NOW = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> datetime:
+    """`vigil analyze` takes `NOW` for now."""
+    monkeypatch.setattr(vigil.commands.analyze, "_now", lambda: NOW)
+    return NOW
+
+
+def project_json(out: str) -> dict[str, Any]:
+    found: dict[str, Any] = json.loads(out)
+    assert set(found) >= {"project_key", "sessions", "totals", "by_day"}
+    return found
+
+
+def test_project_json_matches_api(
+    env: VigilEnv, api: TestClient, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, err = run(capsys, "analyze", "--project", REPO, "--since", SINCE, "--json")
+    assert (code, err) == (0, "")
+    body = project_json(out)
+    assert [row["session_id"] for row in body["sessions"]] == [MAIN, COPY]
+    assert body["totals"]["turns"]["total"] == 18
+    response = api.get("/api/v1/analysis", params={"project": REPO, "since": SINCE})
+    assert response.status_code == 200, response.text
+    assert body == response.json()
+
+
+def test_project_by_label(env: VigilEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    for label in ("retro-repo", "RETRO-Repo"):
+        code, out, err = run(capsys, "analyze", "--project", label, "--since", SINCE, "--json")
+        assert (code, err) == (0, "")
+        assert project_json(out)["project_key"] == REPO
+
+
+def write_session(env: VigilEnv, session_id: str, cwd: str) -> None:
+    """A one-prompt transcript in folder `cwd`, put into the (frozen) Claude home."""
+    line = record(
+        "user",
+        "q1",
+        "2026-11-19T09:00:00.000Z",
+        message={"role": "user", "content": "LEAK-MARKER prompt"},
+        promptSource="typed",
+    ).replace("/home/user/src/hostile-repo", cwd)
+    line = line.replace(HOSTILE, session_id)
+    thaw_tree(env.claude_home)
+    folder = env.claude_home / "projects" / cwd.replace("/", "-")
+    folder.mkdir(exist_ok=True)
+    (folder / f"{session_id}.jsonl").write_text(line + "\n")
+    freeze_tree(env.claude_home)
+
+
+def test_project_ambiguous_label(env: VigilEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    """Review Focus 5: a label two projects share names both keys, and nothing is reported."""
+    other = "/home/user/work/retro-repo"
+    write_session(env, "88888888-8888-4888-8888-888888888888", other)
+    code, out, err = run(capsys, "analyze", "--project", "Retro-Repo", "--json")
+    assert (code, out) == (1, "")
+    assert len(err.splitlines()) == 1
+    assert REPO in err
+    assert other in err
+    # A key still names its project exactly.
+    code, out, _ = run(capsys, "analyze", "--project", other, "--since", SINCE, "--json")
+    assert code == 0
+    assert project_json(out)["project_key"] == other
+
+
+def test_project_unknown(env: VigilEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    """Review Focus 5: a project vigil has never seen."""
+    code, out, err = run(capsys, "analyze", "--project", "nosuch")
+    assert (code, out) == (1, "")
+    assert len(err.splitlines()) == 1
+    assert "'nosuch'" in err
+
+
+def test_project_cwd(
+    env: VigilEnv, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, out, err = run(capsys, "analyze", "--project", "--cwd", REPO, "--since", SINCE, "--json")
+    assert (code, err) == (0, "")
+    assert project_json(out)["project_key"] == REPO
+
+    asked: list[str | None] = []
+
+    def project_for(cwd: str | None) -> tuple[str, str]:
+        asked.append(cwd)
+        return REPO, "retro-repo"
+
+    monkeypatch.setattr(vigil.commands.analyze, "project_for", project_for)
+    monkeypatch.chdir("/")
+    code, out, _ = run(capsys, "analyze", "--project", "--cwd", "home/user/src/retro-repo/src")
+    assert code == 0
+    assert asked == [f"{REPO}/src"]  # made absolute
+    assert MAIN[:8] in out
+    monkeypatch.undo()
+
+    code, out, err = run(capsys, "analyze", "--project", "--cwd", "/nowhere")
+    assert (code, out) == (1, "")
+    assert len(err.splitlines()) == 1
+    assert "/nowhere" in err
+
+
+@pytest.mark.parametrize(
+    ("argv", "named"),
+    [
+        (["--project"], "--project"),
+        (["--project", REPO, "--cwd", REPO], "--project"),
+        (["--project", REPO, "--full", "--json"], "--full"),
+        (["--project", REPO, "--exclude", MAIN], "--exclude"),
+        ([MAIN, "--since", "14d"], "--since"),
+        (["--last", "--until", "1d"], "--until"),
+    ],
+)
+def test_project_options(
+    env: VigilEnv, capsys: pytest.CaptureFixture[str], argv: list[str], named: str
+) -> None:
+    code, out, err = run(capsys, "analyze", *argv)
+    assert (code, out) == (2, "")
+    assert named in err
+
+
+def test_project_conflicts_with_session(env: VigilEnv) -> None:
+    for argv in ([MAIN, "--project", REPO], ["--last", "--project", REPO]):
+        with pytest.raises(SystemExit) as raised:
+            cli.main(["analyze", *argv])
+        assert raised.value.code == 2
+
+
+def test_project_since_forms(
+    env: VigilEnv, clock: datetime, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for argv, since in (
+        ([], clock - timedelta(days=14)),
+        (["--since", "36h"], clock - timedelta(hours=36)),
+        (["--since", "2026-11-20"], datetime(2026, 11, 20, tzinfo=UTC)),
+        (["--since", "2026-11-20T11:00:00+01:00"], datetime(2026, 11, 20, 10, tzinfo=UTC)),
+    ):
+        code, out, err = run(capsys, "analyze", "--project", REPO, *argv, "--json")
+        assert (code, err) == (0, ""), argv
+        body = project_json(out)
+        assert datetime.fromisoformat(body["since"]) == since, argv
+        assert body["until"] is None
+    # Both sessions overlap a window from 10:00; only MAIN's last exchanges and COPY's own fall
+    # in one from 10:01:40 to 10:30.
+    code, out, _ = run(
+        capsys,
+        "analyze",
+        "--project",
+        REPO,
+        "--since",
+        "2026-11-20T10:01:40Z",
+        "--until",
+        "2026-11-20T10:30:00Z",
+        "--json",
+    )
+    body = project_json(out)
+    assert code == 0
+    assert datetime.fromisoformat(body["until"]) == datetime(2026, 11, 20, 10, 30, tzinfo=UTC)
+    assert body["totals"]["turns"]["total"] == 8
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["--since", "soon"],
+        ["--since", "0d"],
+        ["--since", ""],
+        ["--until", "yesterday"],
+        ["--since", "2026-11-20", "--until", "2026-11-19"],
+    ],
+)
+def test_project_bad_since(
+    env: VigilEnv, clock: datetime, capsys: pytest.CaptureFixture[str], argv: list[str]
+) -> None:
+    code, out, err = run(capsys, "analyze", "--project", REPO, *argv)
+    assert (code, out) == (2, "")
+    assert len(err.splitlines()) == 1
+
+
+def test_project_text(env: VigilEnv, capsys: pytest.CaptureFixture[str]) -> None:
+    code, out, err = run(capsys, "analyze", "--project", REPO, "--since", SINCE)
+    assert (code, err) == (0, "")
+    assert "LEAK-MARKER" not in out
+    lines = out.splitlines()
+    main = line_of(out, _local(MAIN))
+    copy = [line for line in lines if MAIN[:8] not in line and COPY[:8] in line]
+    assert len(copy) == 1
+    assert "#7" in main
+    assert "$1.50" in main
+    assert "not recorded" in copy[0]  # COPY records no pull request link and no cost
+    totals = line_of(out, "Totals")
+    assert "18 turns (9 copied turns counted once)" in totals
+    assert "5 prompts from the author (6 in all)" in totals
+    assert "pull requests #7" in totals
+    assert any(line.strip().startswith("2026-11-20  2 sessions") for line in lines)
+    assert all(len(line) <= 200 for line in lines)
+
+
+def _local(session_id: str) -> str:
+    """The start of MAIN's table row: its start time in local time, as the table prints it."""
+    started = (datetime(2026, 11, 20, 10, 0, tzinfo=UTC)).astimezone()
+    return started.strftime("%Y-%m-%d %H:%M:%S") + "  " + session_id[:8]
