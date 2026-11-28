@@ -109,3 +109,62 @@ def test_no_real_hostnames() -> None:
                 f"{path.name}: {host}"
             )
     assert seen > 0
+
+
+def run_install(
+    tmp_path: Path, *, running: bool, root: str, args: tuple[str, ...] = ()
+) -> tuple[subprocess.CompletedProcess[str], str]:
+    """Run the script for real with every command it calls faked (`id -u` says root, and
+    `rc-service vigil status` says whether the service is `running`); returns the run and the
+    commands the fakes recorded."""
+    fakes = tmp_path / "fakebin"
+    fakes.mkdir()
+    log = tmp_path / "calls.log"
+    log.write_text("")
+    record = f'printf \'%s\\n\' "$(basename "$0") $*" >> "{log}"\n'
+    for name in FAKES:
+        (fakes / name).write_text(f"#!/bin/sh\n{record}")
+    (fakes / "id").write_text(f'#!/bin/sh\n{record}[ "$1" = -u ] && echo 0\nexit 0\n')
+    status = 0 if running else 3
+    (fakes / "rc-service").write_text(
+        f'#!/bin/sh\n{record}[ "$2" = status ] && exit {status}\nexit 0\n'
+    )
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    done = subprocess.run(
+        [SH, str(SCRIPT), "--from", str(tmp_path), *args],
+        env={"PATH": f"{fakes}:/usr/bin:/bin", "ROOT": root},
+        capture_output=True,
+        text=True,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    return done, log.read_text()
+
+
+def test_upgrade_restarts_a_running_hub(tmp_path: Path) -> None:
+    done, calls = run_install(tmp_path, running=True, root="")
+    assert "rc-service vigil status\nrc-service vigil restart\n" in calls
+    assert "+ rc-service vigil restart" in done.stdout
+    assert "Edit /etc/vigil/config.toml" not in done.stdout  # not a first install
+    assert "curl -s 127.0.0.1:7787/api/v1/health" in done.stdout
+
+
+def test_first_install_does_not_start_anything(tmp_path: Path) -> None:
+    done, calls = run_install(tmp_path, running=False, root="")
+    assert "rc-service vigil status\n" in calls
+    assert "restart" not in calls and "start" not in calls.replace("status", "")
+    assert "Edit /etc/vigil/config.toml" in done.stdout
+    assert "rc-service vigil start" in done.stdout
+
+
+def test_staging_tree_leaves_the_service_alone(tmp_path: Path) -> None:
+    root = tmp_path / "root"
+    root.mkdir()
+    done, calls = run_install(tmp_path, running=True, root=str(root))
+    assert "rc-service" not in calls
+
+
+def test_dry_run_says_it_would_restart(tmp_path: Path) -> None:
+    done, calls = run_install(tmp_path, running=True, root="", args=("--dry-run",))
+    assert calls == ""
+    assert "would run: rc-service vigil restart (if it is running)" in done.stdout
