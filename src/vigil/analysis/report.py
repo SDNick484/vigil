@@ -12,15 +12,18 @@ count, so it is always a duration that was actually measured.
 """
 
 import copy
+import math
 import re
 import statistics
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from vigil.analysis.records import FORMAT, PR_URL, clean_id, clean_name, iso, ms_between
 from vigil.analysis.session import Call, Exchange, MainChain, Turn
 from vigil.analysis.sparse import (
+    URL_CHARS,
     Event,
     compactions,
     errors,
@@ -668,3 +671,370 @@ def _walk(
                 _walk(item, here, name, as_map=child_map, in_entry=False, problems=problems)
     elif value is not None and not isinstance(value, bool | int | float):
         problems.append(path)
+
+
+# Cleaning a report a peer sent.
+
+
+@dataclass(frozen=True)
+class _Each:
+    """A list, each item of shape `item`."""
+
+    item: Shape
+
+
+@dataclass(frozen=True)
+class _ByName:
+    """An object mapping names to entries of shape `entry`."""
+
+    entry: Shape
+
+
+type Shape = str | dict[str, Shape] | _Each | _ByName
+"""The shape of a value in a report: a scalar kind (`"number"`, `"bool"`, or a §7 string kind of
+`_KINDS`), an object with fixed keys, a list, or a name map."""
+
+_DROP = object()
+"""What `_clean` answers for a value that does not have its shape."""
+
+_PEER_INT = 2**63
+"""An integer from a peer must lie strictly between minus and plus this."""
+
+_TOKEN_SHAPES: dict[str, Shape] = dict.fromkeys(TOKENS, "number")
+
+_AGENT_SHAPE: dict[str, Shape] = {
+    "agent_id": "id",
+    "file": "file",
+    "type": "name",
+    "model_requested": "name",
+    "spawn_depth": "number",
+    "shape": "name",
+    "finished": "bool",
+    "models": _Each("name"),
+    "started_at": "time",
+    "ended_at": "time",
+    "duration_ms": "number",
+    "turns": "number",
+    **_TOKEN_SHAPES,
+    "tool_calls": "number",
+    "failed": "number",
+    "by_tool": _ByName("number"),
+    "spawn_call": "number",
+    "spawn_line": "number",
+    "reported": {"total_tokens": "number", "tool_uses": "number", "duration_ms": "number"},
+}
+
+_EXCHANGE_SHAPE: dict[str, Shape] = {
+    "n": "number",
+    "uuid": "id",
+    "at": "time",
+    "source": "name",
+    "origin": "name",
+    "from_author": "bool",
+    "slash_command": "name",
+    "turns": "number",
+    "tool_calls": "number",
+    "tool_failures": "number",
+    **_TOKEN_SHAPES,
+    "active_ms": "number",
+    "active_source": "name",
+    "model_ms": "number",
+    "tool_ms": "number",
+    "idle_after_ms": "number",
+    "idle_kind": "name",
+    "line": "number",
+}
+
+_ATTRIBUTED: Shape = _ByName({"turns": "number", "output": "number"})
+
+REPORT_SHAPE: dict[str, Shape] = {
+    "format": "number",
+    "session_id": "id",
+    "claude_versions": _Each("name"),
+    "source": {
+        "lines": "number",
+        "bytes": "number",
+        "subagent_files": "number",
+        "skipped_lines": "number",
+        "partial_last_line": "bool",
+    },
+    "span": {"started_at": "time", "ended_at": "time", "wall_ms": "number"},
+    "time": {
+        "active_ms": "number",
+        "model_ms": "number",
+        "tool_ms": "number",
+        "idle_author_ms": "number",
+        "idle_background_ms": "number",
+        "idle_unknown_ms": "number",
+        "active_source": "name",
+        "thinking_ms": "number",
+        "longest_idle": _Each(
+            {"after_exchange": "number", "ms": "number", "kind": "name", "line": "number"}
+        ),
+    },
+    "prompts": {
+        "total": "number",
+        "from_author": "number",
+        "by_source": _ByName("number"),
+        "by_origin": _ByName("number"),
+        "slash_commands": _ByName("number"),
+    },
+    "turns": {
+        "total": "number",
+        "by_model": _ByName({"turns": "number", **_TOKEN_SHAPES}),
+        "by_effort": _ByName("number"),
+        "model_changes": "number",
+        "requested_model_mismatch": "number",
+        "stop_reasons": _ByName("number"),
+    },
+    "tokens": {
+        "main": {**_TOKEN_SHAPES, "cache_hit_share": "number"},
+        "subagents": _TOKEN_SHAPES,
+        "by_skill": _ATTRIBUTED,
+        "by_mcp_server": _ATTRIBUTED,
+        "by_plugin": _ATTRIBUTED,
+    },
+    "tools": {
+        "calls": "number",
+        "failed": "number",
+        "denied": "number",
+        "background": "number",
+        "repeats_after_failure": "number",
+        "exact_repeats": "number",
+        "by_name": _ByName(
+            {
+                "calls": "number",
+                "failed": "number",
+                "denied": "number",
+                "duration_ms": {"total": "number", "p50": "number", "max": "number"},
+                "result_chars": {"total": "number", "max": "number"},
+                "repeats_after_failure": "number",
+            }
+        ),
+        "slowest": _Each({"call": "number", "tool": "name", "ms": "number", "line": "number"}),
+        "largest": _Each({"call": "number", "tool": "name", "chars": "number", "line": "number"}),
+        "failures": _Each({"call": "number", "tool": "name", "kind": "name", "line": "number"}),
+    },
+    "mcp": _ByName(
+        {
+            "calls": "number",
+            "failed": "number",
+            "duration_ms": {"total": "number"},
+            "tools": _ByName("number"),
+        }
+    ),
+    "skills": _ByName({"invocations": "number", "turns": "number", "output": "number"}),
+    "subagents": {
+        "count": "number",
+        "by_type": _ByName("number"),
+        "by_model": _ByName("number"),
+        "unmatched_calls": "number",
+        "agents": _Each({key: shape for key, shape in _AGENT_SHAPE.items() if key != "by_tool"}),
+        "agents_omitted": "number",
+    },
+    "hooks": {
+        "seen": "bool",
+        "by_hook": _Each(
+            {
+                "event": "name",
+                "name": "name",
+                "count": "number",
+                "duration_ms": {"total": "number", "max": "number"},
+                "nonzero_exits": "number",
+            }
+        ),
+        "stop": {
+            "summaries": "number",
+            "hooks": "number",
+            "duration_ms": {"total": "number"},
+            "errors": "number",
+            "blocked": "number",
+        },
+    },
+    "permissions": {
+        "seen": "bool",
+        "modes": _ByName("number"),
+        "changes": "number",
+        "decisions": _Each(
+            {"decision": "name", "source": "name", "reason_type": "name", "count": "number"}
+        ),
+        "denials": _Each(
+            {
+                "call": "number",
+                "tool": "name",
+                "kind": "name",
+                "category": "name",
+                "line": "number",
+            }
+        ),
+        "denied": "number",
+    },
+    "interrupts": {
+        "seen": "bool",
+        "count": "number",
+        "interrupted_tool_calls": "number",
+        "lines": _Each("number"),
+    },
+    "errors": {
+        "seen": "bool",
+        "api_errors": _ByName("number"),
+        "refusals": _ByName("number"),
+        "timeouts": "number",
+    },
+    "compactions": {
+        "seen": "bool",
+        "count": "number",
+        "entries": _Each(
+            {
+                "at": "time",
+                "trigger": "name",
+                "pre_tokens": "number",
+                "post_tokens": "number",
+                "duration_ms": "number",
+                "line": "number",
+            }
+        ),
+    },
+    "outcomes": {
+        "seen": "bool",
+        "pull_requests": _Each(
+            {"number": "number", "repository": "repository", "url": "url", "line": "number"}
+        ),
+    },
+    "reported": {
+        "cost_usd": "number",
+        "api_ms": "number",
+        "api_ms_without_retries": "number",
+        "tool_ms": "number",
+        "wall_ms": "number",
+        "lines_added": "number",
+        "lines_removed": "number",
+        "by_model": _ByName({**_TOKEN_SHAPES, "cost_usd": "number"}),
+        "line": "number",
+    },
+    "exchanges": {"total": "number", "longest": _Each(_EXCHANGE_SHAPE)},
+    "exchange_list": _Each(_EXCHANGE_SHAPE),
+    "turn_list": _Each(
+        {
+            "n": "number",
+            "at": "time",
+            "message_id": "id",
+            "model": "name",
+            "requested_model": "name",
+            "effort": "name",
+            **_TOKEN_SHAPES,
+            "thinking_ms": "number",
+            "stop_reason": "name",
+            "tool_calls": "number",
+            "skill": "name",
+            "mcp_server": "name",
+            "plugin": "name",
+            "exchange": "number",
+            "line": "number",
+        }
+    ),
+    "call_list": _Each(
+        {
+            "n": "number",
+            "tool_use_id": "id",
+            "tool": "name",
+            "at": "time",
+            "duration_ms": "number",
+            "result_chars": "number",
+            "failed": "bool",
+            "denied": "bool",
+            "denial_kind": "name",
+            "background": "bool",
+            "interrupted": "bool",
+            "timed_out": "bool",
+            "repeat_after_failure": "bool",
+            "repeat_of": "number",
+            "turn": "number",
+            "exchange": "number",
+            "line": "number",
+            "result_line": "number",
+        }
+    ),
+    "agent_list": _Each(_AGENT_SHAPE),
+    "event_list": _Each(
+        {
+            "kind": "name",
+            "uuid": "id",
+            "at": "time",
+            "line": "number",
+            "repository": "repository",
+            "number": "number",
+        }
+    ),
+}
+"""Every key of a session report (`assemble`) and the shape of its value. `clean_report` keeps
+nothing else; `test_clean_report_is_identity_on_ours` keeps the two in step."""
+
+
+def clean_report(data: Any) -> dict[str, Any] | None:
+    """A session report as a peer sent it, rebuilt key by key: known keys only, every name and id
+    through clean_name, numbers must be int or float and not bool, times must parse, a pull
+    request url must fullmatch PR_URL, an agent file must match; a wrong type anywhere under a key
+    drops that key. None when `data` is not an object or its `format` is not FORMAT.
+
+    In detail (`REPORT_SHAPE`): a value that does not have its shape is left out of the object,
+    name map or list that holds it, and the rest is kept. Null is kept anywhere (not recorded is
+    never a wrong type). A number must be finite, and an integer must lie within ±2**63. A name
+    goes through `clean_name` (so an empty one is `"unknown"`); an id through `clean_id` (an
+    empty one is null, as `vigil.analysis` writes it); a name map's keys through `clean_name`,
+    the first of two keys that clean to the same name winning. A time, link, repository or
+    subagent file name must be a string of at most `URL_CHARS` characters that is of its kind
+    (`_KINDS`, which `check_report` uses too). Nothing is raised."""
+    if not isinstance(data, dict):
+        return None
+    format_ = data.get("format")
+    if type(format_) is not int or format_ != FORMAT:
+        return None
+    cleaned = _clean(data, REPORT_SHAPE)
+    return cleaned if isinstance(cleaned, dict) else None
+
+
+def _clean(value: Any, shape: Shape) -> Any:
+    """`value` rebuilt to `shape`, or `_DROP` when it does not have that shape."""
+    if value is None:
+        return None
+    if isinstance(shape, str):
+        return _clean_scalar(value, shape)
+    if isinstance(shape, _Each):
+        if not isinstance(value, list):
+            return _DROP
+        items = (_clean(item, shape.item) for item in value)
+        return [item for item in items if item is not _DROP]
+    if not isinstance(value, dict):
+        return _DROP
+    rebuilt: dict[str, Any] = {}
+    for key, item in value.items():
+        if isinstance(shape, _ByName):
+            cleaned, name = _clean(item, shape.entry), clean_name(key)
+            if cleaned is not _DROP and name not in rebuilt:
+                rebuilt[name] = cleaned
+        elif isinstance(key, str) and key in shape:
+            cleaned = _clean(item, shape[key])
+            if cleaned is not _DROP:
+                rebuilt[key] = cleaned
+    return rebuilt
+
+
+def _clean_scalar(value: Any, kind: str) -> Any:
+    if kind == "number":
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            return _DROP
+        if isinstance(value, float):
+            return value if math.isfinite(value) else _DROP
+        return value if -_PEER_INT < value < _PEER_INT else _DROP
+    if kind == "bool":
+        return value if isinstance(value, bool) else _DROP
+    if not isinstance(value, str):
+        return _DROP
+    if kind == "name":
+        return clean_name(value)
+    if kind == "id":
+        return clean_id(value)
+    if len(value) > URL_CHARS or not _KINDS[kind](value):
+        return _DROP
+    return value
