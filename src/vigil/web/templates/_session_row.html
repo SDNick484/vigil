@@ -23,6 +23,7 @@
   <div class="actions">
     {% if s.open_url %}<a class="open" href="{{ s.open_url }}" rel="noopener">Open</a>{% endif %}
     {% if s.machine_url %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}" rel="noopener">Resume on {{ s.machine }}</a>{% endif %}
+    {% if s.machine_url %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ s.machine }}</a>{% endif %}
     <button type="button" data-copy="{{ resume_command(s) }}"
             onclick="navigator.clipboard.writeText(this.dataset.copy)">Copy command</button>
     {% if live == "background" %}{% set attach = attach_command(s) %}<span class="attach"><code hidden>{{ attach }}</code><button type="button" class="copy" data-copy="{{ attach }}">Copy attach</button></span>{% endif %}

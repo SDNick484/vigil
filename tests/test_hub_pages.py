@@ -169,3 +169,24 @@ def test_hub_stale_background_session_offers_no_attach(
     client = hub_client_for(FULL)
     assert "claude attach" not in client.get("/").text.split("<script>")[0]
     assert 'class="callout' not in page(client, "laptop", first)
+
+
+def test_hub_session_links_analysis_on_machine(hub_client_for: ClientFor) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP)[0]
+    html = page(hub_client_for(FULL), "laptop", first)
+    href = f'href="http://laptop.example.com:7787/sessions/{first["id"]}/analysis"'
+    assert f'{href} rel="noopener">Analysis on laptop</a>' in html
+
+
+def test_hub_row_links_analysis_on_machine(hub_client_for: ClientFor) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP)[0]
+    push(hub_client_for, "desk", PUSH_DESK)
+    html = hub_client_for(FULL).get("/").text
+    assert f'href="http://laptop.example.com:7787/sessions/{first["id"]}/analysis"' in html
+    assert "Analysis on laptop" in html
+    assert "Analysis on desk" not in html
+
+
+def test_hub_no_url_no_analysis_link(hub_client_for: ClientFor) -> None:
+    desk = push(hub_client_for, "desk", PUSH_DESK)[0]
+    assert "Analysis on" not in page(hub_client_for(FULL), "desk", desk)

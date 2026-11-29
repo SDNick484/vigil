@@ -55,6 +55,7 @@ All notable changes to this project are recorded here, in the style of
 - `vigil analyze --project KEY [--since WHEN] [--until WHEN]` and `GET /api/v1/analysis`: a project's sessions side by side, with totals that count forked and copied history once.
 - `session-retro` skill for Claude Code (install by hand: `vigil analyze --print-skill`), which discusses a session or a project from `vigil analyze`.
 - A session's analysis page in the browser (`/sessions/{id}/analysis`, and `/peers/{name}/sessions/{id}/analysis` for a peer's session, which now has 30 seconds to answer), linked from the session page and ending in the review block.
+- Hub: each session links to its analysis page on the machine that ran it ("Analysis on laptop"), and the README explains serving a machine on the LAN, with Windows 11 WSL2 steps.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.

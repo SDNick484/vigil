@@ -811,6 +811,9 @@ login page and get no vigil cookie, since Access vouches for every request; a PO
 the page's own `Origin`, as vigil's pages send. `[server.access]` turns remote access on by
 itself; `server.token_file` and `[[server.tokens]]` are only needed for direct requests.
 
+**Linking to a machine from a hub** needs the machine reachable on the LAN: see
+[Opening a machine's pages from the hub](#opening-a-machines-pages-from-the-hub).
+
 ## Joining from a phone
 
 Every session vigil starts gets `--remote-control`, so you can carry on with it in the Claude app
@@ -1041,6 +1044,8 @@ offers, as the session allows:
 - **Resume on laptop**, a link to that machine's own vigil (`machines[].url`), which then offers
   its normal Resume. It needs you to reach that address from where you are browsing, over
   Tailscale for instance.
+- **Analysis on laptop**, a link to that session's analysis page on the same machine. It needs the
+  same reach and a login; see [Opening a machine's pages from the hub](#opening-a-machines-pages-from-the-hub).
 - **Last Remote Control link**, which works only if the session is still running.
 - **The command** `cd <folder> && claude --resume <id>` with a Copy button, to run on the
   machine.
@@ -1051,6 +1056,115 @@ hub to a machine's vigil, or from another site to a vigil you are signed in to, 
 instead of at the login page, which a stricter cookie would not allow on a cross-site navigation.
 State-changing requests still need the page's own `Origin`, so another site cannot act with the
 cookie.
+
+### Opening a machine's pages from the hub
+
+The hub shows each machine's sessions but keeps nothing of their analysis: that stays on the
+machine that ran the session. So the hub's session page, and each row of its list, link to the
+machine's own vigil: **Resume on laptop** and **Analysis on laptop** (`/sessions/<id>/analysis`).
+Both links open in your browser, so the machine has to be reachable from the computer you browse
+from, and it has to accept a login. Neither link shows if the machine's `[[machines]]` entry has
+no `url`. This section sets that up with placeholder names; use your own.
+
+**On each machine** (`laptop` here), in its config file:
+
+    [server]
+    bind = "0.0.0.0"
+    token_file = "~/.config/vigil/token"
+    allowed_hosts = ["laptop.example.com"]
+
+`bind = "0.0.0.0"` listens on every interface. `token_file` holds a token of at least 32
+characters that only you can read (mode 0600); make one as shown under
+[Remote access](#remote-access). `allowed_hosts` names the host name the other machines use for
+this one (the `Host` header, without the port). Requests from the machine itself, to `127.0.0.1`,
+still need no token. Restart vigil so it reads the file: the same way you started it (see
+[Run](#run)), for instance `rc-service --user vigil restart` for the OpenRC user service or
+`systemctl --user restart vigil` for systemd. On Gentoo with OpenRC, and on any Linux machine
+with a host firewall, also allow inbound TCP 7787 (or your `port`) from your LAN.
+
+**On the hub**, in each machine's entry, the address you browse to:
+
+    [[machines]]
+    name = "laptop"
+    url = "http://laptop.example.com:7787"
+
+Restart the hub after editing its config. The hub never connects to that address itself; only
+your browser does.
+
+**The first visit** from another computer shows vigil's login page. Paste the token from the
+machine's `token_file` (a `full` token, as that one is). vigil then keeps you signed in for 30
+days, and later links from the hub open straight into the page.
+
+**Windows 11 with the machine running in WSL2 (mirrored networking).** Windows does not let other
+computers reach a port inside WSL2 by default. Everything below is done on the Windows side of the
+desktop (`desktop.example.com` here), not inside Linux. It needs Windows 11 22H2 or later.
+
+1. Turn on mirrored networking. Press the Windows key, type `Terminal`, and open it (an ordinary
+   window is enough for this step). Its first tab is normally PowerShell, whose prompt starts with
+   `PS C:\`. Run:
+
+       notepad "$env:UserProfile\.wslconfig"
+
+   Notepad asks whether to create the file if it does not exist yet; answer yes. Make sure it
+   holds these two lines (add the `[wsl2]` heading only if there is none), save, and close it:
+
+       [wsl2]
+       networkingMode=mirrored
+
+   The Start menu's **WSL Settings** app can set the same thing. Then, in the same PowerShell tab,
+   stop WSL so the change takes effect, wait about 8 seconds, and start your Linux distribution
+   again (open it from the Start menu or the Terminal's drop-down list), then start vigil in it:
+
+       wsl --shutdown
+
+2. Open an administrator PowerShell. Press the Windows key, type `Terminal`, right-click
+   **Terminal** in the results, choose **Run as administrator**, and answer **Yes** to the
+   prompt. If the new window's first tab is not PowerShell, click the down arrow next to the `+`
+   at the top and choose **Windows PowerShell**. The title bar says "Administrator" when you have it.
+
+3. Allow inbound TCP 7787 to the WSL virtual machine, with Microsoft's Hyper-V firewall rule. The
+   long identifier is the fixed id Microsoft documents for WSL; copy it as it is:
+
+       New-NetFirewallHyperVRule -Name vigil -DisplayName "vigil" -Direction Inbound -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -Protocol TCP -LocalPorts 7787
+
+4. Check what is in force, in the same window:
+
+       Get-NetFirewallHyperVRule -VMCreatorId '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+       Get-NetFirewallHyperVVMSetting -PolicyStore ActiveStore -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}'
+
+   The first lists your `vigil` rule. The second shows `Enabled` and `DefaultInboundAction`;
+   leave `DefaultInboundAction` alone unless you want every port of WSL open to the LAN (Microsoft
+   gives `Set-NetFirewallHyperVVMSetting -Name '{40E0AC32-46A5-438A-A0B2-2B479E8F2E90}' -DefaultInboundAction Allow` for that, and a single rule is the safer choice).
+
+5. Test from another computer on the LAN (the laptop, say), not from the desktop:
+
+       curl -sS -o /dev/null -w '%{http_code}\n' http://desktop.example.com:7787/login
+
+   `200` means vigil answered. A timeout, or `Connection refused`, means something still blocks
+   it, or vigil is not running and bound to `0.0.0.0` in WSL. (`curl -I` sends a `HEAD`
+   request, which `/login` answers with `405`; that also proves the connection works.)
+
+6. If step 5 still times out, Windows Defender Firewall on the Windows side may be dropping it too.
+   In the same administrator PowerShell, add a rule for the private network profile (use `Any`
+   instead of `Private` if the desktop's network is set to Public) and test again:
+
+       New-NetFirewallRule -DisplayName "vigil" -Direction Inbound -Protocol TCP -LocalPort 7787 -Action Allow -Profile Private
+
+   To take a rule away later, run `Remove-NetFirewallHyperVRule -Name vigil` or
+   `Remove-NetFirewallRule -DisplayName "vigil"`.
+
+These Windows commands follow Microsoft's pages
+[Accessing network applications with WSL](https://learn.microsoft.com/en-us/windows/wsl/networking)
+and [Configure Hyper-V firewall](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/hyper-v-firewall).
+They have not yet been run on a real desktop by the vigil author; if one fails, trust Microsoft's
+current pages over this one.
+
+**The risks, plainly.** vigil speaks plain HTTP, so on the LAN the token and the pages travel in
+clear text: anyone who can watch the network can read the token and then do everything a `full`
+token does, including resuming sessions. Anyone on the LAN can also reach the login page and keep
+guessing. Use it only on a network you trust, keep the token long and random, and never forward
+this port to the internet. To reach a machine from outside, use Tailscale or a reverse proxy with
+HTTPS, as described under [Remote access](#remote-access).
 
 ## License
 

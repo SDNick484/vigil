@@ -23,6 +23,7 @@
     <span class="muted">works only if the session is still running</span></p>
   {% endif %}
   {% if row.machine_url %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}" rel="noopener">Resume on {{ row.machine }}</a></p>{% endif %}
+  {% if row.machine_url %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ row.machine }}</a></p>{% endif %}
   {% set command = resume_command(row) %}
   <p>
     <code id="command">{{ command }}</code>
