@@ -4,7 +4,8 @@ import re
 import sqlite3
 import sys
 import time
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -20,14 +21,14 @@ from tests.test_api import (
     remote_client,  # noqa: F401 - a fixture, used by name
 )
 from tests.test_review_runner import ANSWER, claude_result
-from tests.test_review_store import NUMBERS, insert
+from tests.test_review_store import AT, NUMBERS, insert
 from vigil.apply import file_hash
 from vigil.config import load_config
-from vigil.index.db import connect
+from vigil.index.db import connect, to_db
 from vigil.index.scanner import scan
 from vigil.review.numbers import compute_numbers, numbers_to_dict
 from vigil.review.runner import STOPPED
-from vigil.review.schema import Advice, FileTarget, Suggestion
+from vigil.review.schema import Advice, FileTarget, Suggestion, Verdict
 from vigil.review.store import INTERRUPTED, finish, get_review
 from vigil.web import WebState
 from vigil.web.app import create_app
@@ -858,3 +859,90 @@ def test_api_review_and_change(vigil_env: VigilEnv, web_client: TestClient, proj
     refused = web_client.get(f"/api/v1/reviews/{review_id}/suggestions/3/change")
     assert refused.status_code == 409
     assert web_client.get(f"/api/v1/reviews/{review_id}/suggestions/4/change").status_code == 404
+
+
+def judged_review(
+    env: VigilEnv, verdict: Verdict | None, *cards: Suggestion, advice: tuple[Advice, ...] = ()
+) -> int:
+    """A finished review of NAMED (made at `tests.test_review_store.AT`) with `verdict`."""
+    conn = connect(env.index)
+    review_id = insert(conn)
+    finish(
+        conn,
+        review_id,
+        suggestions=list(cards),
+        advice=list(advice),
+        cost_usd=0.1,
+        verdict=verdict,
+    )
+    conn.close()
+    return review_id
+
+
+def set_last_activity(env: VigilEnv, at: datetime) -> None:
+    conn = connect(env.index)
+    with conn:
+        conn.execute(
+            "UPDATE sessions SET last_activity_at = ? WHERE session_id = ?", (to_db(at), NAMED)
+        )
+    conn.close()
+
+
+def test_fragment_shows_verdict(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    set_last_activity(vigil_env, AT - timedelta(hours=1))
+    good = judged_review(vigil_env, Verdict(True, "Most time went to the test runs."))
+    text = web_client.get(f"/sessions/{NAMED}/reviews/{good}").text
+    assert "<h4>Ran efficiently</h4>" in text and "Could go better" not in text
+    assert "Most time went to the test runs." in text
+    assert "The session continued after this review" not in text
+
+    card = flag_card("--model", "opus")
+    advice = Advice("Trim tool output", "One Bash result was 40k characters.")
+    bad = judged_review(vigil_env, Verdict(False, "Three rewrites."), card, advice=(advice,))
+    for url in (f"/sessions/{NAMED}/reviews/{bad}", f"/sessions/{NAMED}"):
+        text = web_client.get(url).text
+        assert "<h4>Could go better</h4>" in text
+        # The heading, the summary, then the suggestions and the token advice.
+        order = ["Could go better", "Three rewrites.", "Try a flag", "Trim tool output"]
+        assert [text.index(part) for part in order] == sorted(text.index(p) for p in order)
+    api = web_client.get(f"/api/v1/reviews/{bad}").json()
+    assert api["verdict"] == {"efficient": False, "summary": "Three rewrites."}
+
+
+def test_contradictory_answer_shown_as_given(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    cards = (flag_card("--model", "opus"), replace(flag_card("--effort", "low"), title="Other"))
+    review_id = judged_review(vigil_env, Verdict(True, "Fine."), *cards)
+    text = web_client.get(f"/sessions/{NAMED}/reviews/{review_id}").text
+    assert "<h4>Ran efficiently</h4>" in text and "Could go better" not in text
+    assert "Try a flag" in text and "Other" in text
+    assert f'id="suggestion-{review_id}-0"' in text
+    assert f'id="suggestion-{review_id}-1"' in text
+
+
+def test_verdict_out_of_date_note(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    review_id = judged_review(vigil_env, Verdict(False, "S"))
+    set_last_activity(vigil_env, AT + timedelta(minutes=30))
+    for url in (f"/sessions/{NAMED}/reviews/{review_id}", f"/sessions/{NAMED}"):
+        text = web_client.get(url).text
+        assert "The session continued after this review" in text, url
+    # A review still running is not called out of date.
+    conn = connect(vigil_env.index)
+    running = insert(conn)
+    conn.close()
+    text = web_client.get(f"/sessions/{NAMED}/reviews/{running}").text
+    assert "The session continued after this review" not in text
+
+
+def test_old_review_renders_as_before(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    review_id = judged_review(vigil_env, None, flag_card("--model", "opus"))
+    text = web_client.get(f"/sessions/{NAMED}/reviews/{review_id}").text
+    assert "Ran efficiently" not in text and "Could go better" not in text
+    assert 'class="verdict"' not in text
+    assert "Try a flag" in text and NOTE in text
+    assert web_client.get(f"/api/v1/reviews/{review_id}").json()["verdict"] is None
+
+
+def test_verdict_summary_is_escaped(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    review_id = judged_review(vigil_env, Verdict(False, "<script>alert(1)</script>"))
+    text = web_client.get(f"/sessions/{NAMED}/reviews/{review_id}").text
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in text and "<script>alert" not in text

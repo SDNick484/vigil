@@ -2,13 +2,16 @@
    GET /sessions/{id}/reviews/{rid} serves it. While it runs it reloads itself every 2 s.
    `review_peer` names the peer whose session it is (a `vigil.peers.PeerReview`, whose
    `indices` are the peer's positions of its suggestions); its links go to the mirrors under
-   /peers/{peer}/. #}
+   /peers/{peer}/. `session_last_activity` (optional) is when the session was last active: a
+   finished review older than that says the session continued after it. #}
 {% set peer_name = review_peer|default(none) %}
+{% set last_activity = session_last_activity|default(none) %}
 {% set prefix = "/peers/" ~ peer_name if peer_name else "" %}
 {% set url = prefix ~ "/sessions/" ~ review.session_id|urlencode ~ "/reviews/" ~ review.id %}
 <article class="review" id="review-{{ review.id }}"{% if review.status == "running" %}
          hx-get="{{ url }}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
   <h3>Review of {{ review.created_at|when }}
+    {% if review.status == "done" and last_activity and last_activity > review.created_at %}<span class="muted">The session continued after this review</span>{% endif %}
     <span class="status status-review-{{ review.status }}">{{ review.status }}</span>
     {% if review.cost_usd is not none %}<span class="muted tabular-nums">${{ "%.2f"|format(review.cost_usd) }}</span>{% endif %}
   </h3>
@@ -20,6 +23,12 @@
   {% else %}
   {% if review.error %}<p class="muted">Note: {{ review.error }}</p>{% endif %}
   <p class="note">Suggestions come from Claude reading this session. Check them before acting.</p>
+  {% if review.verdict %}
+  <div class="verdict">
+    <h4>{{ "Ran efficiently" if review.verdict.efficient else "Could go better" }}</h4>
+    <p>{{ review.verdict.summary }}</p>
+  </div>
+  {% endif %}
   {% for suggestion in review.suggestions %}
   {% set index = review.indices[loop.index0] if review.indices is defined else loop.index0 %}
   <div class="suggestion" id="suggestion-{{ review.id }}-{{ index }}">

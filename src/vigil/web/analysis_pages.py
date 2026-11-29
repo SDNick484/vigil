@@ -127,6 +127,7 @@ def session_analysis_page(request: Request, session_id: str) -> Any:
         "catalog": catalog,
         "review_budget": web.config.review.max_budget_usd,
         "error": error,
+        "session_last_activity": row.last_activity_at,
     }
     return _render(request, context, 404 if error else 200)
 
@@ -163,6 +164,7 @@ def peer_session_analysis_page(request: Request, peer: str, session_id: str) -> 
         "catalog": None,
         "review_budget": None,
         "error": error,
+        "session_last_activity": row.last_activity_at,
     }
     return _render(request, context, 502 if error else 200)
 

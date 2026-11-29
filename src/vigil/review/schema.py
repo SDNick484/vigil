@@ -1,5 +1,5 @@
 """What Claude is asked to answer with (`SCHEMA`, passed to `claude --json-schema`), and reading
-that answer back (`parse_output`).
+that answer back (`parse_verdict`, `parse_output`).
 
 The answer comes from Claude reading a transcript that can hold fetched web pages and other
 untrusted text, so it is untrusted too: every item is checked here, an invalid one is dropped
@@ -32,6 +32,19 @@ def _text(description: str) -> dict[str, Any]:
 SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
+        "verdict": {
+            "type": "object",
+            "description": "Whether the session ran efficiently for what it set out to do.",
+            "properties": {
+                "efficient": {
+                    "type": "boolean",
+                    "description": "True when nothing would make a significant difference.",
+                },
+                "summary": _text("Why, in one to three sentences, at most 500 characters."),
+            },
+            "required": ["efficient", "summary"],
+            "additionalProperties": False,
+        },
         "suggestions": {
             "type": "array",
             "description": "At most ten, the one with the most expected benefit first.",
@@ -88,9 +101,18 @@ SCHEMA: dict[str, Any] = {
             },
         },
     },
-    "required": ["suggestions", "token_advice"],
+    "required": ["verdict", "suggestions", "token_advice"],
     "additionalProperties": False,
 }
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """Whether the session ran efficiently (`efficient`: nothing would make a significant
+    difference), and why (`summary`, cleaned to `MAX_TEXT` characters)."""
+
+    efficient: bool
+    summary: str
 
 
 @dataclass(frozen=True)
@@ -193,6 +215,17 @@ def _advice(item: Any) -> Advice | None:
         return None
     title, why = _cut(item.get("title"), MAX_TITLE), _cut(item.get("why"))
     return Advice(title=title, why=why) if title and why else None
+
+
+def parse_verdict(data: Any) -> Verdict | None:
+    """The verdict in Claude's answer `data`: None unless `data["verdict"]` is an object with a
+    boolean `efficient` and a non-empty string `summary` (non-empty once cleaned), so an answer
+    without a valid one is read as before, with no verdict."""
+    verdict = _object(_object(data).get("verdict"))
+    efficient, summary = verdict.get("efficient"), _cut(verdict.get("summary"))
+    if not isinstance(efficient, bool) or not summary:
+        return None
+    return Verdict(efficient=efficient, summary=summary)
 
 
 def parse_output(data: Any) -> tuple[list[Suggestion], list[Advice]]:

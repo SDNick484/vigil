@@ -1523,3 +1523,88 @@ def test_filter_sessions_since(index_db: sqlite3.Connection) -> None:
     naive = times[1].replace(tzinfo=None)
     assert filter_sessions(rows, since=naive) == filter_sessions(rows, since=times[1])
     assert len(filter_sessions(rows, since=times[-1] + timedelta(1))) == 0
+
+
+PEER_C_REVIEW: dict[str, Any] = {
+    "id": 7,
+    "session_id": C_SESSION,
+    "machine": "not-used",
+    "created_at": "2026-11-01T10:00:00.000000+00:00",
+    "finished_at": "2026-11-01T10:01:00.000000+00:00",
+    "status": "done",
+    "cost_usd": 0.2,
+    "numbers": None,
+    "suggestions": [
+        {"kind": "habit", "title": "Say which file", "why": "It saves a search.", "evidence": ""}
+    ],
+    "advice": [],
+    "error": None,
+}
+"""A done review of peer-c's session, as a vigil from before verdicts serves it."""
+
+
+def serve_peer_c_review(machines: Machines, review: dict[str, Any], **session: Any) -> None:
+    """Make peer-c serve `review` (as review 7 and its session's list) and its session."""
+
+    def peer_c(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/v1/reviews/7":
+            return httpx.Response(200, json=review)
+        if request.url.path == f"/api/v1/sessions/{C_SESSION}/reviews":
+            return httpx.Response(200, json=[review])
+        return httpx.Response(200, json=[canned_session(**session)])
+
+    machines.network.hosts[PEER_C_HOST] = peer_c
+
+
+def test_peer_review_with_verdict(machines: Machines) -> None:
+    summary = "\x1b[2J<script>x</script>" + "s" * 600
+    review = {**PEER_C_REVIEW, "verdict": {"efficient": False, "summary": summary}}
+    found = peers.review_from_dict(review, "peer-c")
+    assert found is not None and found.verdict is not None
+    assert found.verdict.efficient is False
+    assert "\x1b" not in found.verdict.summary and len(found.verdict.summary) == 500
+    for bad in ({"efficient": "no", "summary": "x"}, {"efficient": True, "summary": 3}, "yes"):
+        odd = peers.review_from_dict({**review, "verdict": bad}, "peer-c")
+        assert odd is not None and odd.verdict is None and len(odd.suggestions) == 1
+
+    serve_peer_c_review(machines, review)
+    fragment = machines.laptop.get(f"/peers/peer-c/sessions/{C_SESSION}/reviews/7").text
+    assert "<h4>Could go better</h4>" in fragment
+    assert "<script>" not in fragment and "\x1b" not in fragment
+    assert "[2J&lt;script&gt;x&lt;/script&gt;" in fragment
+    assert "s" * 479 in fragment and "s" * 480 not in fragment  # cut to 500 in all
+    assert fragment.index("Could go better") < fragment.index("Say which file")
+    assert "The session continued after this review" not in fragment
+    listed = machines.laptop.get(f"/peers/peer-c/api/v1/sessions/{C_SESSION}/reviews").json()
+    assert listed[0]["verdict"] == {"efficient": False, "summary": found.verdict.summary}
+
+
+def test_peer_review_without_verdict(machines: Machines) -> None:
+    """A peer running a vigil from before verdicts: its review reads and renders as before."""
+    found = peers.review_from_dict(PEER_C_REVIEW, "peer-c")
+    assert found is not None
+    assert found.verdict is None
+    assert [s.title for s in found.suggestions] == ["Say which file"]
+    assert (found.status, found.cost_usd, found.indices) == ("done", 0.2, (0,))
+
+    serve_peer_c_review(machines, PEER_C_REVIEW)
+    fragment = machines.laptop.get(f"/peers/peer-c/sessions/{C_SESSION}/reviews/7")
+    assert fragment.status_code == 200
+    assert "Ran efficiently" not in fragment.text and "Could go better" not in fragment.text
+    assert "Say which file" in fragment.text
+    page = machines.laptop.get(f"/peers/peer-c/sessions/{C_SESSION}")
+    assert page.status_code == 200 and 'id="review-7"' in page.text
+    listed = machines.laptop.get(f"/peers/peer-c/api/v1/sessions/{C_SESSION}/reviews")
+    assert listed.status_code == 200 and listed.json()[0]["verdict"] is None
+
+
+def test_peer_review_out_of_date_note(machines: Machines) -> None:
+    review = {**PEER_C_REVIEW, "verdict": {"efficient": True, "summary": "Fine."}}
+    serve_peer_c_review(machines, review, last_activity_at="2026-11-01T11:00:00.000000+00:00")
+    for url in (
+        f"/peers/peer-c/sessions/{C_SESSION}/reviews/7",
+        f"/peers/peer-c/sessions/{C_SESSION}",
+    ):
+        text = machines.laptop.get(url).text
+        assert "The session continued after this review" in text, url
+        assert "<h4>Ran efficiently</h4>" in text

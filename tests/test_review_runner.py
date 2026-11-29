@@ -13,6 +13,7 @@ from vigil.config import ReviewConfig
 from vigil.index.queries import get_session
 from vigil.review.numbers import SessionNumbers, TurnTokens, compute_numbers
 from vigil.review.runner import (
+    NOT_AVAILABLE,
     ReviewRefused,
     ReviewSlot,
     build_prompt,
@@ -20,7 +21,7 @@ from vigil.review.runner import (
     review_argv,
     run_review,
 )
-from vigil.review.schema import SCHEMA, Advice, Suggestion, parse_output
+from vigil.review.schema import SCHEMA, Advice, Suggestion, Verdict, parse_output, parse_verdict
 from vigil.review.store import get_review
 
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"
@@ -134,7 +135,7 @@ def test_review_config_defaults() -> None:
 def test_schema_lists_the_three_kinds() -> None:
     item = SCHEMA["properties"]["suggestions"]["items"]
     assert item["properties"]["kind"]["enum"] == ["flag", "file", "habit"]
-    assert set(SCHEMA["required"]) == {"suggestions", "token_advice"}
+    assert set(SCHEMA["required"]) == {"verdict", "suggestions", "token_advice"}
 
 
 def test_parse_output_drops_invalid_and_truncates() -> None:
@@ -224,7 +225,7 @@ def test_build_prompt_has_numbers_catalog_and_flags() -> None:
         CatalogEntry("subcommand", "agents", None, None, "List agents"),
         CatalogEntry("subcommand_flag", "--json", None, "agents", "Print JSON"),
     ]
-    prompt = build_prompt(numbers(), catalog, ("--model", "opus"))
+    prompt = build_prompt(numbers(), catalog, ("--model", "opus"), "ANALYSIS-TEXT")
     assert "--model: Model for the session" in prompt
     assert "agents: List agents" in prompt
     assert "--model opus" in prompt
@@ -380,3 +381,138 @@ def test_claude_home_untouched_by_review(
     stored = get_review(index_db, review(index_db))
     assert stored is not None and stored.status == "done"
     assert listing() == before
+
+
+def test_prompt_is_the_approved_text() -> None:
+    text = build_prompt(numbers(), [], (), "ANALYSIS-TEXT")
+    assert 'Put that judgement in "verdict"' in text
+    assert 'When "efficient" is true, give none. Do not pad.' in text
+    assert "only where they would save a significant amount; otherwise leave it empty." in text
+    assert "vigil's analysis of the transcript" in text and "ANALYSIS-TEXT" in text
+    assert text.index("ANALYSIS-TEXT") > text.index("Numbers vigil computed")
+    assert "$" + "analysis" not in text
+
+
+def test_parse_verdict() -> None:
+    assert parse_verdict({"verdict": {"efficient": True, "summary": "Fine."}}) == Verdict(
+        True, "Fine."
+    )
+    assert parse_verdict({"verdict": {"efficient": "yes", "summary": "x"}}) is None
+    assert parse_verdict({"verdict": {"efficient": 1, "summary": "x"}}) is None
+    assert parse_verdict({"verdict": {"efficient": False, "summary": ""}}) is None
+    assert parse_verdict({"verdict": {"efficient": False, "summary": "\x07\x1b"}}) is None
+    assert parse_verdict({"verdict": {"efficient": False}}) is None
+    assert parse_verdict({"verdict": "efficient"}) is None
+    assert parse_verdict({}) is None
+    assert parse_verdict(None) is None
+    long = parse_verdict({"verdict": {"efficient": False, "summary": "\x1b[2J" + "a" * 900}})
+    assert long is not None and len(long.summary) == 500 and "\x1b" not in long.summary
+
+
+def test_schema_requires_verdict() -> None:
+    assert SCHEMA["required"] == ["verdict", "suggestions", "token_advice"]
+    verdict = SCHEMA["properties"]["verdict"]
+    assert verdict["properties"]["efficient"]["type"] == "boolean"
+    assert verdict["properties"]["summary"] == {
+        "type": "string",
+        "description": "Why, in one to three sentences, at most 500 characters.",
+    }
+    assert verdict["required"] == ["efficient", "summary"]
+
+
+def test_review_stores_verdict(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, session_cwd: Path
+) -> None:
+    answer = {**ANSWER, "verdict": {"efficient": False, "summary": "S"}}
+    fake_bin.install("claude", stdout=claude_result(structured_output=answer))
+    stored = get_review(index_db, review(index_db))
+    assert stored is not None
+    assert stored.status == "done"
+    assert stored.verdict == Verdict(False, "S")
+    assert len(stored.suggestions) == 3
+    (call,) = fake_bin.calls("claude")
+    prompt = call.argv[-1]
+    # The analysis report, as `vigil analyze` prints it, follows the numbers.
+    assert "$" + "analysis" not in prompt and NOT_AVAILABLE not in prompt
+    assert prompt.index("vigil's analysis of the transcript") > prompt.index("Numbers vigil")
+
+
+def test_efficient_answer_with_no_suggestions(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, session_cwd: Path
+) -> None:
+    answer = {
+        "verdict": {"efficient": True, "summary": "Most time went to the test runs."},
+        "suggestions": [],
+        "token_advice": [],
+    }
+    fake_bin.install("claude", stdout=claude_result(structured_output=answer))
+    stored = get_review(index_db, review(index_db))
+    assert stored is not None
+    assert (stored.status, stored.suggestions, stored.advice) == ("done", [], [])
+    assert stored.verdict == Verdict(True, "Most time went to the test runs.")
+
+
+def test_review_without_verdict_still_done(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, session_cwd: Path
+) -> None:
+    fake_bin.install("claude", stdout=claude_result(structured_output=ANSWER))
+    stored = get_review(index_db, review(index_db))
+    assert stored is not None
+    assert (stored.status, stored.verdict) == ("done", None)
+    assert len(stored.suggestions) == 3 and len(stored.advice) == 1
+
+
+def test_review_with_an_invalid_verdict_keeps_the_rest(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, session_cwd: Path
+) -> None:
+    answer = {**ANSWER, "verdict": {"efficient": "no", "summary": "S"}}
+    fake_bin.install("claude", stdout=claude_result(structured_output=answer))
+    stored = get_review(index_db, review(index_db))
+    assert stored is not None
+    assert (stored.status, stored.verdict, len(stored.suggestions)) == ("done", None, 3)
+
+
+def test_begin_review_unreadable_analysis(
+    index_db: sqlite3.Connection,
+    fake_bin: FakeBin,
+    session_cwd: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unreadable(conn: sqlite3.Connection, row: Any) -> dict[str, Any]:
+        raise OSError("gone")
+
+    monkeypatch.setattr("vigil.review.runner.load_report", unreadable)
+    fake_bin.install("claude", stdout=claude_result(structured_output=ANSWER))
+    stored = get_review(index_db, review(index_db))
+    assert stored is not None and stored.status == "done"
+    (call,) = fake_bin.calls("claude")
+    assert "vigil's analysis of the transcript (names, counts and timings only; " in call.argv[-1]
+    assert f"transcript file):\n{NOT_AVAILABLE}\n" in call.argv[-1]
+
+
+def test_prompt_carries_the_analysis_and_no_transcript_text(
+    index_db: sqlite3.Connection,
+    fake_bin: FakeBin,
+    claude_home: Path,
+    analysis_home: Path,
+    tmp_path: Path,
+) -> None:
+    from tests.conftest import MAIN
+    from vigil.analysis import analyze_session, summary_of
+    from vigil.analysis.render import render_session
+    from vigil.index.scanner import scan
+
+    scan(index_db, claude_home)
+    folder = tmp_path / "main-work"
+    folder.mkdir()
+    with index_db:
+        index_db.execute("UPDATE sessions SET cwd = ? WHERE session_id = ?", (str(folder), MAIN))
+    row = get_session(index_db, MAIN)
+    assert row is not None
+    fake_bin.install("claude", stdout=claude_result(structured_output=ANSWER))
+    run_review(row, ReviewConfig(), [], (), index_db)
+    (call,) = fake_bin.calls("claude")
+    prompt = call.argv[-1]
+    expected = render_session(summary_of(analyze_session(analysis_home / f"{MAIN}.jsonl")))
+    assert f"transcript file):\n{expected}\n" in prompt
+    assert "LEAK-MARKER" not in prompt

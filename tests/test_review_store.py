@@ -2,10 +2,17 @@ import json
 import sqlite3
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import cast
 
+import pytest
+
+from tests.conftest import install_fixture_transcripts
+from vigil.index import db
+from vigil.index.db import connect
+from vigil.index.scanner import scan
 from vigil.review.numbers import SessionNumbers, TurnTokens
-from vigil.review.schema import Advice, Suggestion
+from vigil.review.schema import Advice, Suggestion, Verdict
 from vigil.review.store import (
     INTERRUPTED,
     fail,
@@ -186,3 +193,74 @@ def test_review_to_dict(index_db: sqlite3.Connection) -> None:
         }
     ]
     assert data["numbers"]["compactions"] == 1  # type: ignore[index]
+
+
+def test_migration_0008_old_rows_have_no_verdict(
+    tmp_path: Path, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A review stored before migration 0008 reads back as before, with no verdict."""
+    install_fixture_transcripts(claude_home)
+    path = tmp_path / "old" / "index.db"
+    every = db.migrations()
+    assert (8, "0008_review_verdict.sql") in [(v, name) for v, name, _ in every]
+    monkeypatch.setattr(db, "migrations", lambda: [m for m in every if m[0] < 8])
+    conn = connect(path)
+    scan(conn, claude_home)
+    review_id = insert(conn)
+    with conn:  # done, as a vigil from before verdicts stored it
+        conn.execute(
+            "UPDATE reviews SET status = 'done', suggestions = ?, advice = '[]' WHERE id = ?",
+            (json.dumps([asdict(FLAG)]), review_id),
+        )
+    conn.close()
+    monkeypatch.setattr(db, "migrations", lambda: every)
+    conn = connect(path)
+    try:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(reviews)")}
+        assert {"verdict_efficient", "verdict_summary"} <= columns
+        old = get_review(conn, review_id)
+        assert old is not None
+        assert (old.status, old.verdict, [s.title for s in old.suggestions]) == (
+            "done",
+            None,
+            ["Plan first"],
+        )
+        assert review_to_dict(old)["verdict"] is None
+        with pytest.raises(sqlite3.IntegrityError):
+            with conn:
+                conn.execute("UPDATE reviews SET verdict_efficient = 2 WHERE id = ?", (review_id,))
+    finally:
+        conn.close()
+
+
+def test_finish_stores_the_verdict(index_db: sqlite3.Connection) -> None:
+    review_id = insert(index_db)
+    finish(
+        index_db,
+        review_id,
+        suggestions=[],
+        advice=[],
+        cost_usd=0.1,
+        verdict=Verdict(True, "Fine."),
+    )
+    stored = get_review(index_db, review_id)
+    assert stored is not None and stored.verdict == Verdict(True, "Fine.")
+    # Only both columns make a verdict.
+    with index_db:
+        index_db.execute("UPDATE reviews SET verdict_summary = NULL WHERE id = ?", (review_id,))
+    half = get_review(index_db, review_id)
+    assert half is not None and half.verdict is None
+
+
+def test_review_to_dict_verdict(index_db: sqlite3.Connection) -> None:
+    judged = insert(index_db)
+    verdict = Verdict(True, "S")
+    finish(index_db, judged, suggestions=[], advice=[], cost_usd=0.1, verdict=verdict)
+    plain = insert(index_db, at=AT + timedelta(minutes=1))
+    finish(index_db, plain, suggestions=[FLAG], advice=[], cost_usd=0.1)
+    found = get_review(index_db, judged)
+    assert found is not None
+    assert review_to_dict(found)["verdict"] == {"efficient": True, "summary": "S"}
+    found = get_review(index_db, plain)
+    assert found is not None
+    assert review_to_dict(found)["verdict"] is None

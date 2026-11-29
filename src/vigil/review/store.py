@@ -1,5 +1,6 @@
-"""Reviews in the index (migration 0005): one row per review, `running` until it is `done` or
-`failed`. A review goes when its session leaves the index (the foreign key cascades)."""
+"""Reviews in the index (migration 0005, and 0008 for the verdict): one row per review, `running`
+until it is `done` or `failed`. A review goes when its session leaves the index (the foreign key
+cascades)."""
 
 import json
 import math
@@ -10,7 +11,7 @@ from typing import Any, Literal
 
 from vigil.index.db import from_db, to_db
 from vigil.review.numbers import SessionNumbers, numbers_from_dict, numbers_to_dict
-from vigil.review.schema import Advice, Suggestion
+from vigil.review.schema import Advice, Suggestion, Verdict
 
 ReviewStatus = Literal["running", "done", "failed"]
 
@@ -36,6 +37,9 @@ class Review:
     advice: list[Advice]
     error: str | None
     """Why it failed; on a review that is done, a note such as going over the budget."""
+    verdict: Verdict | None = None
+    """Whether the session ran efficiently, and why; None for a review made before verdicts, one
+    whose answer had no valid verdict, and one not done."""
 
 
 def _finite(value: Any) -> bool:
@@ -100,6 +104,14 @@ def _advice(text: str | None) -> list[Advice]:
     return found
 
 
+def _verdict(row: sqlite3.Row) -> Verdict | None:
+    """The stored verdict, only when both of its columns are set."""
+    efficient, summary = row["verdict_efficient"], row["verdict_summary"]
+    if efficient is None or summary is None:
+        return None
+    return Verdict(efficient=bool(efficient), summary=summary)
+
+
 def _review(row: sqlite3.Row) -> Review:
     created_at = from_db(row["created_at"])
     assert created_at is not None  # NOT NULL in the schema
@@ -117,6 +129,7 @@ def _review(row: sqlite3.Row) -> Review:
         suggestions=_suggestions(row["suggestions"]),
         advice=_advice(row["advice"]),
         error=row["error"],
+        verdict=_verdict(row),
     )
 
 
@@ -158,13 +171,16 @@ def finish(
     cost_usd: float | None,
     model: str | None = None,
     error: str | None = None,
+    verdict: Verdict | None = None,
 ) -> None:
-    """Mark a review done with what Claude suggested. `model` replaces the stored model when
-    given; `error` is a note (the review still counts as done)."""
+    """Mark a review done with Claude's verdict (None when its answer had no valid one) and what
+    it suggested. `model` replaces the stored model when given; `error` is a note (the review
+    still counts as done)."""
     with conn:
         conn.execute(
             "UPDATE reviews SET status = 'done', finished_at = ?, suggestions = ?, advice = ?, "
-            "cost_usd = ?, model = COALESCE(?, model), error = ? WHERE id = ?",
+            "cost_usd = ?, model = COALESCE(?, model), error = ?, verdict_efficient = ?, "
+            "verdict_summary = ? WHERE id = ?",
             (
                 to_db(datetime.now(UTC)),
                 _dump([asdict(s) for s in suggestions]),
@@ -172,6 +188,8 @@ def finish(
                 _cost(cost_usd),
                 model,
                 error,
+                None if verdict is None else int(verdict.efficient),
+                None if verdict is None else verdict.summary,
                 review_id,
             ),
         )
@@ -251,4 +269,5 @@ def review_to_dict(review: Review) -> dict[str, object]:
         "suggestions": [asdict(s) for s in review.suggestions],
         "advice": [asdict(a) for a in review.advice],
         "error": review.error,
+        "verdict": asdict(review.verdict) if review.verdict is not None else None,
     }

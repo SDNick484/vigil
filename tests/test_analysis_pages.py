@@ -7,7 +7,9 @@ peer page over the peers of `tests/test_analysis_peers.py` (its `laptop` fixture
 """
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +25,7 @@ from vigil.analysis import analyze_session
 from vigil.analysis.render import count, duration
 from vigil.index.db import connect
 from vigil.peers import PeerHub
+from vigil.review.schema import Verdict
 from vigil.review.store import finish, insert_running
 from vigil.web.analysis import ANALYSIS_PEER_TIMEOUT
 
@@ -425,3 +428,73 @@ def test_project_link_only_on_a_local_session(client: TestClient) -> None:  # no
 def test_project_page_not_on_a_hub(hub_client_for: Callable[..., TestClient]) -> None:
     page = hub_client_for(FULL).get("/projects/analysis", params={"project": KEY})
     assert page.status_code == 404
+
+
+def main_review(env: VigilEnv, verdict: Verdict | None, *cards: Any, at: datetime = NEWER) -> int:
+    """A finished review of MAIN made at `at`, with `verdict` and the suggestions `cards`."""
+    conn = connect(env.index)
+    review_id = insert_running(
+        conn,
+        session_id=MAIN,
+        machine="placeholder-host",
+        numbers=NUMBERS,
+        claude_version=None,
+        model=None,
+        created_at=at,
+    )
+    finish(conn, review_id, suggestions=list(cards), advice=[], cost_usd=0.5, verdict=verdict)
+    conn.close()
+    return review_id
+
+
+def test_session_page_shows_the_verdict(client: TestClient, vigil_env: VigilEnv) -> None:  # noqa: F811
+    main_review(vigil_env, Verdict(False, "Most of the time went to one slow tool."), FLAG)
+    text = client.get(f"/sessions/{MAIN}/analysis").text
+    verdict = text[text.index('id="verdict-section"') :]
+    assert "<h4>Could go better</h4>" in verdict
+    assert "Most of the time went to one slow tool." in verdict
+    assert verdict.index("Could go better") < verdict.index("Plan first")
+    # MAIN was last active on 2026-11-20, before the review (`NEWER`).
+    assert "The session continued after this review" not in text
+
+
+def test_session_page_contradictory_verdict(client: TestClient, vigil_env: VigilEnv) -> None:  # noqa: F811
+    other = replace(FLAG, title="Name the file")
+    main_review(vigil_env, Verdict(True, "Fine."), FLAG, other)
+    text = client.get(f"/sessions/{MAIN}/analysis").text
+    assert "<h4>Ran efficiently</h4>" in text and "Could go better" not in text
+    assert "Plan first" in text and "Name the file" in text
+
+
+def test_session_page_verdict_out_of_date(client: TestClient, vigil_env: VigilEnv) -> None:  # noqa: F811
+    main_review(vigil_env, Verdict(True, "Fine."), at=datetime(2020, 1, 1, tzinfo=UTC))
+    text = client.get(f"/sessions/{MAIN}/analysis").text
+    assert "The session continued after this review" in text
+
+
+def test_session_page_old_review_renders_as_before(
+    client: TestClient,  # noqa: F811
+    vigil_env: VigilEnv,
+) -> None:
+    main_review(vigil_env, None, FLAG)
+    text = client.get(f"/sessions/{MAIN}/analysis").text
+    assert "Plan first" in text and "Run it again" in text
+    assert "Ran efficiently" not in text and "Could go better" not in text
+
+
+def test_peer_page_shows_the_peer_verdict(peers: Laptop, tmp_path: Path) -> None:
+    conn = connect(tmp_path / "peer_b" / "index.db")  # peer-b's index (`laptop`)
+    review_id = insert_running(
+        conn,
+        session_id=MAIN,
+        machine="placeholder-host",
+        numbers=NUMBERS,
+        claude_version=None,
+        model=None,
+        created_at=NEWER,
+    )
+    finish(conn, review_id, suggestions=[], advice=[], cost_usd=0.1, verdict=Verdict(True, "OK."))
+    conn.close()
+    text = peers.client.get(f"/peers/peer-b/sessions/{MAIN}/analysis").text
+    assert f'id="review-{review_id}"' in text
+    assert "<h4>Ran efficiently</h4>" in text and "OK." in text

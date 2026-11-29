@@ -353,6 +353,7 @@ def session_page(request: Request, session_id: str) -> Any:
         "review_peer": None,
         "catalog": catalog,
         "review_budget": web.config.review.max_budget_usd,
+        "session_last_activity": row.last_activity_at,
     }
     return _render(request, "session_detail.html", context)
 
@@ -410,6 +411,7 @@ def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
         "reviews": reviews,
         "reviews_error": reviews_error,
         "review_peer": peer,
+        "session_last_activity": row.last_activity_at,
     }
     return _render(request, "session_detail.html", context)
 
