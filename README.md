@@ -460,7 +460,8 @@ pages:
   here before it is served, plus `"machine": "<name>"`. Keys this vigil does not know and values
   of the wrong type are left out, and every name and id goes through the same cleaner as a local
   report. The peer's 404 comes back with its reason; 502 when the peer cannot be reached, refuses
-  the request, or sends an analysis this vigil cannot read. Nothing is cached here.
+  the request, or sends an analysis this vigil cannot read. Nothing is cached here, and the peer
+  has 30 seconds to answer (the other peer reads have 3).
 
 The pages also fetch two HTML fragments: `GET /sessions/{id}/reviews/{rid}` (one review, which
 reloads itself while it runs) and `GET /reviews/{rid}/suggestions/{i}/change` (a file
@@ -612,6 +613,27 @@ file changes, so a session that is still running is analysed as far as it has be
   ([retrospectives in Claude Code](#retrospectives-in-claude-code)).
 - It exits 1 with a message on standard error when nothing matches or the transcript cannot be
   read.
+
+### Analysis in the browser
+
+Each session page has an **Analysis** link to `/sessions/{id}/analysis`, the whole report on one
+page: the headline figures (active time against the span, the cost Claude Code recorded, the cache
+hit share), where the time went (a bar and the longest idle gaps), where the tokens went (by model,
+skill, subagent, MCP server, and plugin, with the main session and its subagents apart), tools
+(per tool, the slowest and largest calls, failures, and repeats), subagents, compactions,
+interrupts, hooks, permissions, errors, pull requests, and the longest exchanges. Every record
+shows its transcript line number. A section the transcript has no records for, and a figure it did
+not record, read `not recorded`, never 0. Lists show what the summary shows, and the rest, with
+every tool call and exchange, is folded into a `<details>` element. The page ends with the review
+block: **Get the verdict** starts a [review](#session-reviews) of the session, and **Run it again**
+starts another once there is one; nothing runs on page load.
+
+A peer's session has the same page at `/peers/{name}/sessions/{id}/analysis`, built from the
+peer's own full report, which is rebuilt here before it is drawn (hostile names are cleaned and
+escaped, and only validated GitHub pull request links become links). The peer has 30 seconds to
+answer, since it may have to read the transcript first; a peer that runs an older vigil without
+analysis, or does not answer in time, is said so on the page. A hub has neither page: it holds no
+transcripts.
 
 ### Project analysis
 

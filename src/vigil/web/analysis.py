@@ -16,13 +16,17 @@ from vigil.analysis import load_report, project_report, summary_of
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.report import clean_report
 from vigil.index.queries import get_session
-from vigil.peers import PEER_TIMEOUT, is_session_id
+from vigil.peers import is_session_id
 from vigil.web import connection, local_only, state
 from vigil.web.api import RefusalOut
 
 router = APIRouter(tags=["api"], dependencies=[Depends(local_only)])
 
 UNREADABLE = "this session's transcript cannot be read"
+
+ANALYSIS_PEER_TIMEOUT: float = 30.0
+"""How long (seconds) a peer has to answer a forwarded analysis. A peer that has not cached the
+full report reads the transcript first, which takes longer than the peers' usual `PEER_TIMEOUT`."""
 
 
 def _no_session(ident: str) -> str:
@@ -79,20 +83,51 @@ def session_analysis_on_peer(
     `GET /api/v1/sessions/{id}/analysis` (the id and `detail` are all that is sent) and rebuilt
     here by `vigil.analysis.report.clean_report` before it is served, with `"machine": "<peer>"`
     (without the detail lists unless `detail=full`, whatever the peer sent). Nothing is cached
-    here. The peer's 404 comes back with its name before the reason; 502 when
-    the peer cannot be reached, refuses the request or sends an analysis this vigil cannot read;
+    here, and the peer has `ANALYSIS_PEER_TIMEOUT` seconds to answer. The peer's 404 comes back
+    with its name before the reason; 502 when the peer cannot be reached, refuses the request or
+    sends an analysis this vigil cannot read;
     404 when there is no peer called `peer`."""
-    if not is_session_id(session_id):
-        return JSONResponse({"ok": False, "reason": _no_session(session_id)}, status_code=404)
-    path = f"/api/v1/sessions/{quote(session_id, safe='')}/analysis?detail={detail}"
-    status, answer = state(request).peers.forward(peer, "GET", path, timeout=PEER_TIMEOUT)
-    if not 200 <= status < 300:
+    status, answer = _peer_analysis(request, peer, session_id, detail)
+    if status != 200:
         return JSONResponse(answer, status_code=status)  # the peer's refusal, as `forward` made it
+    return {**(answer if detail == "full" else summary_of(answer)), "machine": peer}
+
+
+def _peer_analysis(
+    request: Request, peer: str, session_id: str, detail: str
+) -> tuple[int, dict[str, Any]]:
+    """Ask `peer` for the analysis of its session `session_id`: `(200, report)`, the report
+    rebuilt by `clean_report`, or the status and the `{"ok": False, "reason"}` to answer with."""
+    if not is_session_id(session_id):
+        return 404, {"ok": False, "reason": _no_session(session_id)}
+    path = f"/api/v1/sessions/{quote(session_id, safe='')}/analysis?detail={detail}"
+    status, answer = state(request).peers.forward(peer, "GET", path, timeout=ANALYSIS_PEER_TIMEOUT)
+    if not 200 <= status < 300:
+        return status, answer if isinstance(answer, dict) else {"ok": False, "reason": peer}
     report = clean_report(answer)
     if report is None:
-        reason = f"{peer}: {PEER_UNREADABLE}"
-        return JSONResponse({"ok": False, "reason": reason}, status_code=502)
-    return {**(report if detail == "full" else summary_of(report)), "machine": peer}
+        return 502, {"ok": False, "reason": f"{peer}: {PEER_UNREADABLE}"}
+    return 200, report
+
+
+def fetch_peer_report(
+    request: Request, peer: str, session_id: str
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The full analysis of a peer's session, rebuilt by `clean_report` (the peer has
+    `ANALYSIS_PEER_TIMEOUT` seconds): `(report, None)`, or `(None, reason)` with the reason to
+    show on a page. A peer that has no such route runs an older vigil, and one that runs out of
+    time did not answer in time."""
+    status, answer = _peer_analysis(request, peer, session_id, "full")
+    if status == 200:
+        return answer, None
+    reason = answer.get("reason")
+    if not isinstance(reason, str):
+        return None, f"{peer}: {PEER_UNREADABLE}"
+    if status == 404 and reason == f"{peer}: Not Found":
+        return None, f"{peer} runs an older vigil without analysis."
+    if "timed out" in reason:
+        return None, f"{peer}: the peer did not answer in time."
+    return None, reason
 
 
 def _now() -> datetime:

@@ -21,7 +21,18 @@ from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
 from vigil.review.store import fail_if_running, fail_running
-from vigil.web import WebState, analysis, api, auth, hub_pages, ingest, pages, review, watcher
+from vigil.web import (
+    WebState,
+    analysis,
+    analysis_pages,
+    api,
+    auth,
+    hub_pages,
+    ingest,
+    pages,
+    review,
+    watcher,
+)
 from vigil.web.security import LoopbackGuard
 
 # Append point: include a router by appending one line.
@@ -34,6 +45,7 @@ ROUTERS: list[APIRouter] = [
     ingest.router,
     hub_pages.router,
     analysis.router,
+    analysis_pages.router,
 ]
 
 

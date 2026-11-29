@@ -11,6 +11,7 @@
   {% if row.pinned %}<span class="badge">pinned</span>{% endif %}
   {% if row.archived %}<span class="badge">archived</span>{% endif %}
 </h1>
+<p><a href="{{ session_url(row) }}/analysis">Analysis</a> <span class="muted">where the time, tokens, and cost went</span></p>
 
 <section>
   <h2>Resume</h2>

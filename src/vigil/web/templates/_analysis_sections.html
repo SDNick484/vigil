@@ -1,0 +1,283 @@
+{# The sections of a session's analysis, from the full report `report` (spec section 8). Included
+   by analysis_session.html. A section whose report part is null, or says `seen: false`, reads
+   "not recorded"; a figure that is null does too (the `count`, `duration` and `cost` filters).
+   Lists are capped as the summary caps them; the rest, and the full detail lists, are folded
+   into <details>. Entries are read with item["key"] because a name from the transcript could
+   otherwise collide with a dict method. #}
+{% set r = report %}
+{% set time = r.get("time") or {} %}
+{% set turns = r.get("turns") or {} %}
+{% set tokens = r.get("tokens") or {} %}
+{% set tools = r.get("tools") or {} %}
+{% set subagents = r.get("subagents") or {} %}
+{% set reported = r.get("reported") or {} %}
+{% set NR = "not recorded" %}
+
+{% macro table(heads, rows, row, limit=10, fold=500) %}
+{% if rows %}
+<div class="table-scroll"><table class="data">
+  <thead><tr>{% for h in heads %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for item in rows[:limit] %}<tr class="tabular-nums">{{ row(item) }}</tr>
+  {% endfor %}</tbody>
+</table></div>
+{% if rows|length > limit and fold > 0 %}
+<details>
+  <summary>{{ (rows|length - limit)|count }} more</summary>
+  <div class="table-scroll"><table class="data">
+    <thead><tr>{% for h in heads %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+    <tbody>{% for item in rows[limit:limit + fold] %}<tr class="tabular-nums">{{ row(item) }}</tr>
+    {% endfor %}</tbody>
+  </table></div>
+  {% if rows|length > limit + fold %}<p class="muted">and {{ (rows|length - limit - fold)|count }} more not listed here</p>{% endif %}
+</details>
+{% elif rows|length > limit %}
+<p class="muted">and {{ (rows|length - limit)|count }} more not listed here</p>
+{% endif %}
+{% else %}
+<p class="muted">none</p>
+{% endif %}
+{% endmacro %}
+
+{% macro line(item) %}{% if item["line"] is defined %}line {{ item["line"]|count }}{% else %}{{ NR }}{% endif %}{% endmacro %}
+
+{# ---- Where the time went ---- #}
+<section id="time">
+  <h2>Where the time went</h2>
+  {% set kinds = [
+    ("Model", time.get("model_ms"), "model"),
+    ("Tools", time.get("tool_ms"), "tools"),
+    ("Waiting on the author", time.get("idle_author_ms"), "author"),
+    ("Background work", time.get("idle_background_ms"), "background"),
+    ("Unknown", time.get("idle_unknown_ms"), "unknown"),
+  ] %}
+  {% set total = [] %}
+  {% for label, ms, kind in kinds %}{% if total.append(ms|flex) %}{% endif %}{% endfor %}
+  {% set whole = total|sum %}
+  {% if whole %}
+  <div class="timebar" role="img" aria-label="Time by kind, as a bar">
+    {% for label, ms, kind in kinds if ms|flex %}<div class="seg seg-{{ kind }}" style="flex-grow: {{ ms|flex }}" title="{{ label }}: {{ ms|duration }}"></div>{% endfor %}
+  </div>
+  {% endif %}
+  <table class="data">
+    <thead><tr><th>Kind</th><th>Time</th><th>Share</th></tr></thead>
+    <tbody>
+      {% for label, ms, kind in kinds %}
+      <tr class="tabular-nums"><td><span class="swatch seg-{{ kind }}"></span> {{ label }}</td><td>{{ ms|duration }}</td><td>{% if ms is none or not whole %}{{ NR }}{% else %}{{ (ms|flex / whole)|share }}{% endif %}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="muted">Active time is the model and the tools: <span class="tabular-nums">{{ time.get("active_ms")|duration }}</span>. Time Claude spent thinking: <span class="tabular-nums">{{ time.get("thinking_ms")|duration }}</span>.</p>
+  <h3>Longest idle gaps</h3>
+  {% macro idle_row(g) %}<td>{{ g["after_exchange"]|count }}</td><td>{{ g["kind"] }}</td><td>{{ g["ms"]|duration }}</td><td>{{ line(g) }}</td>{% endmacro %}
+  {{ table(["After exchange", "Kind", "Length", "Where"], time.get("longest_idle") or [], idle_row) }}
+</section>
+
+{# ---- Where the tokens went ---- #}
+<section id="tokens">
+  <h2>Where the tokens went</h2>
+  {% set main = tokens.get("main") or {} %}
+  {% set subs = tokens.get("subagents") or {} %}
+  <table class="data">
+    <thead><tr><th></th><th>Input</th><th>Output</th><th>Cache write</th><th>Cache read</th><th>Cache hits</th></tr></thead>
+    <tbody>
+      <tr class="tabular-nums"><td>Main session</td><td>{{ main.get("input")|count }}</td><td>{{ main.get("output")|count }}</td><td>{{ main.get("cache_write")|count }}</td><td>{{ main.get("cache_read")|count }}</td><td>{{ main.get("cache_hit_share")|share }}</td></tr>
+      <tr class="tabular-nums"><td>Subagents</td><td>{{ subs.get("input")|count }}</td><td>{{ subs.get("output")|count }}</td><td>{{ subs.get("cache_write")|count }}</td><td>{{ subs.get("cache_read")|count }}</td><td class="muted">not computed</td></tr>
+    </tbody>
+  </table>
+
+  <h3>By model</h3>
+  {% macro model_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["turns"]|count }}</td><td>{{ m[1]["input"]|count }}</td><td>{{ m[1]["output"]|count }}</td><td>{{ m[1]["cache_write"]|count }}</td><td>{{ m[1]["cache_read"]|count }}</td><td>{{ ((reported.get("by_model") or {}).get(m[0]) or {}).get("cost_usd")|cost }}</td>{% endmacro %}
+  {{ table(["Model", "Turns", "Input", "Output", "Cache write", "Cache read", "Cost as reported"], turns.get("by_model")|ranked("turns"), model_row) }}
+
+  <h3>By skill</h3>
+  {% macro skill_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["turns"]|count }}</td><td>{{ m[1]["output"]|count }}</td><td>{{ (((r.get("skills") or {}).get(m[0])) or {}).get("invocations")|count }}</td>{% endmacro %}
+  {{ table(["Skill", "Turns", "Output tokens", "Invocations"], tokens.get("by_skill")|ranked("output"), skill_row) }}
+
+  <h3>By subagent</h3>
+  {% macro agent_tokens_row(a) %}<td><code>{{ a["agent_id"] }}</code></td><td>{{ a["type"] or "unknown" }}</td><td>{{ a["turns"]|count }}</td><td>{{ a["input"]|count }}</td><td>{{ a["output"]|count }}</td><td>{{ a["cache_write"]|count }}</td><td>{{ a["cache_read"]|count }}</td>{% endmacro %}
+  {{ table(["Subagent", "Type", "Turns", "Input", "Output", "Cache write", "Cache read"], subagents.get("agents")|top("output"), agent_tokens_row) }}
+  {% if subagents.get("agents_omitted") %}<p class="muted">{{ subagents.get("agents_omitted")|count }} more subagents are not listed: the report keeps the fifty with the most tokens.</p>{% endif %}
+
+  <h3>By MCP server</h3>
+  {% macro mcp_tokens_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["turns"]|count }}</td><td>{{ m[1]["output"]|count }}</td>{% endmacro %}
+  {{ table(["MCP server", "Turns", "Output tokens"], tokens.get("by_mcp_server")|ranked("output"), mcp_tokens_row) }}
+
+  <h3>By plugin</h3>
+  {{ table(["Plugin", "Turns", "Output tokens"], tokens.get("by_plugin")|ranked("output"), mcp_tokens_row) }}
+</section>
+
+{# ---- Tools ---- #}
+<section id="tools">
+  <h2>Tools</h2>
+  <dl>
+    <dt>Calls</dt><dd class="tabular-nums">{{ tools.get("calls")|count }}</dd>
+    <dt>Failed</dt><dd class="tabular-nums">{{ tools.get("failed")|count }}</dd>
+    <dt>Denied</dt><dd class="tabular-nums">{{ tools.get("denied")|count }}</dd>
+    <dt>In the background</dt><dd class="tabular-nums">{{ tools.get("background")|count }}</dd>
+    <dt>Repeated after a failure</dt><dd class="tabular-nums">{{ tools.get("repeats_after_failure")|count }}</dd>
+    <dt>Exact repeats</dt><dd class="tabular-nums">{{ tools.get("exact_repeats")|count }}</dd>
+  </dl>
+
+  <h3>By tool</h3>
+  {% macro tool_row(t) %}{% set e = t[1] %}{% set d = e["duration_ms"] if e["duration_ms"] is mapping else {} %}{% set c = e["result_chars"] if e["result_chars"] is mapping else {} %}<td>{{ t[0] }}</td><td>{{ e["calls"]|count }}</td><td>{{ e["failed"]|count }}</td><td>{{ e["denied"]|count }}</td><td>{{ d.get("total")|duration }}</td><td>{{ d.get("p50")|duration }}</td><td>{{ d.get("max")|duration }}</td><td>{{ c.get("total")|count }}</td><td>{{ c.get("max")|count }}</td><td>{{ e["repeats_after_failure"]|count }}</td>{% endmacro %}
+  {{ table(["Tool", "Calls", "Failed", "Denied", "Time in all", "Median", "Longest", "Result characters", "Largest result", "Repeats after a failure"], tools.get("by_name")|ranked("calls"), tool_row) }}
+
+  <h3>Slowest calls</h3>
+  {% macro slow_row(c) %}<td>{{ c["call"]|count }}</td><td>{{ c["tool"] }}</td><td>{{ c["ms"]|duration }}</td><td>{{ line(c) }}</td>{% endmacro %}
+  {{ table(["Call", "Tool", "Time", "Where"], tools.get("slowest") or [], slow_row) }}
+
+  <h3>Largest results</h3>
+  {% macro large_row(c) %}<td>{{ c["call"]|count }}</td><td>{{ c["tool"] }}</td><td>{{ c["chars"]|count }} characters</td><td>{{ line(c) }}</td>{% endmacro %}
+  {{ table(["Call", "Tool", "Size", "Where"], tools.get("largest") or [], large_row) }}
+
+  <h3>Failures</h3>
+  <p class="muted">The first twenty calls that failed or were denied.</p>
+  {% macro failure_row(c) %}<td>{{ c["call"]|count }}</td><td>{{ c["tool"] }}</td><td>{{ c["kind"] }}</td><td>{{ line(c) }}</td>{% endmacro %}
+  {{ table(["Call", "Tool", "Kind", "Where"], tools.get("failures") or [], failure_row, 20) }}
+
+  {% set calls = r.get("call_list") %}
+  <h3>Repeats</h3>
+  {% if calls is none %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  {% set repeats = [] %}
+  {% for c in calls if c.get("repeat_after_failure") or c.get("repeat_of") is not none %}{% if repeats.append(c) %}{% endif %}{% endfor %}
+  {% macro repeat_row(c) %}<td>{{ c["n"]|count }}</td><td>{{ c["tool"] }}</td><td>{% if c.get("repeat_of") is not none %}the same call as {{ c["repeat_of"]|count }}{% endif %}{% if c.get("repeat_after_failure") %}{% if c.get("repeat_of") is not none %}; {% endif %}tried again after a failure{% endif %}</td><td>{{ line(c) }}</td>{% endmacro %}
+  {{ table(["Call", "Tool", "Repeat", "Where"], repeats, repeat_row, 20) }}
+  {% endif %}
+
+  <h3>MCP servers</h3>
+  {% macro mcp_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["calls"]|count }}</td><td>{{ m[1]["failed"]|count }}</td><td>{{ (m[1]["duration_ms"] or {}).get("total")|duration }}</td>{% endmacro %}
+  {{ table(["Server", "Calls", "Failed", "Time in all"], r.get("mcp")|ranked("calls"), mcp_row) }}
+
+  {% if calls is not none %}
+  <details>
+    <summary>Every tool call ({{ calls|length|count }})</summary>
+    {% macro call_row(c) %}<td>{{ c["n"]|count }}</td><td>{{ c["tool"] }}</td><td>{{ c["duration_ms"]|duration }}</td><td>{{ c["result_chars"]|count }}</td><td>{% if c["failed"] is true %}failed{% elif c["denied"] is true %}denied{% elif c["failed"] is none %}not recorded{% else %}ok{% endif %}{% if c["background"] is true %}, background{% endif %}{% if c["timed_out"] is true %}, timed out{% endif %}{% if c["interrupted"] is true %}, interrupted{% endif %}</td><td>{{ c["turn"]|count }}</td><td>{{ line(c) }}</td>{% endmacro %}
+    {{ table(["Call", "Tool", "Time", "Result characters", "Outcome", "Turn", "Where"], calls, call_row, 500, 0) }}
+  </details>
+  {% endif %}
+</section>
+
+{# ---- Subagents ---- #}
+<section id="subagents">
+  <h2>Subagents</h2>
+  {% set agents = r.get("agent_list") if r.get("agent_list") is not none else (subagents.get("agents") or []) %}
+  <dl>
+    <dt>Count</dt><dd class="tabular-nums">{{ subagents.get("count")|count }}</dd>
+    <dt>Agent calls with no file</dt><dd class="tabular-nums">{{ subagents.get("unmatched_calls")|count }}</dd>
+    <dt>By type</dt><dd>{% for t in subagents.get("by_type")|ranked %}{{ t[0] }} {{ t[1]|count }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
+    <dt>By model</dt><dd>{% for t in subagents.get("by_model")|ranked %}{{ t[0] }} {{ t[1]|count }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
+  </dl>
+  {% macro agent_row(a) %}<td><code>{{ a["agent_id"] }}</code></td><td>{{ a["type"] or "unknown" }}</td><td>{{ (a["models"] or [])|join(", ") or NR }}</td><td>{{ a["shape"] or "not marked" }}</td><td>{{ a["turns"]|count }}</td><td>{{ a["duration_ms"]|duration }}</td><td>{{ a["tool_calls"]|count }} ({{ a["failed"]|count }} failed)</td><td>{{ a["spawn_line"]|count if a["spawn_line"] is not none else NR }}</td>{% endmacro %}
+  {{ table(["Subagent", "Type", "Model", "Shape", "Turns", "Time", "Tool calls", "Started at line"], agents, agent_row) }}
+</section>
+
+{# ---- Compactions ---- #}
+<section id="compactions">
+  <h2>Compactions</h2>
+  {% set compactions = r.get("compactions") or {} %}
+  {% if compactions.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  <p>Compactions in all: <span class="tabular-nums">{{ compactions.get("count")|count }}</span>. The first twenty are listed.</p>
+  {% macro compaction_row(c) %}<td>{{ c["at"]|stamp }}</td><td>{{ c["trigger"] }}</td><td>{{ c["pre_tokens"]|count }}</td><td>{{ c["post_tokens"]|count }}</td><td>{{ c["duration_ms"]|duration }}</td><td>{{ line(c) }}</td>{% endmacro %}
+  {{ table(["When", "Trigger", "Tokens before", "Tokens after", "Took", "Where"], compactions.get("entries") or [], compaction_row, 20) }}
+  {% endif %}
+</section>
+
+{# ---- Interrupts ---- #}
+<section id="interrupts">
+  <h2>Interrupts</h2>
+  {% set interrupts = r.get("interrupts") or {} %}
+  {% if interrupts.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  <p>Interrupts: <span class="tabular-nums">{{ interrupts.get("count")|count }}</span>. Tool calls interrupted: <span class="tabular-nums">{{ interrupts.get("interrupted_tool_calls")|count }}</span>.
+    {% if interrupts.get("lines") %}At {% for n in interrupts.get("lines") %}line {{ n|count }}{% if not loop.last %}, {% endif %}{% endfor %}.{% endif %}</p>
+  {% endif %}
+</section>
+
+{# ---- Hooks ---- #}
+<section id="hooks">
+  <h2>Hooks</h2>
+  {% set hooks = r.get("hooks") or {} %}
+  {% if hooks.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  {% macro hook_row(h) %}<td>{{ h["name"] }}</td><td>{{ h["event"] }}</td><td>{{ h["count"]|count }}</td><td>{{ (h["duration_ms"] or {}).get("total")|duration }}</td><td>{{ (h["duration_ms"] or {}).get("max")|duration }}</td><td>{{ h["nonzero_exits"]|count }}</td>{% endmacro %}
+  {{ table(["Hook", "Event", "Runs", "Time in all", "Longest", "Nonzero exits"], hooks.get("by_hook") or [], hook_row) }}
+  {% set stop = hooks.get("stop") %}
+  {% if stop %}
+  <p>Stop hooks: <span class="tabular-nums">{{ stop.get("hooks")|count }}</span> runs in <span class="tabular-nums">{{ stop.get("summaries")|count }}</span> summaries, <span class="tabular-nums">{{ stop.get("errors")|count }}</span> errors, <span class="tabular-nums">{{ stop.get("blocked")|count }}</span> blocked, <span class="tabular-nums">{{ (stop.get("duration_ms") or {}).get("total")|duration }}</span> in all.
+    <span class="muted">Recorded apart from the hooks above; the same run may appear in both.</span></p>
+  {% endif %}
+  {% endif %}
+</section>
+
+{# ---- Permissions ---- #}
+<section id="permissions">
+  <h2>Permissions</h2>
+  {% set permissions = r.get("permissions") or {} %}
+  {% if permissions.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  <p>Modes: {% for m in permissions.get("modes")|ranked %}{{ m[0] }} {{ m[1]|count }}{% if not loop.last %}, {% endif %}{% else %}none recorded{% endfor %}
+    (<span class="tabular-nums">{{ permissions.get("changes")|count }}</span> changes). <span class="tabular-nums">{{ permissions.get("denied")|count }}</span> denied.</p>
+  <h3>Decisions</h3>
+  {% macro decision_row(d) %}<td>{{ d["decision"] }}</td><td>{{ d["source"] }}</td><td>{{ d["reason_type"] }}</td><td>{{ d["count"]|count }}</td>{% endmacro %}
+  {{ table(["Decision", "Source", "Reason", "Count"], permissions.get("decisions") or [], decision_row) }}
+  <h3>Denials</h3>
+  {% macro denial_row(d) %}<td>{{ d["call"]|count }}</td><td>{{ d["tool"] }}</td><td>{{ d["kind"] }}</td><td>{{ d["category"] or "none" }}</td><td>{{ line(d) }}</td>{% endmacro %}
+  {{ table(["Call", "Tool", "Kind", "Category", "Where"], permissions.get("denials") or [], denial_row, 20) }}
+  {% endif %}
+</section>
+
+{# ---- Errors ---- #}
+<section id="errors">
+  <h2>Errors</h2>
+  {% set errors = r.get("errors") or {} %}
+  {% if errors.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  <dl>
+    <dt>API errors</dt><dd>{% for e in errors.get("api_errors")|ranked %}{{ e[0] }} {{ e[1]|count }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
+    <dt>Refusals</dt><dd>{% for e in errors.get("refusals")|ranked %}{{ e[0] }} {{ e[1]|count }}{% if not loop.last %}, {% endif %}{% else %}none{% endfor %}</dd>
+    <dt>Tool timeouts</dt><dd class="tabular-nums">{{ errors.get("timeouts")|count }}</dd>
+  </dl>
+  {% endif %}
+</section>
+
+{# ---- Pull requests ---- #}
+<section id="pull-requests">
+  <h2>Pull requests</h2>
+  {% set outcomes = r.get("outcomes") or {} %}
+  {% if outcomes.get("seen") is not true %}
+  <p class="muted">{{ NR }}</p>
+  {% else %}
+  <p class="muted">Pull requests Claude Code recorded in this session. A link means it was recorded here, not that this session made it.</p>
+  <ul>
+    {% for pr in outcomes.get("pull_requests") or [] %}
+    <li>{% if pr["url"] is string and pr["url"].startswith("https://github.com/") %}<a href="{{ pr['url'] }}" rel="noopener noreferrer">{{ pr["repository"] }}#{{ pr["number"]|count }}</a>{% else %}{{ pr["repository"] }}#{{ pr["number"]|count }}{% endif %} <span class="muted">{{ line(pr) }}</span></li>
+    {% else %}
+    <li class="muted">none</li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+</section>
+
+{# ---- Longest exchanges ---- #}
+<section id="exchanges">
+  <h2>Longest exchanges</h2>
+  <p class="muted">An exchange is a prompt and everything up to the next one. The ten with the most active time.</p>
+  {% macro exchange_row(e) %}<td>{{ e["n"]|count }}</td><td>{{ e["at"]|stamp }}</td><td>{{ e["source"] }}{% if e["slash_command"] %} {{ e["slash_command"] }}{% endif %}</td><td>{{ e["active_ms"]|duration }}</td><td>{{ e["model_ms"]|duration }}</td><td>{{ e["tool_ms"]|duration }}</td><td>{{ e["turns"]|count }}</td><td>{{ e["tool_calls"]|count }} ({{ e["tool_failures"]|count }} failed)</td><td>{{ e["output"]|count }}</td><td>{{ line(e) }}</td>{% endmacro %}
+  {% set exchange_heads = ["Exchange", "Started", "Prompt", "Active", "Model", "Tools", "Turns", "Tool calls", "Output tokens", "Where"] %}
+  {{ table(exchange_heads, (r.get("exchanges") or {}).get("longest") or [], exchange_row) }}
+  {% set all_exchanges = r.get("exchange_list") %}
+  {% if all_exchanges %}
+  <details>
+    <summary>Every exchange ({{ all_exchanges|length|count }})</summary>
+    {{ table(exchange_heads, all_exchanges, exchange_row, 500, 0) }}
+  </details>
+  {% endif %}
+</section>
