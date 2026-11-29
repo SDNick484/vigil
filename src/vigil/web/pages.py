@@ -36,6 +36,7 @@ from vigil.index.queries import (
 )
 from vigil.peers import (
     PEER_TIMEOUT,
+    PeerHub,
     PeerReview,
     PeerSession,
     filter_sessions,
@@ -356,6 +357,22 @@ def session_page(request: Request, session_id: str) -> Any:
     return _render(request, "session_detail.html", context)
 
 
+def peer_reviews(hub: PeerHub, peer: str, session_id: str) -> tuple[list[PeerReview], str | None]:
+    """The reviews of `peer`'s session `session_id`, as the peer sent them (untrusted, checked by
+    `review_from_dict`), and the message to show when they could not be read."""
+    path = f"/api/v1/sessions/{quote(session_id, safe='')}/reviews"
+    status, answer = hub.forward(peer, "GET", path, timeout=PEER_TIMEOUT)
+    if status == 200 and isinstance(answer, list):
+        found = (review_from_dict(item, peer) for item in answer)
+        return [review for review in found if review is not None], None
+    if status == 404:
+        # A vigil from before reviews has no such path.
+        return [], f"{peer} runs an older vigil without reviews."
+    reason = answer.get("reason") if isinstance(answer, dict) else None
+    reason = reason if isinstance(reason, str) else f"{peer}: not a list of reviews"
+    return [], f"The reviews could not be read: {reason}"
+
+
 @router.get("/peers/{peer}/sessions/{session_id}", response_class=HTMLResponse)
 def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
     """A peer's session as the peer last sent it: what it holds, the command that resumes it by
@@ -379,20 +396,7 @@ def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
         path = f"/api/v1/sessions/{ident}/numbers"
         status, answer = hub.forward(peer, "GET", path, timeout=PEER_TIMEOUT)
         numbers = numbers_from_peer(answer) if status == 200 else None
-        path = f"/api/v1/sessions/{ident}/reviews"
-        status, answer = hub.forward(peer, "GET", path, timeout=PEER_TIMEOUT)
-        if status == 200 and isinstance(answer, list):
-            found = (review_from_dict(item, peer) for item in answer)
-            reviews = [review for review in found if review is not None]
-        elif status == 404:
-            # A vigil from before reviews has no such path.
-            reviews = []
-            reviews_error = f"{peer} runs an older vigil without reviews."
-        else:
-            reviews = []
-            reason = answer.get("reason") if isinstance(answer, dict) else None
-            reason = reason if isinstance(reason, str) else f"{peer}: not a list of reviews"
-            reviews_error = f"The reviews could not be read: {reason}"
+        reviews, reviews_error = peer_reviews(hub, peer, row.session_id)
     context = {
         "row": row,
         "chain": [],

@@ -233,3 +233,14 @@ article.review h4 { font-size: 0.95rem; margin: 0.5rem 0 0.25rem; }
 .suggestion .result { display: block; margin-left: 0; }
 .table-scroll { overflow-x: auto; max-height: 24rem; overflow-y: auto; }
 table.turns td, table.turns th { padding: 0.2rem 0.5rem; }
+/* The analysis pages: the time bar and its legend swatches. */
+table.data td, table.data th { padding: 0.2rem 0.5rem; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+table.data th { border-bottom: 1px solid var(--line); font-weight: 600; }
+.timebar { display: flex; height: 1.5rem; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; margin: 0.5rem 0; }
+.timebar .seg { flex-basis: 0; min-width: 2px; }
+.seg-model { background: var(--accent); }
+.seg-tools { background: var(--ok); }
+.seg-author { background: var(--warn); }
+.seg-background { background: var(--muted); }
+.seg-unknown { background: repeating-linear-gradient(45deg, var(--line), var(--line) 4px, transparent 4px, transparent 8px); }
+.swatch { display: inline-block; width: 0.9rem; height: 0.9rem; border: 1px solid var(--line); border-radius: 2px; vertical-align: middle; }

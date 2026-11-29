@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}{% if row %}Analysis of {{ row.session_id[:8] }}{% else %}Not found{% endif %}{% endblock %}
+{% block content %}
+{# A session's analysis (`vigil.web.analysis_pages`), for this machine's session or a peer's
+   (`peer`). Context: row, report (the full report, or None), machine, peer, reviews (newest
+   first), review_peer, catalog, review_budget, error (the message shown instead of the report).
+   Only report fields are drawn here: names, ids, counts, sizes, timings, line numbers and
+   validated pull request links. #}
+{% if not row %}
+<h1>No such session</h1>
+<p>No session matches <code>{{ ident }}</code> (unknown, or an ambiguous id prefix).</p>
+<p><a href="/">Back to sessions</a></p>
+{% else %}
+<p><a href="{{ session_url(row) }}">&larr; Session</a></p>
+<h1>Analysis of session {{ row.session_id[:8] }}</h1>
+<p class="muted">Session <code>{{ row.session_id }}</code> on {{ machine }}. {% if peer %}{{ machine }} read its own transcript and sent this report.{% else %}Read from the transcript on this machine.{% endif %}
+  Figures are what the transcript records. "not recorded" means it holds no record of that, which is not the same as zero.</p>
+{# Anything that links onward from this page (the project page, for a local session) goes in this block. #}
+{# ---- links: start ---- #}
+{# ---- links: end ---- #}
+
+{% if error %}
+<p class="result refused" role="alert">{{ error }}</p>
+{% elif report %}
+{% set r = report %}
+{% set span = r.get("span") or {} %}
+{% set time = r.get("time") or {} %}
+{% set prompts = r.get("prompts") or {} %}
+{% set turns = r.get("turns") or {} %}
+{% set tools = r.get("tools") or {} %}
+{% set tokens = r.get("tokens") or {} %}
+{% set main = tokens.get("main") or {} %}
+{% set reported = r.get("reported") or {} %}
+{% set source = r.get("source") or {} %}
+<section>
+  <h2>At a glance</h2>
+  <dl>
+    <dt>Active time</dt>
+    <dd><span class="tabular-nums">{{ time.active_ms|duration }}</span> active of <span class="tabular-nums">{{ span.wall_ms|duration }}</span> from first record to last
+      {% if time.active_source %}<span class="muted">(active time is {{ time.active_source }})</span>{% endif %}</dd>
+    <dt>Started</dt><dd class="tabular-nums">{{ span.started_at|stamp }}</dd>
+    <dt>Ended</dt><dd class="tabular-nums">{{ span.ended_at|stamp }}</dd>
+    <dt>Cost</dt>
+    <dd><span class="tabular-nums">{{ reported.cost_usd|cost }}</span>
+      <span class="muted">as Claude Code recorded it{% if reported.line is defined %} (line {{ reported.line|count }}){% endif %}; it may cover only part of the session</span></dd>
+    <dt>Cache hits</dt><dd><span class="tabular-nums">{{ main.cache_hit_share|share }}</span> <span class="muted">of the main session's input-side tokens</span></dd>
+    <dt>Prompts</dt><dd><span class="tabular-nums">{{ prompts.total|count }}</span>, <span class="tabular-nums">{{ prompts.from_author|count }}</span> from the author</dd>
+    <dt>Turns</dt><dd class="tabular-nums">{{ turns.total|count }}</dd>
+    <dt>Tool calls</dt><dd><span class="tabular-nums">{{ tools.calls|count }}</span>, <span class="tabular-nums">{{ tools.failed|count }}</span> failed, <span class="tabular-nums">{{ tools.denied|count }}</span> denied</dd>
+    <dt>Claude Code</dt><dd>{% for version in r.get("claude_versions") or [] %}{{ version }}{% if not loop.last %}, {% endif %}{% else %}not recorded{% endfor %}</dd>
+    <dt>Transcript</dt>
+    <dd><span class="tabular-nums">{{ source.lines|count }}</span> lines, <span class="tabular-nums">{{ source.subagent_files|count }}</span> subagent files{% if source.skipped_lines %}, <span class="tabular-nums">{{ source.skipped_lines|count }}</span> lines not read{% endif %}{% if source.partial_last_line %}; the last line was still being written{% endif %}</dd>
+  </dl>
+</section>
+
+{% include "_analysis_sections.html" %}
+
+{# ---- Verdict: start (the review block; the verdict itself is drawn by _review.html) ---- #}
+<section id="verdict-section">
+  <h2>Verdict</h2>
+  {% if peer %}
+  <p class="muted">{{ machine }} judges its own sessions: Claude there reads a copy of this session that is not saved and has no tools, within {{ machine }}'s review budget. It runs only when you click.</p>
+  {% else %}
+  <p class="muted">Claude reads a copy of this session that is not saved and has no tools, and says whether it ran efficiently or what to do differently. It runs only when you click, and spends up to about ${{ "%.2f"|format(review_budget) }}.</p>
+  {% endif %}
+  <form method="post" action="{{ session_url(row) }}/review"
+        hx-post="{{ session_url(row) }}/review" hx-target="#review-result">
+    <button type="submit">{{ "Run it again" if reviews else "Get the verdict" }}</button>
+    <span class="result" id="review-result" aria-live="polite"></span>
+  </form>
+  {% if reviews_error %}<p class="result refused">{{ reviews_error }}</p>{% endif %}
+  <div id="reviews">
+    {% for review in reviews[:1] %}{% include "_review.html" %}{% endfor %}
+  </div>
+</section>
+{# ---- Verdict: end ---- #}
+{% endif %}
+{% endif %}
+{% endblock %}

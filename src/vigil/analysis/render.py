@@ -69,6 +69,11 @@ def _int(value: Any) -> str:
     return f"{value:,}"
 
 
+def count(value: Any) -> str:
+    """A count with thousands separators, or `not recorded` (the web pages' `count` filter)."""
+    return _int(value)
+
+
 def _plural(count: Any, one: str, many: str | None = None) -> str:
     if isinstance(count, bool) or not isinstance(count, int):
         return f"{NOT_RECORDED} {many or one + 's'}"
@@ -90,6 +95,12 @@ def _ms(value: Any) -> str:
     if seconds < 3600:
         return f"{seconds // 60}m {seconds % 60}s"
     return f"{seconds // 3600}h {seconds % 3600 // 60}m"
+
+
+def duration(value: Any) -> str:
+    """A duration in milliseconds as `850ms`, `1.5s`, `2m 14s` or `1h 5m`, or `not recorded` (the
+    web pages' `duration` filter)."""
+    return _ms(value)
 
 
 def _at(value: Any) -> datetime | None:
