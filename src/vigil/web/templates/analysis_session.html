@@ -17,6 +17,9 @@
   Figures are what the transcript records. "not recorded" means it holds no record of that, which is not the same as zero.</p>
 {# Anything that links onward from this page (the project page, for a local session) goes in this block. #}
 {# ---- links: start ---- #}
+{% if not peer %}
+<p><a href="/projects/analysis?project={{ row.project_key|urlencode }}">Compare with the project's other sessions</a></p>
+{% endif %}
 {# ---- links: end ---- #}
 
 {% if error %}

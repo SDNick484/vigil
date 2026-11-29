@@ -286,3 +286,142 @@ def test_peer_page_timeout_used(peers: Laptop, monkeypatch: pytest.MonkeyPatch) 
     assert analysis == [ANALYSIS_PEER_TIMEOUT] and ANALYSIS_PEER_TIMEOUT > 10
     others = [timeout for path, timeout in asked if "/analysis" not in path]
     assert others and all(timeout < ANALYSIS_PEER_TIMEOUT for timeout in others)
+
+
+# The project page (browser plan, Task 2): `GET /projects/analysis`.
+import html  # noqa: E402
+import re  # noqa: E402
+from urllib.parse import parse_qs, urlsplit  # noqa: E402
+
+import vigil.web.analysis_pages  # noqa: E402
+from tests.test_analysis_web import REPO as KEY  # noqa: E402
+
+THEN = datetime(2026, 11, 21, 12, 0, tzinfo=UTC)
+"""A "now" that puts the analysis fixtures' sessions inside the default 14 day window."""
+AWKWARD = "https://example.com/a&b/c#d e"
+
+
+def project_page(web: TestClient, **params: str) -> Any:
+    return web.get("/projects/analysis", params={"project": KEY, **params})
+
+
+def test_project_page(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
+    monkeypatch.setattr(vigil.web.analysis_pages, "_now", lambda: THEN)
+    report = client.get("/api/v1/analysis", params={"project": KEY, "since": "2026-11-07"}).json()
+    assert len(report["sessions"]) == 2
+    page = project_page(client)
+    assert page.status_code == 200
+    for row in report["sessions"]:
+        assert f'href="/sessions/{row["session_id"]}/analysis"' in page.text
+    assert "By day" in page.text and 'name="since"' in page.text and 'value="14d"' in page.text
+    assert f"<code>{KEY}</code>" in page.text
+    totals = report["totals"]
+    assert count(totals["turns"]["total"]) in page.text
+    assert duration(totals["time"]["active_ms"]) in page.text
+    for model in report["by_model"]:
+        assert f"<td>{model}</td>" in page.text
+    for tool in report["by_tool"]:
+        assert f"<td>{tool}</td>" in page.text
+    for day in report["by_day"]:
+        assert f"<td>{day['date']}</td>" in page.text
+    assert "Nothing was left out" in page.text
+
+
+def test_project_page_window(client: TestClient) -> None:  # noqa: F811
+    page = project_page(client, since="2026-11-01", until="2026-11-20")
+    assert page.status_code == 200 and "2026-11-01" in page.text
+    assert 'name="until" value="2026-11-20"' in page.text
+    # The window is the API's: only the first session begins by 2026-11-20 10:01.
+    report = client.get(
+        "/api/v1/analysis",
+        params={"project": KEY, "since": "2026-11-01", "until": "2026-11-20"},
+    ).json()
+    shown = re.findall(r'href="/sessions/([0-9a-f-]{36})/analysis"', page.text)
+    assert shown == [row["session_id"] for row in report["sessions"]]
+
+
+def test_project_page_bad_window(client: TestClient) -> None:  # noqa: F811
+    for params in ({"since": "yesterday"}, {"since": "2026-11-20", "until": "2026-11-01"}):
+        page = project_page(client, **params)
+        assert page.status_code == 422 and "14d, 36h" in page.text
+        assert 'role="alert"' in page.text and 'name="since"' in page.text
+    garbled = project_page(client, since="<script>x</script>")
+    assert garbled.status_code == 422 and "<script>x" not in garbled.text
+    assert project_page(client, until="soon").status_code == 422
+    assert project_page(client, since="0d").status_code == 422
+
+
+def test_project_page_unknown(client: TestClient) -> None:  # noqa: F811
+    page = client.get("/projects/analysis", params={"project": "nope"})
+    assert page.status_code == 404 and "No such project" in page.text
+    assert client.get("/projects/analysis").status_code == 404
+    # A label is not a key.
+    assert project_page(client, project="retro-repo").status_code == 404
+
+
+def test_project_page_omitted_listed(client: TestClient, vigil_env: VigilEnv) -> None:  # noqa: F811
+    thaw_tree(vigil_env.claude_home)
+    next(vigil_env.claude_home.rglob(f"{MAIN}.jsonl")).unlink()
+    freeze_tree(vigil_env.claude_home)
+    page = project_page(client, since="2026-11-01")
+    assert page.status_code == 200
+    omitted = page.text.split('<section id="omitted">')[1].split("</section>")[0]
+    assert f"<code>{MAIN[:8]}</code>" in omitted and "transcript cannot be read" in omitted
+    assert f'href="/sessions/{MAIN}/analysis"' not in page.text
+
+
+def test_project_page_truncated_note(
+    client: TestClient,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("vigil.analysis.project.MAX_SESSIONS", 1)
+    page = project_page(client, since="2026-11-01")
+    assert page.status_code == 200 and "more sessions than the report reads" in page.text
+    assert len(re.findall(r'href="/sessions/[0-9a-f-]{36}/analysis"', page.text)) == 1
+
+
+def test_project_page_not_recorded(client: TestClient) -> None:  # noqa: F811
+    report = client.get("/api/v1/analysis", params={"project": KEY, "since": "2026-11-01"}).json()
+    page = project_page(client, since="2026-11-01").text
+    totals = page.split('<section id="totals">')[1].split("</section>")[0]
+    for key, label in (
+        ("compactions", "Compactions"),
+        ("interrupts", "Interrupts"),
+        ("pull_requests", "Pull requests"),
+    ):
+        if report["totals"][key] is None:
+            assert f'<dt>{label}</dt><dd class="tabular-nums">not recorded</dd>' in totals
+    rows = page.split('<section id="sessions">')[1].split("</section>")[0]
+    for row in report["sessions"]:
+        if row["pull_requests"] is None:
+            assert "not recorded" in rows
+
+
+def test_project_link_round_trips_awkward_key(
+    client: TestClient,  # noqa: F811
+    vigil_env: VigilEnv,
+) -> None:
+    conn = connect(vigil_env.index)
+    conn.execute("UPDATE sessions SET project_key = ? WHERE session_id = ?", (AWKWARD, MAIN))
+    conn.commit()
+    conn.close()
+    session = client.get(f"/sessions/{MAIN}/analysis")
+    assert session.status_code == 200
+    found = re.search(r'<a href="(/projects/analysis\?[^"]*)">Compare with', session.text)
+    assert found is not None
+    link = html.unescape(found.group(1)) + "&since=2026-11-01"
+    assert parse_qs(urlsplit(link).query)["project"] == [AWKWARD]
+    page = client.get(link)
+    assert page.status_code == 200
+    assert f"<code>{html.escape(AWKWARD)}</code>" in page.text
+    assert f'href="/sessions/{MAIN}/analysis"' in page.text
+
+
+def test_project_link_only_on_a_local_session(client: TestClient) -> None:  # noqa: F811
+    text = client.get(f"/sessions/{MAIN}/analysis").text
+    assert f"/projects/analysis?project={KEY}" in text
+
+
+def test_project_page_not_on_a_hub(hub_client_for: Callable[..., TestClient]) -> None:
+    page = hub_client_for(FULL).get("/projects/analysis", params={"project": KEY})
+    assert page.status_code == 404

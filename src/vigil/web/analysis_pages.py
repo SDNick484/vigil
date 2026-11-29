@@ -10,13 +10,14 @@ below, and `vigil.analysis.render`'s). A hub holds no transcripts, so both route
 change adds a key to that dict.
 """
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from vigil.analysis import load_report
+from vigil.analysis import load_report, project_report
+from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.render import NOT_RECORDED, count, duration
 from vigil.catalog import current_catalog
 from vigil.index.queries import get_session
@@ -164,3 +165,44 @@ def peer_session_analysis_page(request: Request, peer: str, session_id: str) -> 
         "error": error,
     }
     return _render(request, context, 502 if error else 200)
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+@router.get(
+    "/projects/analysis",
+    response_class=HTMLResponse,
+    dependencies=[Depends(local_only)],
+)
+def project_analysis_page(
+    request: Request, project: str = "", since: str = "", until: str = ""
+) -> Any:
+    """This machine's sessions of one project side by side over a window (the project report,
+    `vigil.analysis.project_report`). `since` (default `DEFAULT_SINCE`) and `until` (default
+    open) take what the CLI takes. A window that cannot be read, or that ends before it starts,
+    gives the page with a plain message and 422; an unknown project gives 404."""
+    since_text = since.strip() or DEFAULT_SINCE
+    until_text = until.strip()
+    context: dict[str, Any] = {
+        "project": project,
+        "since_text": since_text,
+        "until_text": until_text,
+        "report": None,
+        "error": None,
+    }
+    now = _now()
+    try:
+        start = parse_when(since_text, now)
+        end = parse_when(until_text, now) if until_text else None
+        if end is not None and end < start:
+            raise ValueError("until is before since")
+    except ValueError as error:
+        context["error"] = str(error)
+        return templates.TemplateResponse(request, "analysis_project.html", context, 422)
+    with connection(request) as conn:
+        report = project_report(conn, project, start, end)
+    context["report"] = report
+    status = 200 if report is not None else 404
+    return templates.TemplateResponse(request, "analysis_project.html", context, status)

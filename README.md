@@ -635,6 +635,19 @@ answer, since it may have to read the transcript first; a peer that runs an olde
 analysis, or does not answer in time, is said so on the page. A hub has neither page: it holds no
 transcripts.
 
+A local session's analysis page links to its project's page, `/projects/analysis?project=KEY`
+(the key is a query parameter because project keys hold slashes), which is `vigil analyze
+--project` in the browser: this machine's sessions of the project over a window, side by side.
+`since` defaults to `14d` and `until` to no end; both take `14d`, `36h`, or an ISO 8601 date or
+time, and a small form at the top of the page changes them. A window that cannot be read, or that
+ends before it starts, gives the page with a plain message and status 422. The page lists one row
+per session (start, active time, prompts from the author, turns, subagents, failed calls, pull
+requests, and the cost Claude Code recorded), each linking to that session's analysis page; the
+totals over the window; the breakdowns by model, skill, and tool; one line per day; and the
+sessions left out (a transcript that cannot be read, or more sessions than the report reads). It
+holds this machine's sessions only, since the project report is not forwarded to peers, and it has
+no verdict. A hub has no such page.
+
 ### Project analysis
 
 Work often spans several sessions with different jobs, so `vigil analyze` can also put a

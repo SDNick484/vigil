@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}{% if report %}Analysis of {{ report.project_label or project }}{% else %}Project analysis{% endif %}{% endblock %}
+{% block content %}
+{# A project's analysis (`vigil.web.analysis_pages.project_analysis_page`): this machine's sessions
+   of one project over a window, side by side. Context: project (the key as asked), since_text and
+   until_text (the window as typed), report (the project report, or None), error (why the window
+   could not be used). Only report fields are drawn here: names, ids, counts, sizes, timings, and
+   dates. Entries are read with item["key"] because a name from the transcript could otherwise
+   collide with a dict method. #}
+{% set NR = "not recorded" %}
+{% macro window_form() %}
+<form method="get" action="/projects/analysis">
+  <input type="hidden" name="project" value="{{ project }}">
+  <label>From <input type="text" name="since" value="{{ since_text }}" size="12" aria-describedby="window-help"></label>
+  <label>Until <input type="text" name="until" value="{{ until_text }}" size="12" placeholder="now" aria-describedby="window-help"></label>
+  <button type="submit">Show</button>
+</form>
+<p class="muted" id="window-help">A window is written as 14d, 36h, or an ISO 8601 date or time (2026-11-01, 2026-11-01T09:30). "From" defaults to 14d; leave "Until" empty for no end.</p>
+{% endmacro %}
+
+{% macro table(heads, rows, row) %}
+{% if rows %}
+<div class="table-scroll"><table class="data">
+  <thead><tr>{% for h in heads %}<th>{{ h }}</th>{% endfor %}</tr></thead>
+  <tbody>{% for item in rows %}<tr class="tabular-nums">{{ row(item) }}</tr>
+  {% endfor %}</tbody>
+</table></div>
+{% else %}
+<p class="muted">none</p>
+{% endif %}
+{% endmacro %}
+
+{% if error %}
+<h1>Project analysis</h1>
+<p class="result refused" role="alert">The window cannot be used: {{ error }}.</p>
+<p class="muted">Project <code>{{ project }}</code>.</p>
+{{ window_form() }}
+{% elif not report %}
+<h1>No such project</h1>
+<p>This machine has no sessions of the project <code>{{ project }}</code>.</p>
+<p><a href="/">Back to sessions</a></p>
+{% else %}
+{% set r = report %}
+{% set totals = r["totals"] %}
+{% set time = totals["time"] or {} %}
+{% set tokens = totals["tokens"] or {} %}
+{% set main = tokens.get("main") or {} %}
+{% set subs = tokens.get("subagents") or {} %}
+{% set tools = totals["tools"] or {} %}
+{% set omitted = r["omitted"] or {} %}
+<p><a href="/">&larr; Sessions</a></p>
+<h1>Analysis of {{ r["project_label"] or project }}</h1>
+<p class="muted">Project <code>{{ r["project_key"] }}</code>. This machine's sessions only; sessions on other machines are not included.
+  Window: {{ r["since"]|stamp }} to {% if r["until"] %}{{ r["until"]|stamp }}{% else %}now{% endif %}, in this machine's local time (the daily lines use UTC dates).
+  Figures are what the transcripts record; "not recorded" means a transcript holds no record of that, which is not the same as zero.</p>
+{{ window_form() }}
+
+<section id="sessions">
+  <h2>Sessions</h2>
+  <p class="muted">Each row is a whole session, whatever part of it falls in the window. The totals below count only the window, and count history shared by forked or copied sessions once.</p>
+  {% macro session_row(s) %}<td><a href="/sessions/{{ s["session_id"]|urlencode }}/analysis">{{ s["started_at"]|stamp }}</a></td><td>{{ (s["time"] or {}).get("active_ms")|duration }}</td><td>{{ (s["prompts"] or {}).get("from_author")|count }}</td><td>{{ (s["turns"] or {}).get("total")|count }}</td><td>{{ (s["subagents"] or {}).get("count")|count }}</td><td>{{ (s["tools"] or {}).get("failed")|count }}</td><td>{% if s["pull_requests"] is none %}{{ NR }}{% else %}{{ s["pull_requests"]|length|count }}{% endif %}</td><td>{{ (s["reported"] or {}).get("cost_usd")|cost }}</td>{% endmacro %}
+  {{ table(["Started", "Active time", "Prompts from the author", "Turns", "Subagents", "Failed calls", "Pull requests", "Cost as reported"], r["sessions"], session_row) }}
+  <p class="muted">Cost is what Claude Code recorded, and it may cover only part of a session.</p>
+</section>
+
+<section id="totals">
+  <h2>Totals over the window</h2>
+  <dl>
+    <dt>Exchanges</dt><dd class="tabular-nums">{{ totals["exchanges"]|count }}, <span class="tabular-nums">{{ (totals["prompts"] or {}).get("from_author")|count }}</span> started by the author</dd>
+    <dt>Active time</dt><dd class="tabular-nums">{{ time.get("active_ms")|duration }}: model <span>{{ time.get("model_ms")|duration }}</span>, tools <span>{{ time.get("tool_ms")|duration }}</span></dd>
+    <dt>Idle time</dt><dd class="tabular-nums">waiting on the author {{ time.get("idle_author_ms")|duration }}, background work {{ time.get("idle_background_ms")|duration }}, unknown {{ time.get("idle_unknown_ms")|duration }}</dd>
+    <dt>Turns</dt><dd class="tabular-nums">{{ (totals["turns"] or {}).get("total")|count }}</dd>
+    <dt>Tool calls</dt><dd class="tabular-nums">{{ tools.get("calls")|count }}, {{ tools.get("failed")|count }} failed, {{ tools.get("denied")|count }} denied, {{ tools.get("exact_repeats")|count }} exact repeats</dd>
+    <dt>Subagents</dt><dd class="tabular-nums">{{ (totals["subagents"] or {}).get("count")|count }}</dd>
+    <dt>Compactions</dt><dd class="tabular-nums">{{ totals["compactions"]|count }}</dd>
+    <dt>Interrupts</dt><dd class="tabular-nums">{{ totals["interrupts"]|count }}</dd>
+    <dt>Pull requests</dt><dd class="tabular-nums">{% if totals["pull_requests"] is none %}{{ NR }}{% else %}{{ totals["pull_requests"]|length|count }}{% endif %}</dd>
+  </dl>
+  <table class="data">
+    <thead><tr><th>Tokens</th><th>Input</th><th>Output</th><th>Cache write</th><th>Cache read</th><th>Cache hits</th></tr></thead>
+    <tbody>
+      <tr class="tabular-nums"><td>Main sessions</td><td>{{ main.get("input")|count }}</td><td>{{ main.get("output")|count }}</td><td>{{ main.get("cache_write")|count }}</td><td>{{ main.get("cache_read")|count }}</td><td>{{ main.get("cache_hit_share")|share }}</td></tr>
+      <tr class="tabular-nums"><td>Subagents</td><td>{{ subs.get("input")|count }}</td><td>{{ subs.get("output")|count }}</td><td>{{ subs.get("cache_write")|count }}</td><td>{{ subs.get("cache_read")|count }}</td><td class="muted">not computed</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<section id="breakdowns">
+  <h2>Breakdowns</h2>
+  <h3>By model</h3>
+  {% macro model_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["turns"]|count }}</td><td>{{ m[1]["input"]|count }}</td><td>{{ m[1]["output"]|count }}</td><td>{{ m[1]["cache_write"]|count }}</td><td>{{ m[1]["cache_read"]|count }}</td>{% endmacro %}
+  {{ table(["Model", "Turns", "Input", "Output", "Cache write", "Cache read"], r["by_model"]|ranked("turns"), model_row) }}
+
+  <h3>By skill</h3>
+  {% macro skill_row(m) %}<td>{{ m[0] }}</td><td>{{ m[1]["turns"]|count }}</td><td>{{ m[1]["output"]|count }}</td>{% endmacro %}
+  {{ table(["Skill", "Turns", "Output tokens"], r["by_skill"]|ranked("output"), skill_row) }}
+
+  <h3>By tool</h3>
+  {% macro tool_row(t) %}{% set e = t[1] %}{% set d = e["duration_ms"] if e["duration_ms"] is mapping else {} %}{% set c = e["result_chars"] if e["result_chars"] is mapping else {} %}<td>{{ t[0] }}</td><td>{{ e["calls"]|count }}</td><td>{{ e["failed"]|count }}</td><td>{{ e["denied"]|count }}</td><td>{{ d.get("total")|duration }}</td><td>{{ d.get("p50")|duration }}</td><td>{{ d.get("max")|duration }}</td><td>{{ c.get("total")|count }}</td><td>{{ c.get("max")|count }}</td><td>{{ e["repeats_after_failure"]|count }}</td>{% endmacro %}
+  {{ table(["Tool", "Calls", "Failed", "Denied", "Time in all", "Median", "Longest", "Result characters", "Largest result", "Repeats after a failure"], r["by_tool"]|ranked("calls"), tool_row) }}
+</section>
+
+<section id="by-day">
+  <h2>By day</h2>
+  {% macro day_row(d) %}{% set dm = (d["tokens"] or {}).get("main") or {} %}{% set ds = (d["tokens"] or {}).get("subagents") or {} %}<td>{{ d["date"] }}</td><td>{{ d["sessions"]|count }}</td><td>{{ d["active_ms"]|duration }}</td><td>{{ d["prompts_from_author"]|count }}</td><td>{{ d["turns"]|count }}</td><td>{{ dm.get("output")|count }}</td><td>{{ ds.get("output")|count }}</td><td>{{ d["tool_calls"]|count }}</td><td>{{ d["tool_failures"]|count }}</td><td>{{ d["subagents"]|count }}</td><td>{{ d["pull_requests"]|count }}</td>{% endmacro %}
+  {{ table(["Day (UTC)", "Sessions", "Active time", "Prompts from the author", "Turns", "Output tokens", "Subagent output tokens", "Tool calls", "Failed calls", "Subagents", "Pull requests"], r["by_day"], day_row) }}
+</section>
+
+<section id="omitted">
+  <h2>Omitted</h2>
+  {% if omitted.get("sessions") %}
+  <p>These sessions are in the window but their transcripts cannot be read, so they are not in the figures above.</p>
+  <ul>{% for s in omitted["sessions"] %}<li><a href="/sessions/{{ s["session_id"]|urlencode }}"><code>{{ s["session_id"][:8] }}</code></a>: {{ s["reason"] }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if omitted.get("truncated") %}
+  <p>The window holds more sessions than the report reads. Only the newest are included; narrow the window to see the rest.</p>
+  {% endif %}
+  {% if not omitted.get("sessions") and not omitted.get("truncated") %}<p class="muted">Nothing was left out.</p>{% endif %}
+</section>
+{% endif %}
+{% endblock %}
