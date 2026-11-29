@@ -10,6 +10,7 @@ All notable changes to this project are recorded here, in the style of
 - `vigil upgrade [--ref REF] [--dry-run] [--no-restart]`: upgrade vigil the way it was installed (`install.sh` venv, other venv, pipx; refuses a system package and names `emerge -u dev-util/vigil` on Gentoo), then restart the `vigil setup` service.
 - `install.sh`: POSIX installer and upgrader (private venv, `~/.local/bin` link, `vigil-install.toml`, hands off to `vigil setup`), with `--ref`, `--yes`, `--no-setup`, `--dry-run`, `--uninstall` and `--purge`; shellcheck runs in CI.
 - Live Gentoo ebuild `dev-util/vigil-9999` in `packaging/gentoo`, with a test that keeps its `RDEPEND` in step with `pyproject.toml`, and a CI syntax check.
+- Design and plan for analysis in the browser: session and project analysis pages, a verdict on Review, and the hub's link to each machine.
 - Design and plan for session and project analysis (`vigil analyze`) and the `session-retro` skill.
 - Design for the install script, `vigil upgrade` and the live Gentoo ebuild.
 - Package scaffold, TOML config loading with validation, `vigil` CLI skeleton and CI.
