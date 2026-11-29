@@ -351,7 +351,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions/{id}` | One session plus `chain` (every session of its resume chain, oldest first) and `resume_command`. `{id}` may also be a unique id prefix or the session's exact title. 404 if nothing matches. |
 | `GET /api/v1/projects` | Projects: `project_key`, `label`, `session_count`, `last_activity_at`. |
 | `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
-| `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice) and `error` (why it failed, or a note such as going over the budget). |
+| `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice), `error` (why it failed, or a note such as going over the budget) and `verdict` (`efficient` and `summary`, or null for a review without one). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
 | `GET /api/v1/analysis` | A project's sessions side by side ([project analysis](#project-analysis)): `project` (a project key, required), `since` and `until` (ISO 8601, UTC when they carry no offset; `since` defaults to 14 days ago, `until` to open-ended). Returns `format`, `project_key`, `project_label`, `since`, `until`, `sessions` (one row per session whose activity overlaps the window, oldest first), `totals`, `by_day`, `by_model`, `by_skill`, `by_tool` and `omitted` (`sessions` that could not be read, with a `reason`, and `truncated` when more than 200 matched). 404 for an unknown project and on a hub, 422 when `until` is before `since`. |
@@ -502,8 +502,9 @@ second or two, with a full rescan every 10 minutes as a safety net.
 ## Session reviews
 
 **Review this session** on a session's page (or `vigil review <id>`, which waits and prints the
-result; `--json` prints it as the API serves it) asks Claude what would make sessions like this
-one go better or cost less. vigil runs, in the session's folder:
+result; `--json` prints it as the API serves it) asks Claude for a verdict on whether the session
+ran efficiently, and what would make sessions like this one go better or cost less. vigil runs, in
+the session's folder:
 
     claude -p --resume <id> --fork-session --no-session-persistence --tools "" \
       --strict-mcp-config --output-format json --json-schema <schema> \
@@ -513,11 +514,19 @@ Claude reads a fork of the whole session that is not saved and has no tools, so 
 is untouched and nothing new appears under `~/.claude`. No MCP server is loaded either, not even the
 project's own (`.mcp.json`): `--strict-mcp-config` with no `--mcp-config` keeps them out, so a
 review starts no server processes and has no tools beyond answering. The prompt carries the token
-numbers vigil computed from the transcript, the flags vigil launched the session with (only launches
-vigil made, so they may be incomplete), your `resume.default_flags` and the flags and subcommands of
-the installed `claude`. Claude answers with at most ten suggestions, each a flag, a change to
-CLAUDE.md or settings, or a habit, tied to evidence in the session, plus a few points of token
-advice. Every text field is cut to 500 characters and items that do not fit the schema are dropped.
+numbers vigil computed from the transcript, the session's analysis as `vigil analyze` prints it
+(names, counts, timings, and line numbers only), the flags vigil launched the session with (only
+launches vigil made, so they may be incomplete), your `resume.default_flags` and the flags and
+subcommands of the installed `claude`. Claude answers with a verdict first: **Ran efficiently**
+when nothing would make a significant difference, or **Could go better**, with one to three
+sentences on why. Then come at most ten suggestions, ranked, each a flag, a change to CLAUDE.md or
+settings, or a habit, tied to evidence in the session (none when it ran efficiently), plus token
+advice only where it would save a significant amount. An answer that contradicts itself is shown
+as given, under the heading its verdict picks. A verdict older than the session's last activity
+says "The session continued after this review". The verdict shows on the session page, at the
+bottom of the session's analysis page, and first in `vigil review`'s output; a review made before
+verdicts, or by a peer running an older vigil, shows as before, without one. Every text field is
+cut to 500 characters and items that do not fit the schema are dropped.
 One review runs at a time on a machine (pressing **Review this session** while one runs shows the
 running one); reviews are kept until their session leaves the index.
 

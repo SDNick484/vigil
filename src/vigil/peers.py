@@ -48,7 +48,14 @@ from vigil.index.db import from_db, to_db
 from vigil.index.queries import SessionRow, Status
 from vigil.paths import data_dir
 from vigil.review.numbers import TOP_TOOL_OUTPUTS, SessionNumbers, ToolOutput, TurnTokens
-from vigil.review.schema import MAX_SUGGESTIONS, MAX_TITLE, Suggestion, clean, parse_output
+from vigil.review.schema import (
+    MAX_SUGGESTIONS,
+    MAX_TITLE,
+    Suggestion,
+    clean,
+    parse_output,
+    parse_verdict,
+)
 from vigil.review.store import Review, ReviewStatus
 from vigil.serialize import session_to_dict
 from vigil.transcript import MAX_REMOTE_URLS, REMOTE_URL
@@ -642,10 +649,10 @@ def _optional_text(data: dict[str, Any], key: str) -> str | None:
 
 def review_from_dict(data: Any, peer: str) -> PeerReview | None:
     """A review as a peer serves it (`vigil.review.store.review_to_dict`), or None when it has no
-    usable id, session id, creation time or status. It is untrusted: its suggestions and advice
-    are checked and cleaned as Claude's answer is (an invalid one is left out; at most
-    `MAX_SUGGESTIONS` of the peer's first positions are looked at), other texts are cleaned, and
-    `machine` is the peer's configured name."""
+    usable id, session id, creation time or status. It is untrusted: its verdict, suggestions and
+    advice are checked and cleaned as Claude's answer is (an invalid one is left out, and a peer
+    from before verdicts sends none; at most `MAX_SUGGESTIONS` of the peer's first positions are
+    looked at), other texts are cleaned, and `machine` is the peer's configured name."""
     if not isinstance(data, dict):
         return None
     review_id, session_id, status = data.get("id"), data.get("session_id"), data.get("status")
@@ -676,6 +683,7 @@ def review_from_dict(data: Any, peer: str) -> PeerReview | None:
         suggestions=[suggestion for _, suggestion in kept],
         advice=advice,
         error=_optional_text(data, "error"),
+        verdict=parse_verdict({"verdict": data.get("verdict")}),
         indices=tuple(index for index, _ in kept),
     )
 

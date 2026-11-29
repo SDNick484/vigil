@@ -18,8 +18,8 @@ used is therefore stored as `done` whatever the exit status, with a note in `err
 with no usable answer is `failed`.
 
 A review is started in two steps so the web service can answer at once: `begin_review` computes
-the numbers and stores a `running` row, `complete_review` runs `claude` (up to `REVIEW_TIMEOUT`)
-and stores the outcome. `run_review` does both.
+the numbers and the session's analysis report and stores a `running` row, `complete_review` runs
+`claude` (up to `REVIEW_TIMEOUT`) and stores the outcome. `run_review` does both.
 """
 
 import json
@@ -38,13 +38,23 @@ from pathlib import Path
 from string import Template
 from typing import Any
 
+from vigil.analysis import load_report, summary_of
+from vigil.analysis.render import render_session
 from vigil.catalog import CatalogEntry
 from vigil.claude_cli import SESSION_ID
 from vigil.config import ReviewConfig
 from vigil.index.queries import SessionRow, vigil_launch_flags
 from vigil.resume import ResumeRefused, _check_cwd
 from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock
-from vigil.review.schema import SCHEMA, Advice, Suggestion, clean, parse_output
+from vigil.review.schema import (
+    SCHEMA,
+    Advice,
+    Suggestion,
+    Verdict,
+    clean,
+    parse_output,
+    parse_verdict,
+)
 from vigil.review.store import (
     Review,
     fail,
@@ -61,6 +71,8 @@ _DESCRIPTION_CHARS = 200
 """Most characters of a catalog entry's description put in the prompt."""
 _TOP_TURNS = 10
 """How many of the turns with the most input-side tokens the prompt lists."""
+NOT_AVAILABLE = "(not available)"
+"""What the prompt holds for the analysis when the session's report cannot be made."""
 _FENCE = re.compile(r"```(?:json)?\s*\n(.*?)\n?\s*```", re.DOTALL)
 
 
@@ -214,16 +226,21 @@ def _catalog_text(catalog: Sequence[CatalogEntry]) -> str:
 
 
 def build_prompt(
-    numbers: SessionNumbers, catalog: list[CatalogEntry], default_flags: tuple[str, ...]
+    numbers: SessionNumbers,
+    catalog: list[CatalogEntry],
+    default_flags: tuple[str, ...],
+    analysis: str,
 ) -> str:
-    """The review prompt (`prompt.txt`) filled in with the session's numbers, its launch flags
-    (which may be incomplete), the author's default resume flags and the installed version's
-    top-level flags and subcommands."""
+    """The review prompt (`prompt.txt`) filled in with the session's numbers, its analysis
+    report as `vigil analyze` prints it (`analysis`: names, counts and timings only), its launch
+    flags (which may be incomplete), the author's default resume flags and the installed
+    version's top-level flags and subcommands."""
     template = resources.files("vigil.review").joinpath("prompt.txt").read_text(encoding="utf-8")
     return (
         Template(template)
         .substitute(
             numbers=_numbers_text(numbers),
+            analysis=analysis,
             launch_flags=", ".join(numbers.launch_flags) or "(none recorded)",
             default_flags=shlex.join(default_flags) if default_flags else "(none)",
             catalog=_catalog_text(catalog),
@@ -269,6 +286,15 @@ def claim_slot(slot: ReviewSlot, conn: sqlite3.Connection) -> None:
         raise ReviewBusy(other.id)
 
 
+def _analysis_text(conn: sqlite3.Connection, row: SessionRow) -> str:
+    """`row`'s analysis report (the summary, from the index's cache) as `vigil analyze` prints
+    it, or `NOT_AVAILABLE` when its transcript cannot be read."""
+    try:
+        return render_session(summary_of(load_report(conn, row)))
+    except OSError:
+        return NOT_AVAILABLE
+
+
 @dataclass(frozen=True)
 class PendingReview:
     """A review stored as `running`, with the command that will carry it out."""
@@ -289,16 +315,16 @@ def begin_review(
     *,
     claude_version: str | None = None,
 ) -> PendingReview:
-    """Compute `row`'s numbers, build the command and store the review as `running`. Raises
-    ReviewRefused (nothing stored) when it cannot run: see `check_reviewable`, or the transcript
-    cannot be read."""
+    """Compute `row`'s numbers and analysis, build the command and store the review as
+    `running`. Raises ReviewRefused (nothing stored) when it cannot run: see `check_reviewable`,
+    or the transcript cannot be read."""
     cwd = check_reviewable(row)
     flags = vigil_launch_flags(conn, row.session_id)
     try:
         numbers = compute_numbers(Path(row.transcript_path), flags)
     except OSError as error:
         raise ReviewRefused(f"cannot read the transcript: {error.strerror or error}") from error
-    prompt = build_prompt(numbers, catalog, default_flags)
+    prompt = build_prompt(numbers, catalog, default_flags, _analysis_text(conn, row))
     argv = review_argv(row.session_id, cfg, json.dumps(SCHEMA), prompt)
     review_id = insert_running(
         conn,
@@ -318,6 +344,8 @@ class _Outcome:
     cost_usd: float | None
     error: str | None
     model: str | None
+    verdict: Verdict | None = None
+    """The answer's verdict, when it has a valid one."""
 
 
 def _json(text: str) -> Any:
@@ -341,7 +369,9 @@ def _result_object(stdout: str) -> dict[str, Any] | None:
 
 def _usable(answer: Any) -> bool:
     return isinstance(answer, dict) and (
-        isinstance(answer.get("suggestions"), list) or isinstance(answer.get("token_advice"), list)
+        isinstance(answer.get("suggestions"), list)
+        or isinstance(answer.get("token_advice"), list)
+        or isinstance(answer.get("verdict"), dict)
     )
 
 
@@ -403,7 +433,8 @@ def interpret(stdout: str, returncode: int, stderr: str, budget_usd: float) -> _
         note = f"claude reported an error after answering: {_reason(result)}"
     elif returncode != 0:
         note = f"claude exited with code {returncode} after answering"
-    return _Outcome(parse_output(answer), cost, clean(note) if note else None, model)
+    note_text = clean(note) if note else None
+    return _Outcome(parse_output(answer), cost, note_text, model, parse_verdict(answer))
 
 
 def _run(pending: PendingReview, slot: ReviewSlot | None) -> tuple[str, str, int] | None:
@@ -441,9 +472,10 @@ def _run(pending: PendingReview, slot: ReviewSlot | None) -> tuple[str, str, int
 def complete_review(
     pending: PendingReview, conn: sqlite3.Connection, *, slot: ReviewSlot | None = None
 ) -> None:
-    """Run the review's `claude` and store the outcome: `done` with the suggestions, or `failed`
-    with why. The row never stays `running`, whatever goes wrong. With `slot`, the process is
-    held there while it runs, and a `slot.stop()` ends it and fails the review with `STOPPED`."""
+    """Run the review's `claude` and store the outcome: `done` with the verdict (when the answer
+    has a valid one) and the suggestions, or `failed` with why. The row never stays `running`,
+    whatever goes wrong. With `slot`, the process is held there while it runs, and a
+    `slot.stop()` ends it and fails the review with `STOPPED`."""
     try:
         try:
             ran = _run(pending, slot)
@@ -470,6 +502,7 @@ def complete_review(
             cost_usd=outcome.cost_usd,
             model=None if pending.model else outcome.model,
             error=outcome.error,
+            verdict=outcome.verdict,
         )
     except BaseException as error:
         fail(conn, pending.review_id, clean(f"the review stopped: {error!r}"))

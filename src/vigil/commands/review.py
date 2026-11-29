@@ -33,11 +33,15 @@ def _flag_line(review: Review, item: Suggestion, catalog: list[CatalogEntry]) ->
 
 
 def render(review: Review, catalog: list[CatalogEntry] | None = None) -> str:
-    """A review as text: status and cost, then each suggestion (for a flag, the command line to
-    try it with, only when the flag allow-list passes it against `catalog`), then the token
-    advice."""
+    """A review as text: the verdict first (when it has one), status and cost, then each
+    suggestion (for a flag, the command line to try it with, only when the flag allow-list passes
+    it against `catalog`), then the token advice."""
     cost = f", ${review.cost_usd:.2f}" if review.cost_usd is not None else ""
-    lines = [f"Review {review.id} of {review.session_id}: {review.status}{cost}"]
+    lines = []
+    if review.verdict is not None:
+        judged = "ran efficiently" if review.verdict.efficient else "could go better"
+        lines.append(f"Verdict: {judged}. {review.verdict.summary}")
+    lines.append(f"Review {review.id} of {review.session_id}: {review.status}{cost}")
     if review.error and review.status == "done":
         lines.append(f"Note: {review.error}")
     if review.status != "done":

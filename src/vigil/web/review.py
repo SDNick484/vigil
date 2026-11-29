@@ -30,6 +30,7 @@ import threading
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, cast
 from urllib.parse import quote
@@ -123,10 +124,19 @@ class AdviceOut(BaseModel):
     why: str
 
 
+class VerdictOut(BaseModel):
+    """Whether the session ran efficiently (nothing would make a significant difference), and
+    why, in at most 500 characters."""
+
+    efficient: bool
+    summary: str
+
+
 class ReviewOut(BaseModel):
     """One review, as `vigil.review.store.review_to_dict` makes it. `numbers` are the ones the
     review was given (`vigil.review.numbers.numbers_to_dict`); `error` says why it failed, or is
-    a note on one that is done (such as going over the budget)."""
+    a note on one that is done (such as going over the budget); `verdict` is null for a review
+    made before verdicts, one whose answer had no valid verdict, and one not done."""
 
     id: int
     session_id: str
@@ -141,6 +151,7 @@ class ReviewOut(BaseModel):
     suggestions: list[SuggestionOut]
     advice: list[AdviceOut]
     error: str | None
+    verdict: VerdictOut | None
 
 
 class ReviewStartedOut(BaseModel):
@@ -364,13 +375,18 @@ def review_fragment(request: Request, session_id: str, review_id: int) -> Any:
     with connection(request) as conn:
         review = get_review(conn, review_id)
         catalog = current_catalog(conn)
+        row = get_session(conn, review.session_id) if review is not None else None
     if review is None:
         return _gone(review_id)
     if review.session_id != session_id:
         return _not_this_sessions(review)
-    return templates.TemplateResponse(
-        request, "_review.html", {"review": review, "catalog": catalog, "review_peer": None}
-    )
+    context = {
+        "review": review,
+        "catalog": catalog,
+        "review_peer": None,
+        "session_last_activity": row.last_activity_at if row is not None else None,
+    }
+    return templates.TemplateResponse(request, "_review.html", context)
 
 
 def _not_this_sessions(review: Review) -> HTMLResponse:
@@ -760,8 +776,23 @@ def peer_review_fragment(request: Request, peer: str, session_id: str, review_id
         return _gone(review_id, f"{peer}: answered something that is not a review.")
     if found.session_id != session_id:
         return _not_this_sessions(found)
-    context = {"review": found, "catalog": None, "review_peer": peer}
+    context = {
+        "review": found,
+        "catalog": None,
+        "review_peer": peer,
+        "session_last_activity": _peer_last_activity(request, peer, session_id),
+    }
     return templates.TemplateResponse(request, "_review.html", context)
+
+
+def _peer_last_activity(request: Request, peer: str, session_id: str) -> datetime | None:
+    """When `peer`'s session `session_id` was last active, as the peer last sent its sessions
+    (`PeerHub.results`, which refreshes them as the sessions page does); None when that is not
+    known."""
+    result = state(request).peers.results().get(peer)
+    sessions = result.sessions if result is not None else []
+    row = next((s for s in sessions if s.session_id == session_id), None)
+    return row.last_activity_at if row is not None else None
 
 
 def peer_review_to_dict(found: PeerReview) -> dict[str, object]:

@@ -352,3 +352,40 @@ def test_review_cli_does_not_offer_refused_flags(
     assert "vigil will not suggest running this flag: flag not allowed: --dangerously-skip" in out
     assert "vigil will not suggest running this flag: --permission-mode bypassPermissions" in out
     assert "vigil will not suggest running this flag: flag not allowed: --mcp-config" in out
+
+
+def test_cli_prints_verdict_first(
+    vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    from tests.test_review_runner import ANSWER, claude_result
+
+    folder = tmp_path / "work"
+    folder.mkdir()
+    run(capsys, "scan")
+    set_cwd(vigil_env, NAMED, folder)
+    answer = {**ANSWER, "verdict": {"efficient": False, "summary": "S"}}
+    vigil_env.bin.install("claude", stdout=claude_result(structured_output=answer))
+    code, out, _ = run(capsys, "review", NAMED)
+    assert code == 0
+    assert out.startswith("Verdict: could go better. S\n")
+    assert out.index("Verdict:") < out.index("Plan first")
+    code, out, _ = run(capsys, "review", NAMED, "--json")
+    assert code == 0
+    assert json.loads(out)["verdict"] == {"efficient": False, "summary": "S"}
+
+    efficient = {
+        "verdict": {"efficient": True, "summary": "S"},
+        "suggestions": [],
+        "token_advice": [],
+    }
+    vigil_env.bin.install("claude", stdout=claude_result(structured_output=efficient))
+    code, out, _ = run(capsys, "review", NAMED)
+    assert code == 0
+    assert out.startswith("Verdict: ran efficiently. S\n")
+    assert "No suggestions." in out
+
+    # An answer without a verdict prints as before.
+    vigil_env.bin.install("claude", stdout=claude_result(structured_output=ANSWER))
+    code, out, _ = run(capsys, "review", NAMED)
+    assert code == 0
+    assert "Verdict" not in out and out.startswith("Review ")
