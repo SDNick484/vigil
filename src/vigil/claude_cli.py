@@ -45,10 +45,14 @@ class LiveSession:
     name: str | None
     cwd: str | None
     busy: bool = False
-    """The session is working on something now (`status` is `busy`; the other value seen is
-    `idle`)."""
+    """The session is working on something now (`status` is `busy`; the others are `idle` and,
+    in versions that report it, `waiting`)."""
     started_at: datetime | None = None
     """When this run of the session started (`startedAt`, epoch milliseconds)."""
+    waiting: bool = False
+    """A dialog is open in the session and holds it until a person answers (`status` is
+    `waiting`): a permission prompt or a question, for example. Found in the `claude` 2.1.325
+    binary; older versions may never report it."""
 
 
 _NONE = Capabilities(version=None, has_bg=False, has_attach=False, has_agents_json=False)
@@ -141,6 +145,7 @@ def _parse_entry(entry: Any) -> LiveSession | None:
         name=name if isinstance(name, str) and name else None,
         cwd=cwd if isinstance(cwd, str) and cwd else None,
         busy=entry.get("status") == "busy",
+        waiting=entry.get("status") == "waiting",
         started_at=_started_at(entry.get("startedAt")),
     )
 

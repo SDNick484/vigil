@@ -87,7 +87,7 @@
   <h2>Details</h2>
   <dl>
     <dt>Session id</dt><dd><code>{{ row.session_id }}</code></dd>
-    <dt>Status</dt><dd><span class="status status-{{ row.status }}">{{ row.status }}</span></dd>
+    <dt>Status</dt><dd><span class="status status-{{ row.status }}">{{ row.status }}</span>{% set waiting = waiting_label(row) %}{% if waiting %} <span class="waiting waiting-{{ row.waiting_on }}">{{ waiting }}</span>{% endif %}</dd>
     <dt>Project</dt><dd><a href="/?project={{ row.project_key|urlencode }}">{{ row.project_label }}</a>
       <span class="muted">{{ row.project_key }}</span></dd>
     <dt>Machine</dt><dd>{{ machine }}</dd>

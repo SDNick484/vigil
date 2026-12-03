@@ -6,11 +6,13 @@ so consumers can rely on them. Fields are only ever added, never renamed or remo
 
 from collections.abc import Iterable
 from dataclasses import replace
+from pathlib import Path
 
 from vigil.claude_cli import Capabilities, LiveSession
 from vigil.index.db import to_db
 from vigil.index.queries import SessionRow, Status
 from vigil.resume import short_id
+from vigil.waiting import waiting_on
 
 
 def display_name(row: SessionRow) -> str | None:
@@ -31,6 +33,10 @@ def session_to_dict(row: SessionRow) -> dict[str, object]:
     - `open_url` is the link to join the session by right now (`open_link`: it is live and the
       link is from its current run), else null; null too where the live sessions are not known.
     - `busy` is true when the session is live and working on something now, else false.
+    - `waiting_on` is what a live session that is not busy waits for from a person, read from
+      the end of its transcript (`vigil.waiting`): `permission` (stopped at a permission prompt),
+      `question` (asked a question) or `reply` (its turn ended); null when it is busy, not live,
+      or that cannot be told.
     - `stale` is true when the machine the session is on could not be reached (a peer) or heard
       from lately (a hub): everything else is then its last-known state. `received_at` (ISO 8601,
       or null) is when a hub accepted the snapshot the session came from; `resume_url` the
@@ -69,6 +75,7 @@ def session_to_dict(row: SessionRow) -> dict[str, object]:
         "remote_urls": list(row.remote_urls),
         "open_url": row.open_url,
         "busy": row.busy,
+        "waiting_on": row.waiting_on,
         "stale": row.stale,
         "received_at": to_db(row.received_at),
         "resume_url": row.resume_url,
@@ -80,8 +87,10 @@ def apply_status(
     rows: Iterable[SessionRow], caps: Capabilities, live: dict[str, LiveSession]
 ) -> list[SessionRow]:
     """`rows` with `status` set from the live sessions: `running` (open in a terminal),
-    `background`, else `idle`, `open_url` from `open_link` and `busy`. When the installed claude
-    cannot list live sessions every status stays `unknown`."""
+    `background`, else `idle`, `open_url` from `open_link`, `busy`, and `waiting_on`
+    (`vigil.waiting.waiting_on`, which reads the end of the transcript of each live session that
+    is not busy, once per call). When the installed claude cannot list live sessions every status
+    stays `unknown`."""
     if not caps.has_agents_json:
         return list(rows)
     result: list[SessionRow] = []
@@ -95,7 +104,16 @@ def apply_status(
             else "background"
         )
         busy = running is not None and running.busy
-        result.append(replace(row, status=status, open_url=open_link(row, live), busy=busy))
+        waiting = waiting_on(Path(row.transcript_path), running) if running is not None else None
+        result.append(
+            replace(
+                row,
+                status=status,
+                open_url=open_link(row, live),
+                busy=busy,
+                waiting_on=waiting,
+            )
+        )
     return result
 
 

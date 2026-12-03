@@ -190,3 +190,24 @@ def test_hub_row_links_analysis_on_machine(hub_client_for: ClientFor) -> None:
 def test_hub_no_url_no_analysis_link(hub_client_for: ClientFor) -> None:
     desk = push(hub_client_for, "desk", PUSH_DESK)[0]
     assert "Analysis on" not in page(hub_client_for(FULL), "desk", desk)
+
+
+def test_hub_shows_what_sessions_wait_for(hub_app: FastAPI, hub_client_for: ClientFor) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP, status="running", waiting_on="question")[0]
+    client = hub_client_for(FULL)
+    listing = client.get("/").text
+    assert '<span class="waiting waiting-question">asked a question</span>' in listing
+    assert "<strong>1</strong> needs you" in listing
+    assert '<span class="waiting waiting-question">asked a question</span>' in page(
+        client, "laptop", first
+    )
+    api = client.get("/api/v1/sessions").json()
+    assert {s["id"]: s["waiting_on"] for s in api}[first["id"]] == "question"
+
+    # A stale machine's sessions are what it last sent: no label, no count.
+    store = hub_app.state.vigil.hub
+    assert isinstance(store, HubStore)
+    store._clock = lambda: datetime.now(UTC) + timedelta(seconds=181)
+    listing = client.get("/").text
+    assert 'class="waiting' not in listing and "needs you" not in listing
+    assert all(s["waiting_on"] is None for s in client.get("/api/v1/sessions").json())

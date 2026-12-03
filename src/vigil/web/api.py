@@ -28,6 +28,7 @@ from vigil.index.queries import (
     UNSET,
     SessionRow,
     Status,
+    WaitingOn,
     _Unset,
     chain,
     get_session,
@@ -93,6 +94,7 @@ class SessionOut(BaseModel):
     remote_urls: list[str]
     open_url: str | None
     busy: bool
+    waiting_on: WaitingOn | None
     stale: bool
     received_at: str | None
     resume_url: str | None

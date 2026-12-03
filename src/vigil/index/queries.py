@@ -11,6 +11,10 @@ from vigil.index.db import from_db, to_db, urls_from_db
 
 Status = Literal["running", "background", "idle", "unknown"]
 
+WaitingOn = Literal["permission", "question", "reply"]
+"""What a live session that has stopped waits for (`vigil.waiting`): a permission prompt, an
+answer to a question, or the next message."""
+
 
 class _Unset(Enum):
     UNSET = "unset"
@@ -55,6 +59,9 @@ class SessionRow:
     busy: bool = False
     """The live session is working right now (`LiveSession.busy`), set by `apply_status`; False
     when it is not live or the live sessions are not known."""
+    waiting_on: WaitingOn | None = None
+    """What the live session waits for from a person (`vigil.waiting.waiting_on`), set by
+    `apply_status`; None when it is busy, not live, or that cannot be told."""
     stale: bool = False
     """Where the session is (a peer, a hub's machine) could not be reached or heard from lately:
     this is its last-known state."""

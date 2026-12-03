@@ -45,7 +45,7 @@ import httpx
 
 from vigil.config import Config, Peer
 from vigil.index.db import from_db, to_db
-from vigil.index.queries import SessionRow, Status
+from vigil.index.queries import SessionRow, Status, WaitingOn
 from vigil.paths import data_dir
 from vigil.review.numbers import TOP_TOOL_OUTPUTS, SessionNumbers, ToolOutput, TurnTokens
 from vigil.review.schema import (
@@ -98,6 +98,7 @@ TEXT_LIMIT = 500
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
 _STATUSES: frozenset[str] = frozenset(get_args(Status))
+_WAITING_ON: frozenset[str] = frozenset(get_args(WaitingOn))
 _SNIPPETS = ("first_prompt", "last_user", "last_assistant")
 _REVIEW_STATUSES: frozenset[str] = frozenset(get_args(ReviewStatus))
 
@@ -246,13 +247,19 @@ def session_from_dict(
 ) -> PeerSession | None:
     """A session as a peer's API serves it (`vigil.serialize.session_to_dict`), or None when it
     has no usable id. Anything else malformed is dropped or defaulted; snippets are cut to
-    `TEXT_LIMIT` characters. A stale session's status is `unknown`."""
+    `TEXT_LIMIT` characters. A stale session's status is `unknown`, and it is neither busy nor
+    waiting on anyone. `waiting_on` other than the known labels, beside `busy`, or from a peer
+    that predates it reads as null."""
     session_id = data.get("id")
     if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
         return None
     count = data.get("message_count")
     models = data.get("models")
     status = data.get("status")
+    busy = data.get("busy") is True and not stale
+    waiting = data.get("waiting_on")
+    if not isinstance(waiting, str) or waiting not in _WAITING_ON or stale or busy:
+        waiting = None
     remote_url = data.get("remote_url")
     if not isinstance(remote_url, str) or not REMOTE_URL.fullmatch(remote_url):
         remote_url = None
@@ -296,7 +303,8 @@ def session_from_dict(
         remote_url_at=_time(data, "remote_url_at") if remote_url else None,
         remote_urls=remote_urls,
         open_url=open_url,
-        busy=data.get("busy") is True and not stale,
+        busy=busy,
+        waiting_on=cast(WaitingOn | None, waiting),
         peer=peer,
         stale=stale,
     )

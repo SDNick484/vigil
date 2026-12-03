@@ -74,7 +74,7 @@ th { font-size: 0.8rem; text-transform: uppercase; color: var(--muted); }
 li.archived, li.stale { opacity: 0.6; }
 .badge.stale { color: var(--bad); border-color: var(--bad); }
 .note { color: var(--muted); font-size: 0.875rem; }
-.badge, .status {
+.badge, .status, .waiting {
   font-size: 0.75rem;
   padding: 0.05rem 0.4rem;
   border: 1px solid var(--line);
@@ -82,6 +82,9 @@ li.archived, li.stale { opacity: 0.6; }
 }
 .status-running, .status-background { color: var(--ok); border-color: var(--ok); }
 .status-unknown { color: var(--muted); }
+/* What a live session waits for from a person: said in words, and bold where it is stopped. */
+.waiting-permission, .waiting-question { color: var(--bad); border-color: var(--bad); font-weight: 600; }
+.waiting-reply { color: var(--muted); }
 .result { margin-left: 0.5rem; font-size: 0.875rem; }
 .result.ok { color: var(--ok); }
 .result.refused { color: var(--bad); }
@@ -107,6 +110,7 @@ form.meta label:has(input[type="checkbox"]) { display: block; }
 .dot-running { background: var(--ok); border-color: var(--ok); }
 .dot-background { border-color: var(--ok); }
 .dot-idle { background: var(--muted); border-color: var(--muted); }
+.dot-needs { background: var(--bad); border-color: var(--bad); }
 .section-label {
   margin: 1.25rem 0 0.5rem;
   font-size: 0.75rem;
