@@ -51,6 +51,7 @@ from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock
 from vigil.review.store import list_reviews
 from vigil.serialize import apply_status, display_name
 from vigil.usage import build_report, refresh_sources
+from vigil.waiting import LABELS, needs_you
 from vigil.web import connection, local_only, state
 
 router = APIRouter(tags=["pages"])
@@ -150,6 +151,23 @@ def is_active(row: SessionRow) -> bool:
 templates.env.globals["is_active"] = is_active
 
 
+def waiting_label(row: SessionRow) -> str | None:
+    """What an active row says it waits for from a person ("needs permission", "asked a
+    question", "waiting for your reply"), as its owning machine worked it out
+    (`SessionRow.waiting_on`); None when it waits for nothing that is known, or is not active."""
+    return LABELS[row.waiting_on] if row.waiting_on is not None and is_active(row) else None
+
+
+def needs_person(row: SessionRow) -> bool:
+    """Whether `row` is active and stopped until a person acts: at a permission prompt or a
+    question (not a finished turn)."""
+    return is_active(row) and needs_you(row.waiting_on)
+
+
+templates.env.globals["waiting_label"] = waiting_label
+templates.env.globals["needs_person"] = needs_person
+
+
 def attach_command(row: SessionRow) -> str:
     """The command that reattaches a terminal to `row` while it runs in the background, on the
     machine that runs it."""
@@ -161,7 +179,8 @@ templates.env.globals["attach_command"] = attach_command
 
 @dataclass(frozen=True)
 class ProjectGroup:
-    """The sessions of one project, in the order they were listed (newest activity first)."""
+    """The sessions of one project, in the order they were listed (newest activity first), except
+    that the ones that need a person (`needs_person`) come first."""
 
     key: str
     label: str
@@ -170,6 +189,8 @@ class ProjectGroup:
     """Some session is running or in the background (and not stale)."""
     idle_count: int = 0
     """How many of the sessions are not active."""
+    need_you: int = 0
+    """How many of the sessions need a person (`needs_person`)."""
 
     @property
     def running(self) -> int:
@@ -183,30 +204,35 @@ class ProjectGroup:
 @dataclass(frozen=True)
 class StatusCounts:
     """What the sessions page's summary line shows. `idle` is every session that is not active,
-    `unknown` ones included."""
+    `unknown` ones included; `need_you` counts the active ones stopped at a permission prompt or a
+    question (`needs_person`), which are also counted as running or background."""
 
     running: int
     background: int
     idle: int
     projects: int
+    need_you: int = 0
 
 
 def group_by_project(rows: list[SessionRow]) -> list[ProjectGroup]:
     """`rows` grouped by project; groups are ordered by their newest session, which comes first
-    in `rows`."""
+    in `rows`, except that a group with a session that needs a person (`needs_person`) comes
+    before those without. In a group, those sessions come first; the rest keep their order."""
     grouped: dict[str, list[SessionRow]] = {}
     for row in rows:
         grouped.setdefault(row.project_key, []).append(row)
-    return [
+    groups = [
         ProjectGroup(
             key,
             sessions[0].project_label,
-            sessions,
+            sorted(sessions, key=lambda s: not needs_person(s)),
             active=any(is_active(s) for s in sessions),
             idle_count=sum(1 for s in sessions if not is_active(s)),
+            need_you=sum(1 for s in sessions if needs_person(s)),
         )
         for key, sessions in grouped.items()
     ]
+    return sorted(groups, key=lambda g: g.need_you == 0)
 
 
 def split_groups(groups: list[ProjectGroup]) -> tuple[list[ProjectGroup], list[ProjectGroup]]:
@@ -215,7 +241,8 @@ def split_groups(groups: list[ProjectGroup]) -> tuple[list[ProjectGroup], list[P
 
 
 def count_statuses(rows: list[SessionRow]) -> StatusCounts:
-    """The running, background and idle sessions in `rows`, and how many projects they span."""
+    """The running, background and idle sessions in `rows`, how many projects they span, and how
+    many need a person."""
     running = sum(1 for r in rows if is_active(r) and r.status == "running")
     background = sum(1 for r in rows if is_active(r) and r.status == "background")
     return StatusCounts(
@@ -223,6 +250,7 @@ def count_statuses(rows: list[SessionRow]) -> StatusCounts:
         background,
         len(rows) - running - background,
         len({r.project_key for r in rows}),
+        sum(1 for r in rows if needs_person(r)),
     )
 
 

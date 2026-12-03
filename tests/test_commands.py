@@ -111,7 +111,7 @@ def test_ls_json_shape(vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]) 
         "git_branch", "version", "first_prompt", "last_user", "last_assistant", "started_at",
         "last_activity_at", "message_count", "models", "previous_id", "chain_id", "machine",
         "project_key", "project_label", "transcript_path", "status",
-        "remote_url", "remote_url_at", "remote_urls", "open_url", "busy",
+        "remote_url", "remote_url_at", "remote_urls", "open_url", "busy", "waiting_on",
         "stale", "received_at", "resume_url", "machine_url",
     }  # fmt: skip
     assert named["short_id"] == NAMED[:8]
@@ -121,6 +121,7 @@ def test_ls_json_shape(vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]) 
     assert named["models"] == ["claude-haiku-5-5"]
     assert named["pinned"] is False and named["archived"] is False
     assert named["status"] == "unknown"  # no claude on PATH
+    assert named["waiting_on"] is None
     for key in ("started_at", "last_activity_at"):
         assert isinstance(named[key], str)
         assert datetime.fromisoformat(str(named[key])).utcoffset() is not None

@@ -5,7 +5,10 @@ A snapshot is untrusted input. `parse_snapshot` checks it strictly and names the
 a known field with the wrong type, a time that is not ISO 8601 or a session without `id` or
 `chain_id` refuses the whole body. Unknown fields are dropped, as are the fields only the hub sets
 (`stale`, `received_at`, `resume_url`, `machine_url`); `machine` is the name pushed for; every
-string is cut to `TEXT_LIMIT` characters. The digest is taken over the `sessions` array as
+string is cut to `TEXT_LIMIT` characters. `waiting_on` must be a string or null, and a string
+other than `permission`, `question` or `reply` (a label from a newer machine) is dropped, so it
+reads as null, as it does beside `busy: true` and in a snapshot without it (from a machine that
+predates it). The digest is taken over the `sessions` array as
 received (before any of that), so it matches the one the machine computes for its heartbeat.
 
 `HubStore` keeps each configured machine's latest snapshot in memory and in
@@ -29,7 +32,7 @@ from urllib.parse import quote
 
 from vigil.config import Config, HubMachine
 from vigil.index.db import to_db
-from vigil.index.queries import ProjectRow, SessionRow, Status
+from vigil.index.queries import ProjectRow, SessionRow, Status, WaitingOn
 from vigil.peers import _SESSION_ID, newest_first
 from vigil.transcript import MAX_REMOTE_URLS, REMOTE_URL
 
@@ -63,6 +66,7 @@ _BOOL_FIELDS = ("pinned", "archived", "busy")
 _TIME_FIELDS = ("started_at", "last_activity_at", "remote_url_at")
 _LINK_FIELDS = ("remote_url", "open_url")
 _STATUSES: frozenset[str] = frozenset(get_args(Status))
+_WAITING_ON: frozenset[str] = frozenset(get_args(WaitingOn))
 
 
 class SnapshotError(ValueError):
@@ -178,6 +182,10 @@ def check_session(data: Any, where: str, machine: str) -> dict[str, Any]:
     for key in _LINK_FIELDS:
         if key in item:
             session[key] = _link(item[key], f"{where}.{key}")
+    if "waiting_on" in item:
+        waiting = _text_or_null(item["waiting_on"], f"{where}.waiting_on")
+        known = waiting in _WAITING_ON and session.get("busy") is not True
+        session["waiting_on"] = waiting if known else None
     if "remote_urls" in item:
         urls = _strings(item["remote_urls"], f"{where}.remote_urls")
         for number, url in enumerate(urls):
@@ -265,6 +273,7 @@ def session_from_snapshot(data: dict[str, Any], machine: str) -> HubSession:
         remote_urls=tuple(data.get("remote_urls", ())),
         open_url=data.get("open_url"),
         busy=data.get("busy", False),
+        waiting_on=data.get("waiting_on"),
     )
 
 
@@ -545,8 +554,8 @@ def hub_rows(store: HubStore, config: Config) -> list[HubSession]:
     """Every stored session, newest activity first, as the API and the pages serve them: `stale`
     from its machine (`HubStore.machines`), `received_at`, `machine_url` from `[[machines]]` and
     `resume_url`, the session's page here (None without `hub_mode.public_url`). A stale
-    machine's sessions are what it last sent, not what is happening: `open_url` is None,
-    `busy` False and `status` `unknown`; `remote_url` is kept."""
+    machine's sessions are what it last sent, not what is happening: `open_url` and
+    `waiting_on` are None, `busy` False and `status` `unknown`; `remote_url` is kept."""
     stale = {state.name: state.stale for state in store.machines()}
     urls = {machine.name: machine.url for machine in config.machines}
     public = config.hub_mode.public_url
@@ -560,7 +569,9 @@ def hub_rows(store: HubStore, config: Config) -> list[HubSession]:
         )
         row = replace(row, machine_url=urls.get(row.machine), resume_url=resume)
         if stale.get(row.machine, True):
-            row = replace(row, stale=True, open_url=None, busy=False, status="unknown")
+            row = replace(
+                row, stale=True, open_url=None, busy=False, waiting_on=None, status="unknown"
+            )
         rows.append(row)
     return newest_first(rows)
 

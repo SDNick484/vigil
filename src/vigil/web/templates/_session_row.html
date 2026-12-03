@@ -15,6 +15,8 @@
     {% if live == "background" %}<span class="status live status-background" title="Running in the background; reattach with claude attach">background · attachable</span>
     {% elif live == "running" %}<span class="status live status-running" title="Open in a terminal window on {{ s.machine }}">in terminal</span>
     {% else %}<span class="status status-{{ s.status }}">{{ s.status }}</span>{% endif %}
+    {% set waiting = waiting_label(s) %}
+    {% if waiting %}<span class="waiting waiting-{{ s.waiting_on }}">{{ waiting }}</span>{% endif %}
     {% if s.git_branch %}<code>{{ s.git_branch }}</code>{% endif %}
     {% if s.last_activity_at %}<time datetime="{{ s.last_activity_at.isoformat() }}">{{ s.last_activity_at|when }}</time>{% endif %}
     {% if machines %}<span class="machine">{{ s.machine }}</span>{% endif %}

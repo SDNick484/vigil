@@ -45,7 +45,8 @@
 </details>
 {% endmacro %}
   <p class="summary">
-    <span class="dot dot-running" aria-hidden="true"></span><strong>{{ counts.running }}</strong> running
+    {% if counts.need_you %}<span class="dot dot-needs" aria-hidden="true"></span><strong>{{ counts.need_you }}</strong> need{{ "s" if counts.need_you == 1 else "" }} you
+    {% endif %}<span class="dot dot-running" aria-hidden="true"></span><strong>{{ counts.running }}</strong> running
     <span class="dot dot-background" aria-hidden="true"></span><strong>{{ counts.background }}</strong> background
     <span class="dot dot-idle" aria-hidden="true"></span><strong>{{ counts.idle }}</strong> idle
     <span class="muted">across {{ counts.projects }} project{{ "" if counts.projects == 1 else "s" }}

@@ -389,3 +389,43 @@ def test_stale_after(tmp_path: Path) -> None:
     assert desk.stale and desk.last_seen_at is None
     clock.advance(2)
     assert store.machines()[0].stale
+
+
+# What a live session waits for from a person (`waiting_on`).
+def one_session(**fields: Any) -> dict[str, Any]:
+    body = snapshot([placeholder_session(**fields)])
+    (session,) = parse_snapshot(encode(body), "laptop").sessions
+    return session
+
+
+@pytest.mark.parametrize("value", ["permission", "question", "reply", None])
+def test_snapshot_with_waiting_on(value: str | None) -> None:
+    session = one_session(status="running", waiting_on=value)
+    assert session["waiting_on"] == value
+    assert session_from_snapshot(session, "laptop").waiting_on == value
+
+
+def test_snapshot_without_waiting_on() -> None:
+    # A machine that predates the field.
+    session = one_session(status="running")
+    assert "waiting_on" not in session
+    assert session_from_snapshot(session, "laptop").waiting_on is None
+
+
+def test_waiting_on_outside_the_labels_is_dropped() -> None:
+    # A label from a newer machine: the snapshot is taken, the label reads as null.
+    session = one_session(status="running", waiting_on="plan")
+    assert session["waiting_on"] is None
+    assert session_from_snapshot(session, "laptop").waiting_on is None
+    # Beside busy it is dropped too: a busy session never has a label.
+    busy = one_session(status="running", busy=True, waiting_on="permission")
+    assert busy["waiting_on"] is None
+    # Cut first like every string, then compared: no long value is kept.
+    assert one_session(status="running", waiting_on="permission" * 100)["waiting_on"] is None
+
+
+@pytest.mark.parametrize("value", [5, True, ["permission"], {"a": 1}])
+def test_waiting_on_of_the_wrong_type_refuses_the_snapshot(value: object) -> None:
+    body = snapshot([placeholder_session(waiting_on=value)])
+    with pytest.raises(SnapshotError, match=r"^sessions\[0\]\.waiting_on: must be a string"):
+        parse_snapshot(encode(body), "laptop")

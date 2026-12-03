@@ -527,3 +527,167 @@ def test_detail_callout_says_how_to_get_back_in(web_client: TestClient) -> None:
     assert 'class="callout live-running"' in detail
     assert "Open in a terminal window on " in detail
     assert "claude attach" not in detail.split("<script>")[0]
+
+
+# What a live session waits for from a person (`vigil.waiting`).
+import json  # noqa: E402
+from collections.abc import Sequence  # noqa: E402
+
+from tests.conftest import freeze_tree  # noqa: E402
+
+PENDING_TOOL = [
+    {"type": "user", "message": {"role": "user", "content": "placeholder prompt"}},
+    {
+        "type": "assistant",
+        "message": {
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}],
+        },
+    },
+]
+PENDING_QUESTION = [
+    PENDING_TOOL[0],
+    {
+        "type": "assistant",
+        "message": {
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "toolu_1", "name": "AskUserQuestion", "input": {}}
+            ],
+        },
+    },
+]
+
+
+def live_as(client: TestClient, live: dict[str, LiveSession]) -> None:
+    client.app.state.vigil.live.get = lambda **_: (CAPS, live)  # type: ignore[attr-defined]
+
+
+def transcript_at(env: VigilEnv, path: Path, session_id: str, records: Sequence[object]) -> None:
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    sql(env, "UPDATE sessions SET transcript_path = ? WHERE session_id = ?", str(path), session_id)
+
+
+def test_rows_that_need_you_come_first() -> None:
+    rows = [
+        make_row("a", "running", "a1"),
+        make_row("b", "running", "b1"),
+        make_row("b", "running", "b2", waiting_on="reply"),
+        make_row("c", "idle", "c1"),
+        make_row("c", "background", "c2", waiting_on="question"),
+        make_row("a", "background", "a2", waiting_on="permission"),
+        make_row("d", "idle", "d1", waiting_on="permission"),  # not active: not counted
+    ]
+    groups = group_by_project(rows)
+    assert [g.label for g in groups] == ["a", "c", "b", "d"]
+    assert [[s.session_id for s in g.sessions] for g in groups] == [
+        ["a2", "a1"],
+        ["c2", "c1"],
+        ["b1", "b2"],  # a finished turn does not reorder
+        ["d1"],
+    ]
+    assert [g.need_you for g in groups] == [1, 1, 0, 0]
+    active, quiet = split_groups(groups)
+    assert [g.label for g in active] == ["a", "c", "b"] and [g.label for g in quiet] == ["d"]
+    assert count_statuses(rows) == StatusCounts(3, 2, 2, 4, need_you=2)
+    # A stale peer's row is what the peer last sent: it needs no one now.
+    stale = PeerSession(
+        **{**make_row("e", "running", "e1", waiting_on="permission").__dict__, "stale": True}
+    )
+    assert count_statuses([stale]).need_you == 0
+
+
+def test_page_labels_orders_and_counts(
+    vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path
+) -> None:
+    transcript_at(vigil_env, tmp_path / "plain.jsonl", PLAIN, PENDING_TOOL)
+    transcript_at(vigil_env, tmp_path / "handmade.jsonl", HANDMADE, PENDING_QUESTION)
+    freeze_tree(vigil_env.claude_home)  # NAMED's transcript is read where Claude Code keeps it
+    before = {p: p.stat().st_mtime_ns for p in vigil_env.claude_home.rglob("*")}
+
+    # Nothing waits on anyone: no label, no count.
+    live_as(web_client, {NAMED: LiveSession(NAMED, "interactive", None, None, busy=True)})
+    page = web_client.get("/").text
+    assert "need you" not in page and "needs you" not in page
+    assert 'class="waiting' not in page
+
+    live_as(
+        web_client,
+        {
+            NAMED: LiveSession(NAMED, "interactive", None, None),
+            PLAIN: LiveSession(PLAIN, "background", None, None, waiting=True),
+            HANDMADE: LiveSession(HANDMADE, "interactive", None, None, waiting=True),
+            FORKED: LiveSession(FORKED, "interactive", None, None, busy=True),
+        },
+    )
+    page = web_client.get("/").text
+    assert '<span class="waiting waiting-reply">waiting for your reply</span>' in row_html(
+        page, f"row-{NAMED}"
+    )
+    assert '<span class="waiting waiting-permission">needs permission</span>' in row_html(
+        page, f"row-{PLAIN}"
+    )
+    assert '<span class="waiting waiting-question">asked a question</span>' in row_html(
+        page, f"row-{HANDMADE}"
+    )
+    assert 'class="waiting' not in row_html(page, f"row-{FORKED}")  # busy
+    summary = page[page.index('<p class="summary">') :]
+    summary = summary[: summary.index("</p>")]
+    assert re.sub(r"\s+", " ", summary).startswith(
+        '<p class="summary"> <span class="dot dot-needs" aria-hidden="true"></span>'
+        "<strong>2</strong> need you"
+    )
+    # A project with a session that needs you comes first: broken-repo before fixture-repo,
+    # whose newest session is newer.
+    live_as(
+        web_client,
+        {
+            NAMED: LiveSession(NAMED, "interactive", None, None),
+            HANDMADE: LiveSession(HANDMADE, "interactive", None, None, waiting=True),
+        },
+    )
+    sequence = parse(web_client.get("/").text)
+    assert [value for kind, value in sequence if kind == "project"] == [
+        "broken-repo",
+        "fixture-repo",
+    ]
+
+    # In its project, a session that needs you comes first; one waiting for a reply does not
+    # move. One such session: "needs you".
+    live_as(
+        web_client,
+        {
+            NAMED: LiveSession(NAMED, "interactive", None, None),
+            PLAIN: LiveSession(PLAIN, "background", None, None, waiting=True),
+        },
+    )
+    page = web_client.get("/").text
+    sequence = parse(page)
+    assert [value for kind, value in sequence if kind == "project"][0] == "fixture-repo"
+    fixture_rows = [value for kind, value in sequence if kind == "row"]
+    assert fixture_rows[0] == PLAIN
+    assert "<strong>1</strong> needs you" in page
+
+    # The session's own page says it too.
+    detail = web_client.get(f"/sessions/{PLAIN}").text
+    assert '<span class="waiting waiting-permission">needs permission</span>' in detail
+    assert {p: p.stat().st_mtime_ns for p in vigil_env.claude_home.rglob("*")} == before
+
+
+def test_api_rows_carry_waiting_on(
+    vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path
+) -> None:
+    transcript_at(vigil_env, tmp_path / "plain.jsonl", PLAIN, PENDING_TOOL)
+    live_as(
+        web_client,
+        {
+            NAMED: LiveSession(NAMED, "interactive", None, None),
+            PLAIN: LiveSession(PLAIN, "interactive", None, None, waiting=True),
+        },
+    )
+    by_id = {s["id"]: s for s in web_client.get("/api/v1/sessions").json()}
+    assert by_id[NAMED]["waiting_on"] == "reply"
+    assert by_id[PLAIN]["waiting_on"] == "permission"
+    assert by_id[HANDMADE]["waiting_on"] is None  # not live

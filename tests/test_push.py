@@ -615,3 +615,75 @@ def test_loop_survives_build_error(
         run_loop(body, pusher, flaky, live, wall)
     assert "building the snapshot failed" in caplog.text
     assert "index unreadable" in caplog.text
+
+
+# What a live session waits for from a person (`waiting_on`).
+import vigil.hub  # noqa: E402
+
+PENDING_TOOL = (
+    '{"type": "user", "message": {"role": "user", "content": "placeholder prompt"}}\n'
+    '{"type": "assistant", "message": {"id": "msg_1", "role": "assistant", "content": '
+    '[{"type": "tool_use", "id": "toolu_1", "name": "Bash", "input": {}}]}}\n'
+)
+
+
+def test_snapshot_carries_waiting_on(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, tmp_path: Path
+) -> None:
+    pending = tmp_path / "pending.jsonl"
+    pending.write_text(PENDING_TOOL)
+    with index_db:
+        index_db.execute(
+            "UPDATE sessions SET transcript_path = ? WHERE session_id = ?", (str(pending), FORKED)
+        )
+    install_agents_claude(
+        fake_bin,
+        [
+            {"sessionId": NEWEST, "kind": "background", "status": "busy"},
+            {"sessionId": FORKED, "kind": "interactive", "status": "waiting"},
+            {"sessionId": HANDMADE, "kind": "interactive", "status": "idle"},
+        ],
+    )
+    live = LiveStatus(wall=lambda: JUST_AFTER)
+    live.get()
+    by_id = {s["id"]: s for s in build_snapshot(index_db, LAPTOP, live, JUST_AFTER)["sessions"]}
+    assert by_id[FORKED]["waiting_on"] == "permission"
+    assert by_id[NEWEST]["waiting_on"] is None  # busy
+    assert by_id[HANDMADE]["waiting_on"] is None  # its transcript ends with the user's record
+    assert all(s["waiting_on"] is None for i, s in by_id.items() if i not in (FORKED,))
+
+
+def test_push_to_a_hub_that_predates_waiting_on(
+    hub_app: FastAPI,
+    hub_transport: HubRelay,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body = snapshot()
+    body["sessions"][0].update(status="running", waiting_on="permission")
+    assert body["format"] == 1  # the field needs no new snapshot format
+
+    # An older hub knows nothing of the field: like any key it does not know, it never reads it.
+    current = vigil.hub.check_session
+
+    def older(data: Any, where: str, machine: str) -> dict[str, Any]:
+        known = {k: v for k, v in data.items() if k != "waiting_on"}
+        return current(known, where, machine)
+
+    monkeypatch.setattr(vigil.hub, "check_session", older)
+    clock = FakeClock()
+    pusher = HubPusher(bearer(tmp_path), "laptop", transport=hub_transport, clock=clock)
+    pusher.offer(body)
+    pusher.step()
+    assert pusher.status().last_error is None
+    assert {row.waiting_on for row in hub_store(hub_app).sessions()} == {None}
+
+    # This hub keeps it.
+    monkeypatch.setattr(vigil.hub, "check_session", current)
+    body["sessions"][0]["title"] = "placeholder changed"
+    pusher.offer(body)
+    clock.advance(PUSH_MIN_INTERVAL)
+    pusher.step()
+    assert pusher.status().last_error is None
+    rows = {row.session_id: row for row in hub_store(hub_app).sessions()}
+    assert rows[body["sessions"][0]["id"]].waiting_on == "permission"

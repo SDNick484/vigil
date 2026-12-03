@@ -124,7 +124,10 @@ it for now with:
     vigil serve
 
 You should see your sessions grouped by project, with a search box and a **Resume** button on
-each row. Press `Ctrl-C` in the terminal to stop `vigil serve`. vigil only listens on
+each row. The summary line above them counts the sessions that need you (stopped at a permission
+prompt or a question; shown only when there are any), then the running, background and idle ones;
+those sessions, and their projects, come first, and a live session that has stopped says what it
+waits for: "needs permission", "asked a question" or "waiting for your reply". Press `Ctrl-C` in the terminal to stop `vigil serve`. vigil only listens on
 `127.0.0.1`, so other machines can't reach it (see [Remote access](#remote-access) if you want
 them to).
 
@@ -391,6 +394,7 @@ Each session has the same fields as `vigil ls --json` (and `vigil show --json` f
 | `remote_urls` | Every Remote Control link the transcript recorded for the session, oldest first, at most 50 (a link seen again moves to the end; empty if none). |
 | `open_url` | The link to join the session by right now: `remote_url` when the session is live and the link is from its current run; else null (also when live sessions are not known). |
 | `busy` | `true` when the session is live and working on something right now. |
+| `waiting_on` | What a live session that is not busy waits for from a person: `permission` (stopped at a permission prompt), `question` (asked a question) or `reply` (its turn ended). Read from the end of its transcript, and `permission` and `question` only while `claude agents --json` reports it `waiting` (a dialog is open; Claude Code 2.1.325 and later report this). Null when it is busy, not live, or that cannot be told; when in doubt it is null. |
 | `status` | `running` (open in a terminal), `background`, `idle`, or `unknown` when the installed `claude` cannot list live sessions. Refreshed at most every 5 seconds. |
 | `stale` | `true` when the machine the session is on could not be reached (a [peer](#peers)) or heard from lately (a hub's machine): the session is then its last-known state. Always `false` on a vigil with no peers or hub machines. |
 | `received_at` | On a hub, when it accepted the snapshot the session came from (ISO 8601 in UTC); null elsewhere. |
@@ -401,8 +405,8 @@ On a hub, `GET /api/v1/sessions`, `GET /api/v1/sessions/{id}` and `GET /api/v1/p
 the machines pushed, across all of them, with the same parameters as above (`machine` names the
 owner; `chain` of one session holds only that session, since a snapshot has one session per
 chain). Once a machine has not been heard from within `hub_mode.stale_after` seconds, its
-sessions are served as it last sent them with `stale: true`, and `open_url` null, `busy` false
-and `status` `unknown`; `remote_url` is kept. `resume_command` is the same `cd <folder> && claude
+sessions are served as it last sent them with `stale: true`, and `open_url` and `waiting_on`
+null, `busy` false and `status` `unknown`; `remote_url` is kept. `resume_command` is the same `cd <folder> && claude
 --resume <id>` as elsewhere, to run on the owning machine. `GET /api/v1/peers` is `[]`, and
 `GET /api/v1/health` reports `claude_version` null, `last_scan_at` null and `indexed_sessions` as
 the number of sessions stored.
@@ -477,7 +481,8 @@ On a hub (`mode = "hub"`), machines push their sessions to two more endpoints, o
   "live_checked_at": "<ISO or null>", "sessions": [...]}`, where each session has the fields of
   `GET /api/v1/sessions` (at most 500). The hub checks it strictly: a known field with the wrong
   type, a time that is not ISO 8601 or a session without `id` or `chain_id` refuses the whole
-  body; unknown fields are ignored, and text is cut to 500 characters. It answers
+  body; unknown fields are ignored, a `waiting_on` other than `permission`, `question` or
+  `reply` (or beside `busy: true`) is read as null, and text is cut to 500 characters. It answers
   `{"ok": true, "received_at": "<ISO>"}`, or `{"ok": false, "reason": "<why>"}` with 403 (no
   such machine on this hub), 413 (body over 8 MiB), 422 (malformed; the first problem named) or
   500 (it could not be stored; the previous snapshot is kept). The snapshot is written to

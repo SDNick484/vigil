@@ -953,6 +953,50 @@ def test_peer_row_shows_the_busy_warning_from_the_owner(machines: Machines) -> N
     assert busy_copy not in row_html(machines.laptop.get("/").text, row_id)
 
 
+def test_peer_waiting_on_is_read_as_a_label() -> None:
+    for value, expected in (
+        ("permission", "permission"),
+        ("question", "question"),
+        ("reply", "reply"),
+        ("plan", None),  # a label this vigil does not know
+        (5, None),
+        (["permission"], None),
+        ({"a": 1}, None),
+        (None, None),
+    ):
+        session = session_from_dict(canned_session(status="running", waiting_on=value), "peer-c")
+        assert session is not None and session.waiting_on == expected
+    # A peer that predates the field.
+    session = session_from_dict(canned_session(status="running"), "peer-c")
+    assert session is not None and session.waiting_on is None
+    # Busy, or stale (what it last sent says nothing about now): no label.
+    busy = canned_session(status="running", busy=True, waiting_on="permission")
+    session = session_from_dict(busy, "peer-c")
+    assert session is not None and session.waiting_on is None
+    waiting = canned_session(status="running", waiting_on="permission")
+    session = session_from_dict(waiting, "peer-c", stale=True)
+    assert session is not None and session.waiting_on is None
+    session = session_from_dict(waiting, "peer-c")
+    assert session is not None and session_to_dict(session)["waiting_on"] == "permission"
+
+
+def test_peer_row_shows_what_it_waits_for(machines: Machines) -> None:
+    answer = canned_session(status="running", waiting_on="permission")
+
+    def peer_c(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[answer])
+
+    machines.network.hosts[PEER_C_HOST] = peer_c
+    machines.hub.forget("peer-c")
+    page = machines.laptop.get("/").text
+    row = row_html(page, f"peer-peer-c-{C_SESSION}")
+    assert '<span class="waiting waiting-permission">needs permission</span>' in row
+    assert "<strong>1</strong> needs you" in page
+    machines.hub.forget("peer-c")
+    detail = machines.laptop.get(f"/peers/peer-c/sessions/{C_SESSION}").text
+    assert '<span class="waiting waiting-permission">needs permission</span>' in detail
+
+
 # --- reviews and suggestion actions on a peer's session ------------------------------------------
 
 LINK_ATTRIBUTE = re.compile(r'(?:hx-get|hx-post|action)="([^"]*)"')
