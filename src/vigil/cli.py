@@ -35,14 +35,18 @@ COMMANDS.append(import_module("vigil.commands.analyze").COMMAND)
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="vigil", description="Index, resume and report on Claude Code sessions."
+        prog="vigil",
+        description="Index, resume and report on Claude Code sessions.",
+        suggest_on_error=True,
     )
     parser.add_argument(
         "--version", action="version", version=f"vigil-sessions {vigil.__version__}"
     )
     subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
     for command in COMMANDS:
-        sub = subparsers.add_parser(command.name, help=command.help, description=command.help)
+        sub = subparsers.add_parser(
+            command.name, help=command.help, description=command.help, suggest_on_error=True
+        )
         command.add_arguments(sub)
         sub.set_defaults(_command=command)
     return parser
