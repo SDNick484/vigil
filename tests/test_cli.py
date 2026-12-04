@@ -23,6 +23,13 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert out != "vigil-sessions"
 
 
+def test_mistyped_command_suggests_the_closest(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["ugprade"])
+    assert exit_info.value.code == 2
+    assert "maybe you meant 'upgrade'?" in capsys.readouterr().err
+
+
 def test_no_command_prints_help_and_fails(capsys: pytest.CaptureFixture[str]) -> None:
     assert cli.main([]) == 2
     assert "usage: vigil" in capsys.readouterr().err

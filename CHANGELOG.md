@@ -64,6 +64,7 @@ All notable changes to this project are recorded here, in the style of
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.
 - `tomlkit` is now a runtime dependency, and the first scan after upgrading re-reads every transcript once (migration 0004).
 - `deploy/alpine/install.sh` restarts the hub when it is already running, so an upgrade no longer leaves the old code serving the new templates (every page failed with a 500).
+- A mistyped command or choice now gets a suggestion (`vigil ugprade`: "maybe you meant 'upgrade'?").
 
 ### Fixed
 - A session started with a local command such as `/model` (or a `!` bash-mode command) is named after the first typed prompt, and command output is no longer taken for a prompt.
