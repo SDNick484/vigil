@@ -244,3 +244,10 @@ def test_health_in_hub_mode(hub_env: HubEnv, hub_client_for: ClientFor) -> None:
 def test_full_token_reads_listing(hub_client_for: ClientFor) -> None:
     fill(hub_client_for)
     assert len(listing(hub_client_for(FULL))) == 4
+
+
+def test_machines_carry_machine_url_when_configured(hub_client_for: ClientFor) -> None:
+    """A caller builds `<machine_url>/start?...` from it (`vigil.web.start_pages`)."""
+    laptop, desk = hub_client_for(READ).get("/api/v1/machines").json()
+    assert laptop["machine_url"] == LAPTOP_URL
+    assert "machine_url" not in desk

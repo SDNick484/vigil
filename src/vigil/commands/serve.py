@@ -40,6 +40,7 @@ class ServeCommand:
         from vigil.web.app import create_app
         from vigil.web.auth import AuthError
         from vigil.web.security import BindRefused, check_bind_address
+        from vigil.web.start_pages import drop_start_queries
 
         host = args.host if args.host is not None else config.server.bind
         try:
@@ -52,6 +53,8 @@ class ServeCommand:
             print(f"vigil: {refused}", file=sys.stderr)
             return 2
         port = args.port if args.port is not None else config.port
+        # The confirm page's URL holds a prompt, which vigil never writes to a log line.
+        drop_start_queries()
         # proxy_headers=False: the guard decides who is local from the address the connection
         # really comes from, so uvicorn must not replace it with one from X-Forwarded-For.
         uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=False)

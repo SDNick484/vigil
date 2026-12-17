@@ -311,3 +311,20 @@ def vigil_launch_flags(conn: sqlite3.Connection, session_id: str) -> list[str]:
         for name in json.loads(flags):
             names[name] = None
     return list(names)
+
+
+def latest_project_cwd(conn: sqlite3.Connection, project_key: str) -> str | None:
+    """The working folder of the newest indexed session of project `project_key` that has one
+    (archived sessions count: they are still indexed), or None when there is none."""
+    row = conn.execute(
+        f"SELECT cwd FROM sessions WHERE project_key = ? AND cwd IS NOT NULL AND cwd != '' "
+        f"ORDER BY {_NEWEST_FIRST} LIMIT 1",
+        (project_key,),
+    ).fetchone()
+    return str(row[0]) if row is not None else None
+
+
+def is_indexed_cwd(conn: sqlite3.Connection, cwd: str) -> bool:
+    """Whether some indexed session's working folder is exactly `cwd`."""
+    row = conn.execute("SELECT 1 FROM sessions WHERE cwd = ? LIMIT 1", (cwd,)).fetchone()
+    return row is not None

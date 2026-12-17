@@ -1,0 +1,40 @@
+{# The confirm page for a new session with a prompt (`vigil.web.start_pages`). Needs `proposal`
+   (a `Proposal`) and the requested `model`, `effort` and `name` (None when not given), which the
+   form sends back for checking again. #}
+{% extends "base.html" %}
+{% block title %}Start a new session{% endblock %}
+{% block content %}
+<h1>Start a new session</h1>
+{% if proposal.reason %}
+<section>
+  <p class="result refused">Not started: {{ proposal.reason }}</p>
+  {% if proposal.copy is not none %}
+  <p>To start it anyway, copy the prompt and paste it into a session you start yourself.</p>
+  <div class="copy-text">
+    <pre><code>{{ proposal.copy }}</code></pre>
+    <button type="button" class="copy" data-copy="{{ proposal.copy }}">Copy prompt</button>
+  </div>
+  {% endif %}
+</section>
+{% else %}
+<section>
+  <p>Another tool asks this machine to start a new Claude Code session. Check it, then Start.</p>
+  <dl>
+    <dt>Folder</dt><dd><code>{{ proposal.folder }}</code></dd>
+    <dt>Flags</dt><dd><code>{{ proposal.flags|join(" ") }}</code></dd>
+  </dl>
+  <h2>Prompt</h2>
+  <pre>{{ proposal.prompt }}</pre>
+  <form method="post" action="/start" hx-post="/start" hx-target="#start-result">
+    <input type="hidden" name="folder" value="{{ proposal.folder }}">
+    <input type="hidden" name="prompt" value="{{ proposal.prompt }}">
+    {% if model %}<input type="hidden" name="model" value="{{ model }}">{% endif %}
+    {% if effort %}<input type="hidden" name="effort" value="{{ effort }}">{% endif %}
+    {% if name %}<input type="hidden" name="name" value="{{ name }}">{% endif %}
+    <input type="hidden" name="confirm" value="yes">
+    <button type="submit">Start</button>
+    <span class="result" id="start-result" aria-live="polite"></span>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

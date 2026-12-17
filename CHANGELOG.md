@@ -59,6 +59,7 @@ All notable changes to this project are recorded here, in the style of
 - Hub: each session links to its analysis page on the machine that ran it ("Analysis on laptop"), and the README explains serving a machine on the LAN, with Windows 11 WSL2 steps.
 - A project's analysis page in the browser (`/projects/analysis?project=KEY&since=&until=`), linked from a session's analysis page: this machine's sessions of the project over a window, with totals, breakdowns, and one line per day.
 - Review gives a verdict: "Ran efficiently" with a short why, or "Could go better" with ranked suggestions, from a prompt that now carries the session's analysis; shown on the session page, the analysis page, `vigil review` and through peers (migration 0008).
+- Start a new session from a prompt another tool hands over: `GET /start` (a confirm page that starts nothing) and `POST /start` (its Start button, browser only), in the folder of an indexed session, with the prompt as one argument after `--` and never stored or logged; `GET /api/v1/machines` carries `machine_url`.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.
