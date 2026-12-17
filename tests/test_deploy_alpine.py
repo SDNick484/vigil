@@ -152,7 +152,9 @@ def test_upgrade_restarts_a_running_hub(tmp_path: Path) -> None:
 def test_first_install_does_not_start_anything(tmp_path: Path) -> None:
     done, calls = run_install(tmp_path, running=False, root="")
     assert "rc-service vigil status\n" in calls
-    assert "restart" not in calls and "start" not in calls.replace("status", "")
+    # Only the service calls: other lines carry the checkout's path, which may hold "start".
+    service = [line for line in calls.splitlines() if line.startswith("rc-service ")]
+    assert service == ["rc-service vigil status"]
     assert "Edit /etc/vigil/config.toml" in done.stdout
     assert "rc-service vigil start" in done.stdout
 

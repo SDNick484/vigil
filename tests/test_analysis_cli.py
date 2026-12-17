@@ -411,7 +411,9 @@ def test_project_cwd(
 
     monkeypatch.setattr(vigil.commands.analyze, "project_for", project_for)
     monkeypatch.chdir("/")
-    code, out, _ = run(capsys, "analyze", "--project", "--cwd", "home/user/src/retro-repo/src")
+    code, out, _ = run(
+        capsys, "analyze", "--project", "--cwd", "home/user/src/retro-repo/src", "--since", SINCE
+    )
     assert code == 0
     assert asked == [f"{REPO}/src"]  # made absolute
     assert MAIN[:8] in out
