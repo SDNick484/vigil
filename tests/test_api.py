@@ -1089,7 +1089,11 @@ def pushing_client(env: VigilEnv, tmp_path: Path, hub: FakeHub) -> Iterator[Test
         yield client
 
 
-def test_health_hub_field(vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path) -> None:
+def test_health_hub_field(
+    vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The fixture sessions have fixed dates and the service builds its snapshot as of now.
+    monkeypatch.setattr("vigil.push.SNAPSHOT_DAYS", 36500)
     assert web_client.get("/api/v1/health").json()["hub"] is None
     hub = FakeHub()
     with pushing_client(vigil_env, tmp_path, hub) as client:
