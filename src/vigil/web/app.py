@@ -31,6 +31,7 @@ from vigil.web import (
     ingest,
     pages,
     review,
+    start_pages,
     watcher,
 )
 from vigil.web.security import LoopbackGuard
@@ -46,6 +47,7 @@ ROUTERS: list[APIRouter] = [
     hub_pages.router,
     analysis.router,
     analysis_pages.router,
+    start_pages.router,
 ]
 
 

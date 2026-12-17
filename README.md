@@ -361,7 +361,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}` | One review by its id, with the fields of the list above. 404 when there is none. |
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
-| `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds) and `session_count`; times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
+| `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
 
 `GET /api/v1/sessions` takes these query parameters, all optional:
 
@@ -451,6 +451,12 @@ pages:
   preview) writes file suggestion `i` and answers `{"ok": true, "path": "<file written>"}`; 409
   when the file changed since the preview or vigil will not apply it
   ([see below](#applying-file-suggestions)).
+- `POST /start` with the form fields `folder`, `prompt`, `confirm=yes` and optionally `model`,
+  `effort` and `name` starts a new session with that prompt; it is the Start button of the
+  confirm page (`GET /start`), and only takes a request from a browser: see
+  [Starting a session from another tool](#starting-a-session-from-another-tool). It answers like
+  a resume; 400 without `confirm=yes`, 403 for a bearer token or an Access service token, 409
+  with the reason when the prompt, a flag or the folder is refused or the start fails.
 - `POST /peers/{name}/sessions/{id}/resume` resumes a session of a [peer](#peers) on that peer, and
   answers like the resume above plus `"machine": "<name>"`. The peer's own 404 and 409 come back
   with its reason; 502 when the peer cannot be reached or refuses the request.
@@ -863,6 +869,43 @@ or at claude.ai from your phone. With [remote access](#remote-access) on, open v
   actually started, so the link and the attach command are the copy's, and the page says
   "Started as a copy (<job id>): this background session keeps its own options." A session that
   was started in a terminal or with `-p` is resumed under its own id.
+
+## Starting a session from another tool
+
+A tool that knows which project a prompt belongs to (a dashboard, say) can hand the prompt to
+the vigil on the machine that has the project, instead of only offering a Copy button. It sends
+the person's browser to that vigil's confirm page:
+
+    http://laptop.example.com:7787/start?project=github.com/owner/repo&prompt=Fix%20the%20flaky%20test&model=opus&effort=high
+
+| Parameter | Meaning |
+| --- | --- |
+| `project` | A project key as vigil shows it (`GET /api/v1/projects`): the new session starts in the folder of that project's newest indexed session. Or an absolute folder, which must be exactly the folder of an indexed session. |
+| `prompt` | The new session's first message: at most 4000 characters, no control characters but newline and tab (Unicode's bidirectional controls count as control characters, since they make text show in another order than it is read), and not starting with `-`. |
+| `model`, `effort`, `name` | Optional: `--model`, `--effort` and `--name`, checked like every flag vigil adds (`vigil.flags`, against the installed `claude`). |
+
+The page starts nothing. It shows the folder, the flags (with `resume.default_flags` and
+`--remote-control`) and the whole prompt, with one **Start** button. Start launches it the way
+vigil starts any new session (`claude --bg`, else tmux), with the prompt as the last argument
+after `--`, never through a shell, and answers as Resume does: the Remote
+Control link from another device, a terminal at the desk. When vigil will not start it (unknown
+project, a folder no indexed session ran in, a folder that is gone, a refused prompt or flag),
+the page says why and shows the prompt to copy by hand.
+
+vigil does not store or log the prompt: it is not written to the index, the config or a log line
+(`vigil serve` drops the query string of `/start` from its access log). Like any first message, it
+is in the new session's transcript, which Claude Code writes and vigil indexes as usual. It is in
+the page's URL, so it is also in the browser's history and in the log of any proxy in between.
+
+Start takes only a request from a person's browser: this machine, or another device signed in
+with the login cookie or through Cloudflare Access, each with the page's own `Origin`. A bearer
+token or an Access service token gets 403, so a script cannot start a prompted session without
+someone confirming it. The page cannot be framed by another site.
+
+A hub runs nothing, so `/start` is 404 there. A tool that reads the hub gets each machine's own
+address from `GET /api/v1/machines` (`machine_url`, from the hub's `[[machines]]` `url`) and
+builds `<machine_url>/start?...` itself. That address has to be reachable from the browser, as
+for [Resume on a machine](#resume-on-a-machine).
 
 ## Peers
 

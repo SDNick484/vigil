@@ -201,7 +201,10 @@ class ForwardedResumeOut(ResumeOut):
 class MachineOut(BaseModel):
     """A machine a hub lists and when it last pushed (`last_snapshot_at`) and was last heard from
     (`last_seen_at`, moved by heartbeats); `live_checked_at` is when the machine last asked
-    `claude` which sessions are live. `stale` when it was never heard from, or not lately."""
+    `claude` which sessions are live. `stale` when it was never heard from, or not lately.
+    `machine_url` is the machine's own vigil (`[[machines]] url`, as on its sessions), there
+    only when configured: a caller sends people to `<machine_url>/start?...` to start a session
+    there (`vigil.web.start_pages`)."""
 
     name: str
     url: str | None
@@ -210,6 +213,7 @@ class MachineOut(BaseModel):
     live_checked_at: str | None
     stale: bool
     session_count: int
+    machine_url: str | None = None
 
 
 class PeerOut(BaseModel):
@@ -374,14 +378,15 @@ def peers(request: Request) -> list[dict[str, object]]:
     ]
 
 
-@router.get("/machines", response_model=list[MachineOut])
+@router.get("/machines", response_model=list[MachineOut], response_model_exclude_unset=True)
 def machines(request: Request) -> list[dict[str, object]]:
     """The machines a hub lists, in the config's order, and when each last pushed and was heard
-    from; empty on a vigil that is not a hub."""
+    from, with `machine_url` when the machine has a `url`; empty on a vigil that is not a hub."""
     if (hub := state(request).hub) is None:
         return []
-    return [
-        {
+    listed: list[dict[str, object]] = []
+    for machine in hub.machines():
+        item: dict[str, object] = {
             "name": machine.name,
             "url": machine.url,
             "last_snapshot_at": to_db(machine.last_snapshot_at),
@@ -390,8 +395,10 @@ def machines(request: Request) -> list[dict[str, object]]:
             "stale": machine.stale,
             "session_count": machine.session_count,
         }
-        for machine in hub.machines()
-    ]
+        if machine.url is not None:
+            item["machine_url"] = machine.url
+        listed.append(item)
+    return listed
 
 
 @router.get("/health", response_model=HealthOut)

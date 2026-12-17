@@ -3,7 +3,9 @@
 The command line is built only from the indexed session's ID and working folder, plus the
 allow-listed `resume.default_flags` and, when acting on a review's suggestion, the flags it
 suggested (allow-listed too). `plan_start_new` starts a new session, only in the folder of an
-indexed one. Nothing else user-supplied reaches an argv, and nothing here runs a shell.
+indexed one, optionally with one initial prompt (`check_prompt`) from the confirm page
+(`vigil.web.start_pages`): one argv element after `--`, never shown in a command vigil prints or
+logs (`shown_command`). Nothing else user-supplied reaches an argv, and nothing here runs a shell.
 
 `claude attach` and `claude stop` take a session's job id (`short_id`), not its session id.
 `claude --bg` may run a session under another id than the one asked for (`execute` finds out
@@ -20,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -334,6 +337,70 @@ def _terminal_for(
     return lambda attach: _terminal(attach, cwd, cfg, env)
 
 
+PROMPT_MAX = 4000
+"""The most characters an initial prompt may have (`check_prompt`)."""
+
+END_OF_OPTIONS = "--"
+"""Put before an initial prompt: `claude` then reads it as the prompt, never as the value of an
+option before it that takes an optional one (`--remote-control [name]`)."""
+
+PROMPT_SHOWN = "<prompt>"
+"""What a command vigil prints or logs shows in place of an initial prompt (`shown_command`)."""
+
+
+BIDI_CONTROLS = frozenset(
+    "\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"
+)
+"""Unicode's bidirectional control characters: they make text show in another order than it
+is read, so a prompt with one could look different on the confirm page from what Claude gets."""
+
+
+def has_control_character(text: str) -> bool:
+    """Whether `text` holds a control character other than newline and tab: a C0 or C1 control,
+    DEL, or a bidirectional control (`BIDI_CONTROLS`)."""
+    return any(
+        char in BIDI_CONTROLS or (char not in "\n\t" and unicodedata.category(char) == "Cc")
+        for char in text
+    )
+
+
+def check_prompt(prompt: str) -> str:
+    """`prompt` as an initial prompt for a new session, with CRLF line ends made LF (a browser
+    sends a form's newlines as CRLF). Raises ResumeRefused, whose reason never quotes the prompt,
+    unless it has 1 to `PROMPT_MAX` characters, no control character but newline and tab (no NUL,
+    CR, escape, DEL, C1 or bidirectional control: `has_control_character`), and does not start
+    with `-` once leading whitespace is stripped."""
+    text = prompt.replace("\r\n", "\n")
+    if not text.strip():
+        raise ResumeRefused("the prompt is empty")
+    if len(text) > PROMPT_MAX:
+        raise ResumeRefused(
+            f"the prompt is {len(text)} characters; at most {PROMPT_MAX} are allowed"
+        )
+    if has_control_character(text):
+        raise ResumeRefused("the prompt has a control character (only newline and tab are allowed)")
+    if text.lstrip().startswith("-"):
+        raise ResumeRefused("the prompt must not start with -")
+    return text
+
+
+def start_flags(cfg: ResumeConfig, flags: Sequence[str]) -> list[str]:
+    """The flags a new session started with `flags` gets: the default flags with `flags` merged
+    in (as `plan_resume` merges its `extra_flags`), each checked, and `--remote-control`. Raises
+    ResumeRefused when one is refused."""
+    return _with_remote_control(_checked_flags(cfg.default_flags, flags))
+
+
+def shown_command(argv: Sequence[str]) -> str:
+    """`argv` as a shell string to print or log, with an initial prompt (what follows
+    `END_OF_OPTIONS`) replaced by `PROMPT_SHOWN`: the prompt is never written to a log line or
+    shown in a refusal."""
+    tokens = list(argv)
+    if END_OF_OPTIONS in tokens:
+        tokens = [*tokens[: tokens.index(END_OF_OPTIONS) + 1], PROMPT_SHOWN]
+    return shlex.join(tokens)
+
+
 def plan_start_new(
     cwd: str | None,
     flags: Sequence[str],
@@ -341,6 +408,7 @@ def plan_start_new(
     cfg: ResumeConfig,
     env: Mapping[str, str],
     new_session_id: str,
+    prompt: str | None = None,
 ) -> ResumePlan:
     """Decide how to start a new session in `cwd` with the default flags and `flags` (merged as
     `plan_resume` merges its `extra_flags`). Starts nothing.
@@ -352,21 +420,34 @@ def plan_start_new(
     no session id and its attach command lists the sessions. In tmux, `claude` runs under
     `new_session_id`, one vigil chose (`--session-id`). Raises ResumeRefused as `plan_resume`
     does.
+
+    With `prompt` (checked again here with `check_prompt`), the session starts with it as its
+    first message: the last two argv elements are `--` and the prompt, exactly as given (CRLF
+    made LF). No shell sees it: `claude --bg` is run directly, and tmux runs a command given to
+    `new-session` as several arguments directly too. tmux ends its own command at an argument
+    whose last character is `;` (dropping the `;`), so in tmux a prompt or flag value ending in
+    `;` is refused.
     """
     if not SESSION_ID.fullmatch(new_session_id):
         raise ResumeRefused(f"not a valid session id: {new_session_id!r}")
     folder = _check_cwd(cwd)
-    checked = _with_remote_control(_checked_flags(cfg.default_flags, flags))
+    checked = start_flags(cfg, flags)
+    initial = [END_OF_OPTIONS, check_prompt(prompt)] if prompt is not None else []
     method = _method(caps, cfg, env)
     session_id: str | None
     if method == "bg":
-        start = ["claude", "--bg", *checked]
+        start = ["claude", "--bg", *checked, *initial]
         attach = ["claude", "agents"]
         session_id = None
     else:
+        if any(token.endswith(";") for token in [*checked, *initial]):
+            raise ResumeRefused(
+                "a flag value or the prompt ends with ; which tmux would take as the end of its "
+                "own command; remove it or add a space after it"
+            )
         name = tmux_session_name(new_session_id)
         start = ["tmux", "new-session", "-d", "-s", name, "-c", folder]
-        start += ["claude", "--session-id", new_session_id, *checked]
+        start += ["claude", "--session-id", new_session_id, *checked, *initial]
         attach = ["tmux", "attach", "-t", name]
         session_id = new_session_id
     return ResumePlan(
@@ -403,8 +484,9 @@ def _start(plan: ResumePlan, start: list[str]) -> str:
     """Run `start` detached in the plan's folder and wait (up to 20 s) for it to return; return
     what it printed so far. Its output goes to an unnamed temporary file, not a pipe, so a
     background service it leaves running (holding the file open) cannot hold vigil up. Raises
-    ResumeRefused when it cannot be run or exits non-zero."""
-    command = shlex.join(start)
+    ResumeRefused when it cannot be run or exits non-zero. An initial prompt in `start` is never
+    shown in what is logged or refused (`shown_command`)."""
+    command = shown_command(start)
     with tempfile.TemporaryFile() as output:
         try:
             process = _spawn(start, plan.start_cwd, output)
@@ -422,7 +504,10 @@ def _start(plan: ResumePlan, start: list[str]) -> str:
 
 
 def _flag_names(argv: list[str]) -> list[str]:
-    """Flag names only (``--model=x`` → ``--model``); values and positionals are dropped."""
+    """Flag names only (``--model=x`` → ``--model``); values and positionals are dropped, and
+    nothing from `END_OF_OPTIONS` on (an initial prompt) is looked at."""
+    if END_OF_OPTIONS in argv:
+        argv = argv[: argv.index(END_OF_OPTIONS)]
     return [token.split("=", 1)[0] for token in argv if token.startswith("-")]
 
 
