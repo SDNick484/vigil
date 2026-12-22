@@ -1,0 +1,37 @@
+# What ha-deploy's release mode needs to deploy the hub on every green merge to main
+# (https://github.com/SDNick484/ha-deploy, docs/contract.md). Nothing here is host specific: the
+# health URL and the pins this file must stay inside are in the deploy host's own registry.
+# deploy/release/rehearse.sh (the CI `release` job) runs a real adopt, deploy, and rollback with it.
+schema = 1
+service_user = "vigil"
+services = ["vigil"]
+# The release's venv runs on the system's Python (3.14 or newer), whose library and standard
+# library stay in python3's own package. Every compiled dependency ships a musl wheel.
+apk_packages = ["python3"]
+# The machines' pushed sessions (hub/), the key that signs login cookies, and the last-known
+# sessions of peers, if the hub has any (peers/). At most 16 MiB a machine, and only the peers'
+# copies could be fetched again, so it is all snapshotted: there is no snapshot_exclude.
+# The config and the token files are in /etc/vigil, which no deploy touches.
+data_dirs = ["/var/lib/vigil"]
+build = ["sh", "deploy/release/build.sh"]
+# A hub has no index to migrate or scan at start: it imports its code and reads each machine's
+# stored sessions, a few seconds on a small host.
+health_timeout_s = 60
+# Changes to these alone don't change what the hub runs, so they don't need a deploy. Nothing
+# under deploy/ or src/ is here, nor pyproject.toml.
+ignore_paths = [
+    ".github",
+    ".gitignore",
+    "CHANGELOG.md",
+    "CLAUDE.md",
+    "CONTRIBUTING.md",
+    "README.md",
+    "contrib",
+    "docs",
+    "install.sh",
+    "packaging",
+    "tests",
+]
+
+[init_scripts]
+vigil = "deploy/alpine/vigil.initd"

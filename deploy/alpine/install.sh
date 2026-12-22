@@ -4,9 +4,10 @@
 #   doas sh deploy/alpine/install.sh            (from a checkout of this repository)
 #   doas sh deploy/alpine/install.sh --from 'vigil-sessions @ git+https://github.com/SDNick484/vigil'
 #
-# Run it as root. Alpine's stable Python is older than the 3.14 vigil needs, so it installs uv,
-# lets uv fetch a standalone CPython 3.14 for musl into /opt/vigil/python, and builds a venv in
+# Run it as root. Alpine before 3.24 has an older Python than the 3.14 vigil needs, so it installs
+# uv, lets uv fetch a standalone CPython 3.14 for musl into /opt/vigil/python, and builds a venv in
 # /opt/vigil/venv. Config goes in /etc/vigil, data in /var/lib/vigil, both kept when it runs again.
+# Where ha-deploy deploys the hub (/opt/vigil/current exists), it refuses and changes nothing.
 # Run `sh install.sh --help` for the options.
 
 set -eu
@@ -103,6 +104,15 @@ check_root() {
     [ "$DRY_RUN" = 1 ] && return 0
     [ -z "$ROOT" ] || return 0
     [ "$(id -u)" = 0 ] || die "run this as root (it creates a system user and writes under /etc, /opt and /var/lib)"
+}
+
+# The init script runs /opt/vigil/current when there is one, so a copy installed beside it would
+# never run. The same test as in vigil.initd: a link to a release that is gone counts too.
+check_not_deployed() {
+    current="$ROOT$PREFIX_DIR/current"
+    if [ -e "$current" ] || [ -L "$current" ]; then
+        die "$current exists: ha-deploy deploys this hub, and the service would not run what this script installs. Nothing was changed. Upgrade it with ha-deploy (ha-deploy run <project id> deploy); the README's \"Deploy a hub with ha-deploy\" says how to go back to this script."
+    fi
 }
 
 create_user() {
@@ -243,6 +253,7 @@ main() {
     ROOT="${ROOT%/}" # empty means the real root: "$ROOT/etc" is then /etc
     locate
     check_root
+    check_not_deployed
     [ "$DRY_RUN" = 1 ] && say "dry run: nothing will be changed"
     say "installing $FROM"
     create_user

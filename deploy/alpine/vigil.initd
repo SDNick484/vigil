@@ -1,13 +1,24 @@
 #!/sbin/openrc-run
 # vigil hub as an OpenRC service on Alpine, run by the system user "vigil".
-# install.sh puts this file in /etc/init.d/vigil. Enable and start it with
+# install.sh and ha-deploy put this file in /etc/init.d/vigil. Enable and start it with
 #   rc-update add vigil default
 #   rc-service vigil start
 
 description="vigil hub: sessions pushed by your machines, in one place"
 
-command=/opt/vigil/venv/bin/vigil
-command_args="serve"
+# On a host where ha-deploy deploys the hub (deploy/app.toml), the code is the release that
+# /opt/vigil/current links to; otherwise it is what install.sh put in /opt/vigil. The link is
+# resolved here, so that a running hub keeps reading its own release (templates, modules loaded
+# late) in the moment between a deploy moving the link and the restart. A link to a release that
+# is gone makes the start fail: it must not bring back an old plain install unnoticed.
+vigil_home=/opt/vigil
+if [ -e /opt/vigil/current ] || [ -L /opt/vigil/current ]; then
+    vigil_home=$(readlink -f /opt/vigil/current)
+fi
+
+# `python -m vigil`, not venv/bin/vigil: in a release, that script names the path it was built in.
+command="$vigil_home/venv/bin/python"
+command_args="-m vigil serve"
 command_user="vigil:vigil"
 supervisor=supervise-daemon
 output_log=/var/log/vigil.log

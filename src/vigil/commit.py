@@ -14,15 +14,20 @@ from pathlib import Path
 DISTRIBUTION = "vigil-sessions"
 
 STAMP_NAME = "COMMIT"
-"""The file `deploy/alpine/install.sh` writes beside the virtual environment."""
+"""The file beside the virtual environment: `deploy/alpine/install.sh` writes the commit in it, and
+ha-deploy (`deploy/app.toml`) the commit and, on a second line, the repository."""
 
 MAX_DIRECT_URL_BYTES = 16 * 1024
 """Largest `direct_url.json` looked at; pip's and uv's are a few hundred bytes."""
 
-MAX_STAMP_BYTES = 64
-"""Largest `COMMIT` file looked at: 40 characters and a line end, with room to spare."""
+MAX_STAMP_BYTES = 256
+"""Largest `COMMIT` file looked at: the commit and the longest `owner/name` GitHub allows (39 and
+100 characters) with their line ends are 182."""
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
+
+_STAMP = re.compile(r"([0-9a-f]{40})(?:\n[A-Za-z0-9_-]{1,39}/[A-Za-z0-9._-]{1,100})?\n?")
+"""A `COMMIT` file's whole text: the commit, then `owner/name` or nothing."""
 
 
 def _valid(value: object) -> str | None:
@@ -50,9 +55,11 @@ def _from_direct_url() -> str | None:
 
 def _from_stamp() -> str | None:
     """The `COMMIT` file beside the virtual environment, for an install from a checkout, whose
-    `direct_url.json` names only a folder."""
+    `direct_url.json` names only a folder. Only the commit is used; `owner/name` is not reported
+    anywhere."""
     text = _read(Path(sys.prefix).parent / STAMP_NAME, MAX_STAMP_BYTES)
-    return _valid(text.rstrip()) if text is not None else None
+    stamp = _STAMP.fullmatch(text) if text is not None else None
+    return stamp.group(1) if stamp is not None else None
 
 
 def running_commit() -> str | None:

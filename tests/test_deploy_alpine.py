@@ -33,8 +33,7 @@ def test_initd_syntax_and_service() -> None:
     assert subprocess.run([SH, "-n", str(initd)]).returncode == 0
     text = initd.read_text()
     assert text.startswith("#!/sbin/openrc-run\n")
-    assert "command=/opt/vigil/venv/bin/vigil" in text
-    assert 'command_args="serve"' in text
+    assert 'command_args="-m vigil serve"' in text
     assert "supervisor=supervise-daemon" in text
     assert "need net" in text
 
@@ -46,6 +45,32 @@ def test_initd_environment() -> None:
     assert 'command_user="vigil:vigil"' in text
     # supervise-daemon opens the log after dropping to "vigil", so the file must be its own.
     assert "checkpath -f -m 0640 -o vigil:vigil /var/log/vigil.log" in text
+
+
+def initd_command(tmp_path: Path) -> str:
+    """The command vigil.initd would start, with `/opt/vigil` moved to `tmp_path`."""
+    text = (DEPLOY / "vigil.initd").read_text().replace("/opt/vigil", str(tmp_path))
+    done = subprocess.run(
+        [SH, "-c", text + '\nprintf "%s" "$command $command_args"'], capture_output=True, text=True
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout
+
+
+def test_initd_runs_the_plain_install(tmp_path: Path) -> None:
+    assert initd_command(tmp_path) == f"{tmp_path}/venv/bin/python -m vigil serve"
+
+
+@pytest.mark.parametrize("built", [True, False])
+def test_initd_runs_the_current_release(tmp_path: Path, built: bool) -> None:
+    """Also when the release is gone: that must fail to start, not run an old plain install."""
+    (tmp_path / "venv" / "bin").mkdir(parents=True)
+    (tmp_path / "releases").mkdir()
+    release = tmp_path / "releases" / ("a1" * 20)
+    if built:
+        release.mkdir()
+    (tmp_path / "current").symlink_to(f"releases/{release.name}")
+    assert initd_command(tmp_path) == f"{release.resolve()}/venv/bin/python -m vigil serve"
 
 
 def test_example_config_loads() -> None:
@@ -127,6 +152,7 @@ def run_install(
     source: str | None = None,
     git: bool = True,
     env: dict[str, str] | None = None,
+    refused: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the script for real with every command it calls faked (`id -u` says root, and
     `rc-service vigil status` says whether the service is `running`); returns the run and the
@@ -163,7 +189,7 @@ def run_install(
         capture_output=True,
         text=True,
     )
-    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.returncode == (1 if refused else 0), done.stdout + done.stderr
     return done, log.read_text()
 
 
@@ -190,6 +216,29 @@ def test_staging_tree_leaves_the_service_alone(tmp_path: Path) -> None:
     root.mkdir()
     done, calls = run_install(tmp_path, running=True, root=str(root))
     assert "rc-service" not in calls
+
+
+@pytest.mark.parametrize("args", [(), ("--dry-run",)])
+@pytest.mark.parametrize("dangling", [True, False])
+def test_refuses_where_ha_deploy_deploys(
+    tmp_path: Path, args: tuple[str, ...], dangling: bool
+) -> None:
+    """A copy installed beside `/opt/vigil/current` would never run."""
+    root = tmp_path / "root"
+    opt = root / "opt" / "vigil"
+    (opt / "releases").mkdir(parents=True)
+    if not dangling:
+        (opt / "releases" / "a").mkdir()
+    (opt / "current").symlink_to("releases/a")
+    (opt / "COMMIT").write_text("0" * 40 + "\n")
+    before = sorted(root.rglob("*"))
+    done, calls = run_install(tmp_path, running=True, root=str(root), args=args, refused=True)
+    assert "ha-deploy deploys this hub" in done.stderr
+    assert "Nothing was changed" in done.stderr
+    assert done.stdout == ""
+    assert calls == ""
+    assert sorted(root.rglob("*")) == before
+    assert (opt / "COMMIT").read_text() == "0" * 40 + "\n"
 
 
 def run_git(folder: Path, *args: str) -> str:
