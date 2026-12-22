@@ -3,13 +3,21 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    # Weekly, so that an advisory published while nothing changes still shows up in "audit".
+    - cron: "23 14 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   gate:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.14"
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
@@ -24,8 +32,30 @@ jobs:
     # pkgcheck emerged, which takes far longer than a few minutes, so CI only checks syntax.
     # Run pkgcheck by hand; see packaging/gentoo/README.md.
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: bash -n packaging/gentoo/dev-util/vigil/vigil-9999.ebuild
       - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
       - run: xmllint --noout packaging/gentoo/dev-util/vigil/metadata.xml
+
+  audit:
+    # Known advisories in what vigil runs with: a fresh environment without the dev extra, read
+    # by pip-audit from an environment of its own, so that pip-audit's dependencies are not
+    # audited. It fails on any advisory and ignores none. It checks the newest versions, which
+    # is what a new install gets; it does not check older installs, or the versions Gentoo
+    # packages. vigil-sessions itself is not on PyPI, so pip-audit lists it as skipped.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.14"
+      - run: python -m venv "$RUNNER_TEMP/vigil"
+      - run: '"$RUNNER_TEMP/vigil/bin/pip" install .'
+      - run: python -m venv "$RUNNER_TEMP/pip-audit"
+      - run: '"$RUNNER_TEMP/pip-audit/bin/pip" install pip-audit'
+      - run: >-
+          "$RUNNER_TEMP/pip-audit/bin/pip-audit" --path
+          "$("$RUNNER_TEMP/vigil/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"

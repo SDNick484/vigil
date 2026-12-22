@@ -1,8 +1,8 @@
 # Gentoo packaging
 
 `dev-util/vigil/vigil-9999.ebuild` is a live ebuild: it builds vigil from the `main` branch of this
-repository with `git-r3`, so `emerge` installs and upgrades it. There are no tagged releases yet, so
-there is no versioned ebuild and no `KEYWORDS`.
+repository with `git-r3`, so `emerge` installs and upgrades it. There is no versioned ebuild and no
+`KEYWORDS` yet; "Releasing" in `CONTRIBUTING.md` says how to make one from a release tag.
 
 The author's overlay carries the same file, copied unchanged from here. This directory is the
 source of truth: change the ebuild here, then copy it into the overlay.

@@ -1,0 +1,13 @@
+# Keeps the actions pinned in .github/workflows current, in one pull request a week.
+# There is no "pip" entry on purpose: the dependencies in pyproject.toml have no version bounds
+# and there is no lock file, so Dependabot would have nothing to update. The "audit" job in
+# .github/workflows/ci.yml looks for advisories in them instead.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]
