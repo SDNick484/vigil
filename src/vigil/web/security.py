@@ -38,9 +38,18 @@ there is no login page. A user's assertion is sent by the browser on its own, so
 rule applies to it as to the cookie; a service token's needs no `Origin`. A direct request (from
 another address, without proxy headers) uses tokens and the cookie as above.
 
+`GET` and `HEAD /healthz` (`is_health_check`: that exact path and those two methods), a monitor's
+check, are the one exception to both. With remote access on, once the `Host` rule has passed, such
+a request is let in whatever credentials it carries, good, bad or none: no token, cookie or
+assertion is looked at, so the check neither fails on one nor waits for the Access keys. What it
+answers (`vigil.web.healthz`) is only that vigil is up and which commit it runs. Any other method,
+`/healthz/` and anything below it follow the rules above, and without remote access nothing
+changes: a proxied or non-loopback request is still refused.
+
 Every admitted request has a `Grant`: local requests, the cookie and the public paths are
 `full`; a bearer token has the scope it was configured with. `authorize` then decides, from one
-table, whether the grant covers the method and path (403 naming the scope needed otherwise):
+table, whether the grant covers the method and path (403 naming the scope needed otherwise;
+`/healthz`, as above, needs none):
 
 - `read`: GET and HEAD on `/api/v1/*` only.
 - `push`: `PUT /ingest/{name}/sessions` and `POST /ingest/{name}/heartbeat` for its own `name`
@@ -84,6 +93,10 @@ through a proxy, so it is never treated as local, whatever address it arrives fr
 PUBLIC_PATHS = frozenset({"/login", "/logout"})
 """Paths a remote request may use without credentials (with the `Origin` rule for POST), along
 with GET and HEAD under `/static/`."""
+
+HEALTH_PATH = "/healthz"
+"""The one page or API route a remote request may read without credentials, apart from the paths
+above: GET and HEAD, this exact path (`is_health_check`)."""
 
 Access = Literal["local", "bearer", "cookie", "public", "access"]
 
@@ -207,6 +220,14 @@ def is_forwarded(headers: Headers) -> bool:
     )
 
 
+def is_health_check(scope: Scope) -> bool:
+    """Whether the request is `GET` or `HEAD /healthz`, which needs no credentials. The path is
+    compared whole: `/healthz/` and `/healthz/x` are not it."""
+    return (
+        scope["type"] == "http" and scope["method"] in SAFE_METHODS and scope["path"] == HEALTH_PATH
+    )
+
+
 @dataclass(frozen=True)
 class Refusal:
     """A request the guard turns away: `status` with `{"detail": reason}`, or, with `location`,
@@ -310,8 +331,9 @@ def needs_assertion(scope: Scope, auth: AuthSettings) -> bool:
     """Whether the request must carry a valid Cloudflare Access assertion: `[server.access]` is
     set, the `Host` is one vigil answers on (else it is refused anyway), the request is not
     local, and it may have come through a proxy: it carries a proxy header, or its peer is a
-    loopback address (a tunnel on this machine), or the server gave no peer address."""
-    if auth.access is None:
+    loopback address (a tunnel on this machine), or the server gave no peer address. A health
+    check (`is_health_check`) never needs one."""
+    if auth.access is None or is_health_check(scope):
         return False
     headers = Headers(scope=scope)
     host = headers.get("host")
@@ -371,6 +393,8 @@ def check_request(
         )
     if _is_local(scope, headers, name):
         return _local(scope, headers, host)
+    if is_health_check(scope):
+        return Admitted("public", FULL)
     if needs_assertion(scope, auth):
         return _through_access(scope, headers, host, assertion)
     return _remote(scope, headers, host, auth)
@@ -389,6 +413,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
     - `full` covers everything else.
     - `read` covers GET and HEAD under `/api/v1/` only.
     - `push` covers nothing else.
+    - GET and HEAD on `/healthz` need no grant, so any covers them.
     """
     if path.startswith(INGEST_PREFIX):
         name = path[len(INGEST_PREFIX) :].partition("/")[0]
@@ -401,7 +426,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
         ):
             return None
         return _needs(f"push for {name}" if name else "push")
-    if grant.scope == "full":
+    if grant.scope == "full" or (method in SAFE_METHODS and path == HEALTH_PATH):
         return None
     api_read = method in SAFE_METHODS and path.startswith(API_PREFIX)
     if grant.scope == "read" and api_read:

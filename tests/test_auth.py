@@ -644,6 +644,7 @@ def test_scope_matrix(scoped_app: FastAPI, hub_app: FastAPI) -> None:
                 passed = response.status_code != 403 and "www-authenticate" not in response.headers
                 if grant is None:
                     public = path in ("/login", "/logout") or path.startswith("/static/")
+                    public = public or (path == "/healthz" and method in ("GET", "HEAD"))
                     if public:
                         assert passed, where
                     else:

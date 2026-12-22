@@ -133,6 +133,56 @@ install_vigil() {
     fi
 }
 
+# The commit checked out in the folder $FROM, on standard output; fails when $FROM is not the top
+# of a git checkout, has modified tracked files, or git is not installed.
+checkout_commit() (
+    [ -d "$FROM" ] || exit 1
+    command -v git >/dev/null 2>&1 || exit 1
+    dir=$(cd "$FROM" && pwd -P) || exit 1
+    unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+    # A checkout inside another repository must not be taken for that repository's.
+    [ "$(git_read "$dir" rev-parse --show-toplevel)" = "$dir" ] || exit 1
+    changes=$(git_read "$dir" status --porcelain --untracked-files=no) || exit 1
+    [ -z "$changes" ] || exit 1
+    commit=$(git_read "$dir" rev-parse --verify HEAD) || exit 1
+    case "$commit" in
+        *[!0-9a-f]*) exit 1 ;;
+    esac
+    [ "${#commit}" = 40 ] || exit 1
+    say "$commit"
+)
+
+# git, reading the checkout $1. As root, git refuses a checkout another user owns unless
+# safe.directory names it. Nothing is written there (no refreshed index left owned by root), and
+# no fsmonitor program the checkout configures is run.
+git_read() {
+    checkout="$1"
+    shift
+    git --no-optional-locks -c safe.directory="$checkout" -c core.fsmonitor=false \
+        -C "$checkout" "$@" 2>/dev/null
+}
+
+# Record the commit of a checkout beside the venv: the package installed from a folder does not
+# say it (its direct_url.json names only the folder), and vigil reports it at /healthz. Whatever
+# else was installed, an earlier stamp no longer describes it, so it goes.
+stamp_commit() {
+    stamp="$ROOT$PREFIX_DIR/COMMIT"
+    commit=$(checkout_commit) || commit=""
+    if [ -z "$commit" ]; then
+        [ ! -d "$FROM" ] || say "no commit to record: $FROM is not a git checkout without changes (or git is missing)"
+        if [ "$DRY_RUN" = 1 ] || [ -e "$stamp" ] || [ -L "$stamp" ]; then
+            run rm -f "$stamp"
+        fi
+    elif [ "$DRY_RUN" = 1 ]; then
+        say "would write: $stamp ($commit)"
+    else
+        say "+ write $stamp ($commit)"
+        printf '%s\n' "$commit" >"$stamp.new"
+        chmod 0644 "$stamp.new"
+        mv -f "$stamp.new" "$stamp"
+    fi
+}
+
 install_files() {
     run install -d -m 0755 "$ROOT/etc/init.d"
     run install -m 0755 "$INITD_SRC" "$ROOT/etc/init.d/vigil"
@@ -198,6 +248,7 @@ main() {
     create_user
     install_python
     install_vigil
+    stamp_commit
     install_files
     restart_if_running
     if [ "$RESTARTED" = 1 ]; then

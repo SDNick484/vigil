@@ -182,6 +182,38 @@ def test_health_reports_claude_version(vigil_env: VigilEnv, web_client: TestClie
     assert web_client.get("/api/v1/health").json()["claude_version"] == "2.1.312"
 
 
+def test_health_reports_the_commit(web_client: TestClient) -> None:
+    web = web_client.app.state.vigil  # type: ignore[attr-defined]
+    for commit in ("0123456789abcdef0123456789abcdef01234567", None):
+        web.commit = commit
+        assert web_client.get("/api/v1/health").json()["commit"] == commit
+
+
+def test_healthz(vigil_env: VigilEnv, web_client: TestClient) -> None:
+    """The exact answer, without opening the index or running `claude`."""
+
+    def no_index() -> sqlite3.Connection:
+        raise AssertionError("the index was opened")
+
+    vigil_env.bin.install("claude", stdout=CLAUDE_BG)
+    web = web_client.app.state.vigil  # type: ignore[attr-defined]
+    factory, web.conn_factory = web.conn_factory, no_index
+    try:
+        web.commit = "0123456789abcdef0123456789abcdef01234567"
+        response = web_client.get("/healthz")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "commit": web.commit}
+        assert response.headers["cache-control"] == "no-store"
+        head = web_client.head("/healthz")
+        assert (head.status_code, head.content) == (200, b"")
+        assert head.headers["cache-control"] == "no-store"
+        web.commit = None
+        assert web_client.get("/healthz").json() == {"status": "ok"}
+    finally:
+        web.conn_factory = factory
+    assert vigil_env.bin.calls("claude") == []
+
+
 def test_host_rebinding_rejected(web_client: TestClient) -> None:
     for host in ("evil.example", "evil.example:7787", "127.0.0.1.evil.example", "localhost.:80"):
         response = web_client.get("/api/v1/health", headers={"Host": host})
