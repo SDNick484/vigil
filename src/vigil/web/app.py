@@ -12,6 +12,7 @@ import httpx
 from fastapi import APIRouter, FastAPI
 
 import vigil
+from vigil.commit import running_commit
 from vigil.config import Config
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
@@ -27,6 +28,7 @@ from vigil.web import (
     analysis_pages,
     api,
     auth,
+    healthz,
     hub_pages,
     ingest,
     pages,
@@ -48,6 +50,7 @@ ROUTERS: list[APIRouter] = [
     analysis.router,
     analysis_pages.router,
     start_pages.router,
+    healthz.router,
 ]
 
 
@@ -76,7 +79,8 @@ def create_app(
     `config.peers` are asked for their sessions when a page lists them (`vigil.peers`);
     `peer_transport` replaces the network for those requests (tests). On startup, reviews left
     `running` by an earlier run of the service are marked failed (`vigil.review.store`); on
-    shutdown, a review in progress has its `claude` stopped and is marked failed.
+    shutdown, a review in progress has its `claude` stopped and is marked failed. The commit that
+    is running is looked up here, once (`vigil.commit.running_commit`).
 
     In hub mode (`config.mode == "hub"`) there is no index (`conn_factory` defaults to one that
     raises RuntimeError), no watcher and no review, and nothing runs `claude`; `start_watcher`
@@ -91,7 +95,7 @@ def create_app(
     is_hub = config.mode == "hub"
     factory = conn_factory or (_no_index if is_hub else functools.partial(connect, index_path()))
     hub = PeerHub(config.peers, cache_dir=data_dir() / CACHE_DIR, transport=peer_transport)
-    web = WebState(config=config, conn_factory=factory, peers=hub)
+    web = WebState(config=config, conn_factory=factory, peers=hub, commit=running_commit())
     if is_hub:
         web.hub = HubStore(data_dir() / HUB_DIR, config.machines, config.hub_mode.stale_after)
     hub_config = config.hub if not is_hub else None

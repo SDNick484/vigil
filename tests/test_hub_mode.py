@@ -36,6 +36,41 @@ def test_hub_starts_without_claude_or_home(hub_env: HubEnv, hub_app: FastAPI) ->
     assert not (hub_env.data_dir / "index.db").exists()
 
 
+def test_healthz_on_a_hub(
+    hub_env: HubEnv, hub_app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The exact answer, from no index, no `claude` and no snapshot."""
+
+    def unread(self: HubStore) -> None:
+        raise AssertionError("a snapshot was read")
+
+    web: WebState = hub_app.state.vigil
+    web.commit = "0123456789abcdef0123456789abcdef01234567"
+    with TestClient(hub_app, base_url=f"https://{HUB_HOST}", client=REMOTE_PEER) as client:
+        for name in ("machines", "sessions"):
+            monkeypatch.setattr(HubStore, name, unread)
+        response = client.get("/healthz")
+        assert response.status_code == 200
+        assert response.json() == {"status": "ok", "commit": web.commit}
+        assert response.headers["cache-control"] == "no-store"
+        head = client.head("/healthz")
+        assert (head.status_code, head.content) == (200, b"")
+        assert head.headers["cache-control"] == "no-store"
+        web.commit = None
+        assert client.get("/healthz").json() == {"status": "ok"}
+        monkeypatch.undo()
+    assert hub_env.bin.calls("claude") == []
+    assert not (hub_env.data_dir / "index.db").exists()
+
+
+def test_hub_health_reports_the_commit(hub_app: FastAPI) -> None:
+    web: WebState = hub_app.state.vigil
+    with local(hub_app) as client:
+        for commit in ("0123456789abcdef0123456789abcdef01234567", None):
+            web.commit = commit
+            assert client.get("/api/v1/health").json()["commit"] == commit
+
+
 @pytest.mark.parametrize(
     ("method", "path"),
     [

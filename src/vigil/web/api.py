@@ -157,6 +157,7 @@ class HealthOut(BaseModel):
     status: Literal["ok"]
     mode: Literal["local", "hub"]
     version: str
+    commit: str | None
     claude_version: str | None
     indexed_sessions: int
     last_scan_at: str | None
@@ -411,6 +412,7 @@ def health(request: Request) -> dict[str, object]:
             "status": "ok",
             "mode": "hub",
             "version": vigil.__version__,
+            "commit": web.commit,
             "claude_version": None,
             "indexed_sessions": sum(machine.session_count for machine in web.hub.machines()),
             "last_scan_at": None,
@@ -422,6 +424,7 @@ def health(request: Request) -> dict[str, object]:
         "status": "ok",
         "mode": "local",
         "version": vigil.__version__,
+        "commit": web.commit,
         "claude_version": caps.version,
         "indexed_sessions": count,
         "last_scan_at": to_db(web.last_scan_at),

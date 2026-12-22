@@ -3,11 +3,14 @@
 Nothing here installs anything: the dry run runs with PATH holding recording fakes only.
 """
 
+import os
 import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 from vigil.config import load_config
 
@@ -111,19 +114,42 @@ def test_no_real_hostnames() -> None:
     assert seen > 0
 
 
+GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+"""No git settings of whoever runs the tests."""
+
+
 def run_install(
-    tmp_path: Path, *, running: bool, root: str, args: tuple[str, ...] = ()
+    tmp_path: Path,
+    *,
+    running: bool,
+    root: str,
+    args: tuple[str, ...] = (),
+    source: str | None = None,
+    git: bool = True,
+    env: dict[str, str] | None = None,
 ) -> tuple[subprocess.CompletedProcess[str], str]:
     """Run the script for real with every command it calls faked (`id -u` says root, and
     `rc-service vigil status` says whether the service is `running`); returns the run and the
-    commands the fakes recorded."""
+    commands the fakes recorded. It installs `source` (default: `tmp_path`, which is not a git
+    checkout). The commands that read are real (PATH holds a git unless told otherwise), and those
+    that write the commit's stamp only with a `root`: without one they would reach this machine's
+    own /opt/vigil."""
     fakes = tmp_path / "fakebin"
-    fakes.mkdir()
+    fakes.mkdir(exist_ok=True)
     log = tmp_path / "calls.log"
     log.write_text("")
     record = f'printf \'%s\\n\' "$(basename "$0") $*" >> "{log}"\n'
     for name in FAKES:
         (fakes / name).write_text(f"#!/bin/sh\n{record}")
+    readers = ("basename", "env", *(["git"] if git else []))
+    for name in (*readers, "chmod", "mv", "rm"):
+        real = shutil.which(name, path="/usr/bin:/bin") or shutil.which(name)
+        assert real is not None, name
+        (fakes / name).unlink(missing_ok=True)
+        if root or name in readers:
+            (fakes / name).write_text(f'#!{SH}\nexec {real} "$@"\n')
+        else:
+            (fakes / name).write_text(f"#!/bin/sh\n{record}")
     (fakes / "id").write_text(f'#!/bin/sh\n{record}[ "$1" = -u ] && echo 0\nexit 0\n')
     status = 0 if running else 3
     (fakes / "rc-service").write_text(
@@ -132,8 +158,8 @@ def run_install(
     for fake in fakes.iterdir():
         fake.chmod(0o755)
     done = subprocess.run(
-        [SH, str(SCRIPT), "--from", str(tmp_path), *args],
-        env={"PATH": f"{fakes}:/usr/bin:/bin", "ROOT": root},
+        [SH, str(SCRIPT), "--from", source or str(tmp_path), *args],
+        env={"PATH": str(fakes), "ROOT": root, **GIT_ENV, **(env or {})},
         capture_output=True,
         text=True,
     )
@@ -164,6 +190,142 @@ def test_staging_tree_leaves_the_service_alone(tmp_path: Path) -> None:
     root.mkdir()
     done, calls = run_install(tmp_path, running=True, root=str(root))
     assert "rc-service" not in calls
+
+
+def run_git(folder: Path, *args: str) -> str:
+    done = subprocess.run(
+        ["git", "-c", "user.name=Alex", "-c", "user.email=alex@example.com", *args],
+        cwd=folder,
+        env={"PATH": os.environ["PATH"], **GIT_ENV},
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    return done.stdout.strip()
+
+
+@pytest.fixture
+def checkout(tmp_path: Path) -> Path:
+    """A git checkout with one committed file."""
+    folder = tmp_path / "checkout"
+    folder.mkdir()
+    (folder / "code.py").write_text("print()\n")
+    run_git(folder, "init", "-q")
+    run_git(folder, "add", "code.py")
+    run_git(folder, "commit", "-q", "-m", "first")
+    return folder
+
+
+@pytest.fixture
+def staged(tmp_path: Path) -> Path:
+    """The `COMMIT` file of a staging tree that has an earlier install's stamp."""
+    folder = tmp_path / "root" / "opt" / "vigil"
+    folder.mkdir(parents=True)
+    (folder / "COMMIT").write_text("0" * 40 + "\n")
+    return folder / "COMMIT"
+
+
+def staging_root(stamp: Path) -> str:
+    return str(stamp.parent.parent.parent)
+
+
+def test_stamps_the_commit_of_a_clean_checkout(
+    tmp_path: Path, checkout: Path, staged: Path
+) -> None:
+    head = run_git(checkout, "rev-parse", "HEAD")
+    (checkout / "untracked.txt").write_text("")
+    # The index is stale (a new mtime), and still not written to: root would come to own it.
+    os.utime(checkout / "code.py", (1, 1))
+    index = (checkout / ".git" / "index").read_bytes()
+    done, calls = run_install(
+        tmp_path, running=False, root=staging_root(staged), source=str(checkout)
+    )
+    assert "uv pip install" in calls
+    assert staged.read_text() == head + "\n"
+    assert staged.stat().st_mode & 0o777 == 0o644
+    assert [path.name for path in staged.parent.iterdir()] == ["COMMIT"]
+    assert (checkout / ".git" / "index").read_bytes() == index
+    # Stamped only once the package is in.
+    assert done.stdout.index("+ uv pip install") < done.stdout.index("+ write ")
+
+
+def test_stamps_a_checkout_another_user_owns(tmp_path: Path, checkout: Path, staged: Path) -> None:
+    other = {"GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}  # git's own switch for testing this
+    refused = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=checkout,
+        env={"PATH": os.environ["PATH"], **GIT_ENV, **other},
+        capture_output=True,
+        text=True,
+    )
+    assert refused.returncode != 0 and "dubious ownership" in refused.stderr
+    link = tmp_path / "link"
+    link.symlink_to(checkout)
+    run_install(tmp_path, running=False, root=staging_root(staged), source=str(link), env=other)
+    assert staged.read_text() == run_git(checkout, "rev-parse", "HEAD") + "\n"
+
+
+def test_stamps_a_linked_worktree(tmp_path: Path, checkout: Path, staged: Path) -> None:
+    run_git(checkout, "worktree", "add", "-q", "--detach", str(tmp_path / "linked"))
+    run_install(tmp_path, running=False, root=staging_root(staged), source=str(tmp_path / "linked"))
+    assert staged.read_text() == run_git(checkout, "rev-parse", "HEAD") + "\n"
+
+
+def test_git_environment_does_not_name_another_checkout(
+    tmp_path: Path, checkout: Path, staged: Path
+) -> None:
+    env = {"GIT_DIR": str(checkout / ".git")}
+    run_install(tmp_path, running=False, root=staging_root(staged), env=env)
+    assert not staged.exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["modified", "added", "inside", "no commit", "not a checkout", "requirement", "no git"]
+)
+def test_no_stamp_and_the_old_one_removed(
+    tmp_path: Path, checkout: Path, staged: Path, case: str
+) -> None:
+    source = str(checkout)
+    if case == "modified":
+        (checkout / "code.py").write_text("print(1)\n")
+    elif case == "added":
+        (checkout / "new.py").write_text("")
+        run_git(checkout, "add", "new.py")
+    elif case == "inside":  # a folder in some other repository, not a checkout of its own
+        (checkout / "inner").mkdir()
+        source = str(checkout / "inner")
+    elif case == "no commit":
+        (tmp_path / "empty").mkdir()
+        run_git(tmp_path / "empty", "init", "-q")
+        source = str(tmp_path / "empty")
+    elif case == "not a checkout":
+        source = str(tmp_path)
+    elif case == "requirement":
+        source = "vigil-sessions @ git+https://github.com/SDNick484/vigil"
+    root = staging_root(staged)
+    done, _ = run_install(tmp_path, running=False, root=root, source=source, git=case != "no git")
+    assert not staged.exists()
+    assert f"+ rm -f {staged}" in done.stdout
+    # Again, with nothing to remove.
+    done, _ = run_install(tmp_path, running=False, root=root, source=source, git=case != "no git")
+    assert not staged.exists()
+    assert "rm -f" not in done.stdout
+
+
+def test_dry_run_leaves_the_stamp(tmp_path: Path, checkout: Path, staged: Path) -> None:
+    root = staging_root(staged)
+    head = run_git(checkout, "rev-parse", "HEAD")
+    for source, said in (
+        (checkout, f"would write: {staged} ({head})"),
+        (tmp_path, f"would run: rm -f {staged}"),
+    ):
+        done, calls = run_install(
+            tmp_path, running=False, root=root, source=str(source), args=("--dry-run",)
+        )
+        assert calls == ""
+        assert said in done.stdout
+        assert staged.read_text() == "0" * 40 + "\n"
+        assert [path.name for path in staged.parent.iterdir()] == ["COMMIT"]
 
 
 def test_dry_run_says_it_would_restart(tmp_path: Path) -> None:

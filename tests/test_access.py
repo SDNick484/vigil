@@ -13,22 +13,28 @@ from collections.abc import Callable
 import httpx
 import pytest
 from cryptography.hazmat.primitives import serialization
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from tests.conftest import (
+    ACCESS_AUD,
     ACCESS_TEAM,
     CERTS_URL,
+    HUB_HOST,
     AccessKeys,
     CertsServer,
+    HubEnv,
     generate_access_keys,
     make_assertion,
 )
-from vigil.config import AccessConfig, ServiceTokenConfig
+from vigil.config import AccessConfig, ServiceTokenConfig, load_config
 from vigil.web.access import (
     KEYS_TTL,
     KID_REFETCH_AFTER,
     AccessError,
     AccessVerifier,
 )
+from vigil.web.app import create_app
 from vigil.web.auth import Grant
 
 CONFIG = AccessConfig(
@@ -346,6 +352,109 @@ def test_unlisted_client_id(verifier: AccessVerifier, access_keys: AccessKeys) -
 def test_no_identity(verifier: AccessVerifier, access_keys: AccessKeys) -> None:
     refused(verify(verifier, make_assertion(access_keys, email=None)), "identity")
     refused(verify(verifier, make_assertion(access_keys, email="")), "identity")
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+TUNNEL_PEER = ("127.0.0.1", 50000)
+REMOTE_PEER = ("192.0.2.10", 50000)  # TEST-NET-1: never a real client
+PROXIED = {"X-Forwarded-For": "192.0.2.7", "Cf-Connecting-Ip": "192.0.2.7"}
+
+
+@pytest.fixture
+def access_hub(hub_env: HubEnv, certs: CertsServer) -> FastAPI:
+    """A hub behind Cloudflare Access (`[server.access]`, with a push service token for
+    `laptop`), running `COMMIT`; `certs` is the team's certs endpoint."""
+    with hub_env.config_path.open("a") as config:
+        config.write(
+            f'\n[server.access]\nteam_domain = "{ACCESS_TEAM}"\naud = "{ACCESS_AUD}"\n'
+            'emails = ["author@example.com"]\n\n[[server.access.service_tokens]]\n'
+            'client_id = "0123abcd.access"\nscope = "push"\nmachine = "laptop"\n'
+        )
+    app = create_app(load_config(hub_env.config_path), access_transport=certs)
+    app.state.vigil.commit = COMMIT
+    return app
+
+
+def hub_client(app: FastAPI, peer: tuple[str, int] = TUNNEL_PEER) -> TestClient:
+    """By default as cloudflared on the hub connects: from loopback, naming the public host."""
+    return TestClient(app, base_url=f"https://{HUB_HOST}", client=peer, follow_redirects=False)
+
+
+def bad_credentials(keys: AccessKeys) -> dict[str, dict[str, str]]:
+    now = int(time.time())
+    stranger = generate_access_keys("kid-unknown")
+    assertions = {
+        "garbage": "not a jwt",
+        "expired": make_assertion(keys, iat=now - 7200, exp=now - 3600),
+        "unknown key": make_assertion(stranger),
+        "not listed": make_assertion(keys, email="someone@example.com"),
+    }
+    return {
+        "none": {},
+        "wrong bearer": {"Authorization": "Bearer wrong"},
+        **{name: {"Cf-Access-Jwt-Assertion": value} for name, value in assertions.items()},
+    }
+
+
+@pytest.mark.parametrize("proxy", [{}, PROXIED])
+@pytest.mark.parametrize("peer", [TUNNEL_PEER, REMOTE_PEER])
+def test_healthz_needs_no_assertion(
+    access_hub: FastAPI,
+    access_keys: AccessKeys,
+    certs: CertsServer,
+    peer: tuple[str, int],
+    proxy: dict[str, str],
+) -> None:
+    """Let in whatever it carries, with the certs endpoint down and never asked."""
+    certs.fail = True
+    client = hub_client(access_hub, peer)
+    push = make_assertion(access_keys, email=None, common_name="0123abcd.access")
+    cases = {
+        **bad_credentials(access_keys),
+        "valid user": {"Cf-Access-Jwt-Assertion": make_assertion(access_keys)},
+        "valid push": {"Cf-Access-Jwt-Assertion": push},
+    }
+    for name, headers in cases.items():
+        response = client.get("/healthz", headers={**proxy, **headers})
+        assert response.status_code == 200, name
+        assert response.json() == {"status": "ok", "commit": COMMIT}, name
+        assert client.head("/healthz", headers={**proxy, **headers}).status_code == 200, name
+    assert certs.requests == []
+
+
+def test_healthz_host_rule_applies_behind_access(access_hub: FastAPI, certs: CertsServer) -> None:
+    for peer in (TUNNEL_PEER, REMOTE_PEER):
+        client = hub_client(access_hub, peer)
+        for method in ("GET", "HEAD"):
+            response = client.request(
+                method, "/healthz", headers={**PROXIED, "Host": "evil.example"}
+            )
+            assert response.status_code == 400, (peer, method)
+    assert certs.requests == []
+
+
+@pytest.mark.parametrize("proxy", [{}, PROXIED])
+def test_everything_but_healthz_still_needs_an_assertion(
+    access_hub: FastAPI, access_keys: AccessKeys, proxy: dict[str, str]
+) -> None:
+    client = hub_client(access_hub)
+    requests = [
+        *((method, "/healthz") for method in ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")),
+        *(("GET", path) for path in ("/healthz/", "/healthz/anything", "/healthzz", "/HEALTHZ")),
+        ("HEAD", "/healthz/"),
+        ("GET", "/api/v1/health"),
+        ("GET", "/"),
+    ]
+    origin = {"Origin": f"https://{HUB_HOST}"}
+    for method, path in requests:
+        for name, headers in bad_credentials(access_keys).items():
+            response = client.request(method, path, headers={**proxy, **origin, **headers})
+            assert response.status_code == 403, (method, path, name)
+            if method != "HEAD":
+                detail = response.json()["detail"]
+                assert detail.startswith("Cloudflare Access: "), (method, path, name)
+    signed = {**proxy, "Cf-Access-Jwt-Assertion": make_assertion(access_keys)}
+    assert client.get("/api/v1/health", headers=signed).json()["commit"] == COMMIT
 
 
 def test_no_redirect_followed(

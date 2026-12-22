@@ -353,7 +353,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions` | Sessions, newest activity first, one per resume chain (its newest session). |
 | `GET /api/v1/sessions/{id}` | One session plus `chain` (every session of its resume chain, oldest first) and `resume_command`. `{id}` may also be a unique id prefix or the session's exact title. 404 if nothing matches. |
 | `GET /api/v1/projects` | Projects: `project_key`, `label`, `session_count`, `last_activity_at`. |
-| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
+| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice), `error` (why it failed, or a note such as going over the budget) and `verdict` (`efficient` and `summary`, or null for a review without one). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
@@ -362,6 +362,15 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
+
+Outside `/api/v1`, `GET /healthz` (or `HEAD`) is for monitors: `{"status": "ok", "commit": "<40 hex
+characters>"}` with `Cache-Control: no-store`, and nothing else. It says that vigil is up and which
+commit it runs; `commit` is left out when it is not known. vigil knows it when it was installed
+from a git URL (as `install.sh`, `vigil upgrade` and a pip requirement with `git+https://` do) or
+by [`deploy/alpine/install.sh`](#install-a-hub-on-alpine) from a git checkout without changes.
+With [remote access](#remote-access) on, `/healthz` needs no token, login or Access assertion. It
+is the only page or API route like that, apart from login and logout, and on a hub it is what to
+[point a monitor at](#monitor-a-hub).
 
 `GET /api/v1/sessions` takes these query parameters, all optional:
 
@@ -747,7 +756,8 @@ really comes from, never from headers a client can write. A request is local whe
 loopback address, names a loopback host (`127.0.0.1`, `localhost`, `[::1]`) and carries no proxy
 headers (`Forwarded`, `X-Forwarded-*`, `X-Real-IP` and similar). Local requests work exactly as
 without remote access: no token, and a POST needs a same-origin `Origin`. Everything else is
-remote, and needs the token. Remote requests may use the loopback names, `server.allowed_hosts`
+remote, and needs the token (except `GET /healthz`, which only says that vigil is up and which
+commit it runs). Remote requests may use the loopback names, `server.allowed_hosts`
 and the bind address (unless it is `0.0.0.0` or `::`) as `Host`; any other host gets 400, which
 keeps the DNS rebinding defence.
 
@@ -836,7 +846,8 @@ Anyone else gets 403.
 Once `[server.access]` is set, every request that may have come through a proxy needs a valid
 assertion: one carrying proxy headers, and one from a loopback address that names a host other
 than a loopback one (cloudflared on the same machine). A token is not accepted in its place, so
-nobody can reach vigil through the tunnel without passing Access. If vigil cannot fetch the keys,
+nobody can reach vigil through the tunnel without passing Access (except `GET /healthz`, see
+[Monitor a hub](#monitor-a-hub)). If vigil cannot fetch the keys,
 these requests get 403 until it can (it tries again at most once a minute). Requests from this
 machine to `127.0.0.1` stay local, and a direct request from another address without proxy
 headers (over Tailscale, say) still uses tokens. Browsers coming through Access see no vigil
@@ -991,7 +1002,9 @@ It creates the system user `vigil`; `/etc/vigil` (root:vigil, 0750) with a place
 `config.toml` copied from `config.example.toml` when there is none; `/var/lib/vigil` (vigil, 0700)
 for the data; and `/etc/init.d/vigil`, which runs `vigil serve` as `vigil` with
 `XDG_CONFIG_HOME=/etc` and `XDG_DATA_HOME=/var/lib`. Run it again to upgrade: it replaces the code,
-keeps the config and the data, and restarts the service if it is running. `--from` takes another checkout or a pip requirement, e.g.
+keeps the config and the data, and restarts the service if it is running. Installed from a git
+checkout without changes, it records the commit in `/opt/vigil/COMMIT`, which `/healthz` reports;
+otherwise it removes that file. `--from` takes another checkout or a pip requirement, e.g.
 `--from 'vigil-sessions @ git+https://github.com/SDNick484/vigil'`. A first install starts
 nothing. Edit the config first (below), then:
 
@@ -1087,6 +1100,7 @@ a bearer token is not accepted in its place.
 | You, in a browser | Access sign-in, email in `server.access.emails` | `full` | Browse the hub's pages: sessions list, session pages, `/api/v1`. Not ingest. |
 | A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions` and `POST /ingest/{name}/heartbeat` for that machine only. |
 | A reader (a dashboard, a script) | Access service token with `scope = "read"`, or a `read` `[[server.tokens]]` token | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
+| A monitor | None (vigil asks for none; what is in front of it may) | none | `GET` and `HEAD` on `/healthz` only. |
 | A program on the hub itself | None: requests from `127.0.0.1` | `full` | Everything but ingest. |
 
 Anything outside a credential's scope gets 403 naming the scope it needs. A reader needs no page
@@ -1103,6 +1117,29 @@ each was last heard from and whether it is stale. Add a service token with `scop
 `machine`) to `[[server.access.service_tokens]]` for such a reader, or for a client that does not
 come through Access, a `read` token in `[[server.tokens]]`. The Access policy for the reader's
 service token must allow it (*Service Auth*) like the machines'.
+
+### Monitor a hub
+
+Point an uptime check at `https://hub.example.com/healthz`. It answers 200 without credentials,
+says which commit the hub runs, and does not depend on the Access keys being reachable:
+
+    curl -s https://hub.example.com/healthz
+    {"status":"ok","commit":"0123456789abcdef0123456789abcdef01234567"}
+
+After an upgrade, compare `commit` with the one you installed (`git rev-parse HEAD` in the
+checkout). The check must use a name in `server.allowed_hosts`, and `GET` or `HEAD`; the path is
+`/healthz` exactly.
+
+vigil letting the check in is only half of it: a proxy in front (such as Cloudflare Access) turns
+the monitor away before vigil sees it, and must let it through on its own. In the Zero Trust
+dashboard, either:
+
+- add a second self-hosted application for `hub.example.com` with the path `healthz`, and a policy
+  with action *Bypass* that includes everyone. Anyone can then read the status and the commit, and
+  nothing else: the rest of the hub stays behind the first application; or
+- keep `/healthz` behind Access, and give the monitor a service token of its own (action *Service
+  Auth*), sent as `CF-Access-Client-Id` and `CF-Access-Client-Secret`. It needs no entry in the
+  hub's config, and without one it can read `/healthz` only.
 
 ### Resume on a machine
 

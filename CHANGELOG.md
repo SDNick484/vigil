@@ -60,6 +60,9 @@ All notable changes to this project are recorded here, in the style of
 - A project's analysis page in the browser (`/projects/analysis?project=KEY&since=&until=`), linked from a session's analysis page: this machine's sessions of the project over a window, with totals, breakdowns, and one line per day.
 - Review gives a verdict: "Ran efficiently" with a short why, or "Could go better" with ranked suggestions, from a prompt that now carries the session's analysis; shown on the session page, the analysis page, `vigil review` and through peers (migration 0008).
 - Start a new session from a prompt another tool hands over: `GET /start` (a confirm page that starts nothing) and `POST /start` (its Start button, browser only), in the folder of an indexed session, with the prompt as one argument after `--` and never stored or logged; `GET /api/v1/machines` carries `machine_url`.
+- `GET` and `HEAD /healthz`: the status and the running commit, without credentials (that exact path only), so a monitor can check a hub or a machine and see whether an upgrade took.
+- `commit` in `GET /api/v1/health`: the commit vigil was installed from, looked up at startup; null when it is not known.
+- `deploy/alpine/install.sh` records the commit of an unmodified git checkout in `/opt/vigil/COMMIT`, and removes an old one otherwise.
 
 ### Changed
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.

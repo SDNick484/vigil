@@ -123,6 +123,8 @@ class WebState:
     """The machines' snapshots; set only in hub mode (`mode = "hub"`)."""
     pusher: HubPusher | None = None
     """Sends this machine's sessions to the hub in `[hub]`; None without `[hub]`."""
+    commit: str | None = None
+    """The commit the service runs, looked up when it started; None when it is not known."""
 
     def reload_config(self) -> None:
         """Re-read the config file (`vigil.paths.config_path`, where `vigil serve` reads it) after
