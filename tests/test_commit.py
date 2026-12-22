@@ -9,6 +9,7 @@ from importlib.metadata import Distribution, PackageNotFoundError
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 import vigil.commit
 from tests.conftest import HubEnv
@@ -76,6 +77,35 @@ def test_from_the_stamp(
     assert running_commit() == STAMPED
 
 
+@pytest.mark.parametrize(
+    "repository",
+    ["SDNick484/vigil", "example/app.name_1-x", "o" * 39 + "/" + "n" * 100],
+)
+@pytest.mark.parametrize("end", ["\n", ""])
+def test_from_a_stamp_that_names_the_repository(
+    install: InstallFactory, stamp: Path, repository: str, end: str
+) -> None:
+    """What ha-deploy writes into a release: the commit, then `owner/name`."""
+    install(FROM_FOLDER)
+    stamp.write_text(f"{STAMPED}\n{repository}{end}")
+    assert running_commit() == STAMPED
+
+
+@pytest.mark.parametrize("through_link", [True, False])
+def test_from_the_stamp_of_a_release(
+    tmp_path: Path, install: InstallFactory, monkeypatch: pytest.MonkeyPatch, through_link: bool
+) -> None:
+    """`/opt/vigil/current` is a link to the release, and `sys.prefix` may name either."""
+    install(FROM_FOLDER)
+    release = tmp_path / "opt" / "releases" / STAMPED
+    (release / "venv").mkdir(parents=True)
+    (release / "COMMIT").write_text(f"{STAMPED}\nSDNick484/vigil\n")
+    current = tmp_path / "opt" / "current"
+    current.symlink_to(f"releases/{STAMPED}")
+    monkeypatch.setattr(sys, "prefix", str((current if through_link else release) / "venv"))
+    assert running_commit() == STAMPED
+
+
 def test_direct_url_wins(install: InstallFactory, stamp: Path) -> None:
     install(from_git())
     stamp.write_text(STAMPED + "\n")
@@ -123,6 +153,18 @@ def test_malformed_direct_url(install: InstallFactory, text: str) -> None:
         STAMPED[:-1].encode(),
         STAMPED.encode() + b"b\n",
         STAMPED.encode() + b"\n" + b"extra",
+        STAMPED.encode() + b"\n/vigil\n",
+        STAMPED.encode() + b"\nSDNick484/\n",
+        STAMPED.encode() + b"\nSDNick484/vigil/x\n",
+        STAMPED.encode() + b"\nSDNick484/vi gil\n",
+        STAMPED.encode() + b"\nSDNick484/vigil\nextra\n",
+        STAMPED.encode() + b"\nSDNick484/vigil\n\n",
+        STAMPED.encode() + b"\n\nSDNick484/vigil\n",
+        STAMPED.encode() + b" SDNick484/vigil\n",
+        STAMPED.encode() + b"\r\nSDNick484/vigil\r\n",
+        b"\n" + STAMPED.encode() + b"\n",
+        STAMPED.upper().encode() + b"\nSDNick484/vigil\n",
+        STAMPED[:-1].encode() + b"\nSDNick484/vigil\n",
         STAMPED.encode() + b"\n" * MAX_STAMP_BYTES,  # good, but over the limit
         b"\xff" * 40,
     ],
@@ -150,6 +192,17 @@ def test_unreadable_sources(
     stamp.unlink()
     stamp.write_text(STAMPED)
     assert running_commit() == STAMPED
+
+
+def test_healthz_does_not_show_the_repository(
+    install: InstallFactory, stamp: Path, hub_env: HubEnv
+) -> None:
+    install(None)
+    stamp.write_text(f"{STAMPED}\nSDNick484/vigil\n")
+    client = TestClient(
+        create_app(load_config(hub_env.config_path)), base_url="http://127.0.0.1:7787"
+    )
+    assert client.get("/healthz").json() == {"status": "ok", "commit": STAMPED}
 
 
 def test_looked_up_once_at_startup(install: InstallFactory, stamp: Path, hub_env: HubEnv) -> None:

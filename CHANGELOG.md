@@ -6,6 +6,14 @@ All notable changes to this project are recorded here, in the style of
 
 ## [Unreleased]
 
+### Added
+- The Alpine hub can be deployed by [ha-deploy](https://github.com/SDNick484/ha-deploy) in release mode: `deploy/app.toml`, a build script, and a rehearsal with the real deployer in CI (the `release` job).
+
+### Changed
+- `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
+- `deploy/alpine/install.sh` refuses, and changes nothing, on a host where ha-deploy deploys the hub (`/opt/vigil/current` exists).
+- `/healthz` and `/api/v1/health` report the commit from a `COMMIT` file that also names the repository on a second line, as ha-deploy writes it; the repository is not shown.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added

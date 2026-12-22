@@ -23,6 +23,7 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y shellcheck
       - run: shellcheck install.sh
       - run: shellcheck deploy/alpine/install.sh
+      - run: shellcheck deploy/release/build.sh deploy/release/rehearse.sh
       - run: sh -n deploy/alpine/vigil.initd
       - run: pip install -e .[dev]
       - run: ruff check . && ruff format --check . && mypy && pytest
@@ -38,6 +39,19 @@ jobs:
       - run: bash -n packaging/gentoo/dev-util/vigil/vigil-9999.ebuild
       - run: sudo apt-get update && sudo apt-get install -y libxml2-utils
       - run: xmllint --noout packaging/gentoo/dev-util/vigil/metadata.xml
+
+  release:
+    # Continuous deployment of the hub (deploy/app.toml): a real ha-deploy adopts this commit over
+    # a plain install, deploys a second commit, and rolls back one that cannot start, in a
+    # container of the deploy host's Alpine release. The deployer only deploys a commit whose
+    # checks passed, so this keeps a broken build or init script off the host.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - run: docker run --rm -v "$PWD":/src:ro alpine:3.24 sh /src/deploy/release/rehearse.sh
 
   audit:
     # Known advisories in what vigil runs with: a fresh environment without the dev extra, read

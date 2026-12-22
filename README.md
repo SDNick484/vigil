@@ -367,7 +367,8 @@ Outside `/api/v1`, `GET /healthz` (or `HEAD`) is for monitors: `{"status": "ok",
 characters>"}` with `Cache-Control: no-store`, and nothing else. It says that vigil is up and which
 commit it runs; `commit` is left out when it is not known. vigil knows it when it was installed
 from a git URL (as `install.sh`, `vigil upgrade` and a pip requirement with `git+https://` do) or
-by [`deploy/alpine/install.sh`](#install-a-hub-on-alpine) from a git checkout without changes.
+by [`deploy/alpine/install.sh`](#install-a-hub-on-alpine) from a git checkout without changes, or by
+[ha-deploy](#deploy-a-hub-with-ha-deploy).
 With [remote access](#remote-access) on, `/healthz` needs no token, login or Access assertion. It
 is the only page or API route like that, apart from login and logout, and on a hub it is what to
 [point a monitor at](#monitor-a-hub).
@@ -990,8 +991,8 @@ everything its vigil can. A machine can have peers and push to a hub at once.
 
 ### Install a hub on Alpine
 
-[`deploy/alpine/`](deploy/alpine/) installs a hub on Alpine Linux with OpenRC. Alpine's stable
-Python is older than the 3.14 vigil needs, so the script installs `uv`, has it fetch a standalone
+[`deploy/alpine/`](deploy/alpine/) installs a hub on Alpine Linux with OpenRC. Alpine before 3.24
+has an older Python than the 3.14 vigil needs, so the script installs `uv`, has it fetch a standalone
 CPython 3.14 for musl into `/opt/vigil/python`, and builds a venv in `/opt/vigil/venv`. From a
 clone of this repository, as root (`--dry-run` prints what it would do and changes nothing):
 
@@ -1000,7 +1001,7 @@ clone of this repository, as root (`--dry-run` prints what it would do and chang
 
 It creates the system user `vigil`; `/etc/vigil` (root:vigil, 0750) with a placeholder
 `config.toml` copied from `config.example.toml` when there is none; `/var/lib/vigil` (vigil, 0700)
-for the data; and `/etc/init.d/vigil`, which runs `vigil serve` as `vigil` with
+for the data; and `/etc/init.d/vigil`, which runs `python -m vigil serve` as `vigil` with
 `XDG_CONFIG_HOME=/etc` and `XDG_DATA_HOME=/var/lib`. Run it again to upgrade: it replaces the code,
 keeps the config and the data, and restarts the service if it is running. Installed from a git
 checkout without changes, it records the commit in `/opt/vigil/COMMIT`, which `/healthz` reports;
@@ -1014,6 +1015,62 @@ nothing. Edit the config first (below), then:
 
 The log is `/var/log/vigil.log`. Any placeholder left in the config will fail or lock you out,
 so replace them all.
+
+### Deploy a hub with ha-deploy
+
+[ha-deploy](https://github.com/SDNick484/ha-deploy) can keep a hub at the newest green commit of
+`main`: in release mode it builds each merge into `/opt/vigil/releases/<commit>`, points
+`/opt/vigil/current` at it, restarts the service, and puts the previous release and its data back
+if `/healthz` does not report the new commit. [`deploy/app.toml`](deploy/app.toml) tells it how. It
+needs an Alpine whose own `python3` is 3.14 or newer (3.24 is), because a release runs on that one.
+
+Install the hub [as above](#install-a-hub-on-alpine) first, and get it running with your config:
+ha-deploy never touches `/etc/vigil`. Then add a line to `/etc/ha-deploy/projects.conf` on the host:
+
+    vigil name="vigil hub" mode=release repo=SDNick484/vigil src=/srv/apps/vigil dest=/opt/vigil service=vigil user=vigil health=http://127.0.0.1:7787/healthz checks="gate,release"
+
+`src` is a clone of this repository owned by the `deploy` user. `checks` names the CI jobs that must
+have passed: `gate` is the tests, and `release` rehearses a deploy and a rollback in a container with
+the real deployer. Every other check that ran on the commit must have passed too. Then, once, as root:
+
+    rc-service ha-deploy reload
+    su -s /bin/sh deploy -c 'cd / && ha-deploy adopt vigil'
+    curl -s 127.0.0.1:7787/healthz            # the commit it was running, now from a release
+
+`adopt` builds the commit that `/healthz` reports; add `--sha <commit>` if it reports none, or if
+that commit is older than `deploy/app.toml`. A change to the documentation or the tests alone is not
+deployed, so the hub can rightly report an older commit than the head of `main`. A rollback also puts
+`/var/lib/vigil` back as it was just before the deploy; each machine pushes its sessions again at its
+next heartbeat.
+
+From then on `deploy/alpine/install.sh` refuses to run, because the service would not use what it
+installs. The plain install stays in `/opt/vigil` as the way back, with its own Python. To go back
+to it, as root:
+
+    su -s /bin/sh deploy -c 'cd / && ha-deploy hold vigil --reason "plain install"'
+    rm /opt/vigil/current
+    rc-service vigil restart                  # the copy install.sh last put there
+    sh deploy/alpine/install.sh               # or, from a checkout, a newer one
+
+Config and data are the same ones throughout. Remove the line from `projects.conf` if you mean to
+stay. To return to ha-deploy instead, still as root:
+
+    su -s /bin/sh deploy -c 'cd / && ha-deploy reset vigil && ha-deploy adopt vigil && ha-deploy release vigil'
+
+**When Alpine's Python moves to a new minor version** (3.14 to 3.15, with an Alpine upgrade), the
+releases built before no longer start: their Python is a copy that loads the system's library and
+standard library, and those are gone. A hub that is running usually keeps answering until it is
+restarted, so upgrade when you can finish the job. The next commit that is deployed is built with the
+new Python and works, but until then neither the current nor the previous release starts. To rebuild
+the one that was running, as root:
+
+    commit=$(sed -n 1p /opt/vigil/current/COMMIT)
+    su -s /bin/sh deploy -c 'cd / && ha-deploy reset vigil'
+    rc-service vigil stop
+    rm -r "/opt/vigil/releases/$commit"
+    su -s /bin/sh deploy -c "cd / && ha-deploy adopt vigil --sha $commit"
+
+Or go back to the plain install, which has its own Python, with the steps above.
 
 ### The hub's config
 
