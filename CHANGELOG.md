@@ -6,6 +6,8 @@ All notable changes to this project are recorded here, in the style of
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-21
+
 ### Added
 - `waiting_on` on every session (`permission`, `question` or `reply`, else null): what a live session that has stopped waits for, read from the end of its transcript; the sessions page shows it as a label, lists the sessions that need you first and counts them in its summary line, and peers and the hub carry it.
 - `vigil upgrade [--ref REF] [--dry-run] [--no-restart]`: upgrade vigil the way it was installed (`install.sh` venv, other venv, pipx; refuses a system package and names `emerge -u dev-util/vigil` on Gentoo), then restart the `vigil setup` service.
@@ -63,8 +65,12 @@ All notable changes to this project are recorded here, in the style of
 - `GET` and `HEAD /healthz`: the status and the running commit, without credentials (that exact path only), so a monitor can check a hub or a machine and see whether an upgrade took.
 - `commit` in `GET /api/v1/health`: the commit vigil was installed from, looked up at startup; null when it is not known.
 - `deploy/alpine/install.sh` records the commit of an unmodified git checkout in `/opt/vigil/COMMIT`, and removes an old one otherwise.
+- A CI `audit` job that fails on any known advisory in vigil's runtime dependencies (`pip-audit`), run on every push and pull request, weekly, and by hand.
+- Dependabot updates for the GitHub Actions, weekly and in one group, and a "Releasing" section in `CONTRIBUTING.md`.
 
 ### Changed
+- Version 0.2.0, the first tagged release.
+- CI pins every action to a commit, on Node 24 releases (`actions/checkout` 5 and `actions/setup-python` 6), with a read-only token and a time limit on each job.
 - Install guide rewritten step by step: install without pipx (a virtual environment), checks after each step, which way to keep vigil running, upgrade, uninstall and troubleshooting; the service files also look for `claude` in `/opt/bin`.
 - `tomlkit` is now a runtime dependency, and the first scan after upgrading re-reads every transcript once (migration 0004).
 - `deploy/alpine/install.sh` restarts the hub when it is already running, so an upgrade no longer leaves the old code serving the new templates (every page failed with a 500).

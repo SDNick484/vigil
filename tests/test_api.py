@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import NO_JOB, VigilEnv, freeze_tree, thaw_tree
+from vigil import __version__
 from vigil.claude_cli import LiveSession
 from vigil.config import load_config
 from vigil.index.db import connect
@@ -171,7 +172,7 @@ def test_health(vigil_env: VigilEnv, web_client: TestClient) -> None:
     assert response.status_code == 200
     data = response.json()
     assert data["status"] == "ok"
-    assert data["version"] == "0.1.0"
+    assert data["version"] == __version__
     assert data["claude_version"] is None  # no claude on PATH
     assert data["indexed_sessions"] == 7
     assert data["last_scan_at"] is None  # this app runs no watcher
