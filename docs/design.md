@@ -102,7 +102,7 @@ Within A, three ways to launch were considered:
 |        | adapters                                |   |   one per machine)        |
 |        v                                         |   |        |                  |
 | collector (vigil serve)                          |   |        v                  |
-|   fleet.db: events, outbox ---------- batches -----> |  hub.db (SQLite)          |
+|   fleet.db: events, outbox ---------- batches -----> |  fleet.db (SQLite)        |
 |   index, pages, API (as today)   <---- cursor ----   |   events, runs, rollups   |
 |        ^                                         |   |        |                  |
 |        | events, decisions (SQLite, no socket)   |   |        v                  |
@@ -271,8 +271,8 @@ time between two ticks.
 
 Decision: ADR 0006. Size figures come from one machine's real history (`07-session-profile.md`).
 
-- One SQLite file, `hub.db`, in WAL mode, in the existing data directory. Page cache capped at
-  8 MiB.
+- One SQLite file in WAL mode in the existing data directory, with the page cache capped at 8 MiB.
+  It has the same schema and the same name, `fleet.db`, as the collector's: one module serves both.
 - Tables: `events`, `runs` (current state of every run, updated at ingest), `rollups` (one row per
   finished run), `machines` (cursor, epoch, and last contact), and `audit`.
 - **Detail is kept for 30 days.** Tool, usage, and state events older than that are deleted after
@@ -283,8 +283,9 @@ Decision: ADR 0006. Size figures come from one machine's real history (`07-sessi
 - The deploy tool copies the whole data directory before every deploy and keeps five copies. The
   database must therefore stay small, which is why detail expires. A size check in `vigil doctor`
   warns above 250 MB.
-- Schema changes are numbered migrations in their own folder, run by the deploy tool's `migrate`
-  step. They only add: a migration never drops or renames in the release that stops using
+- Schema changes are numbered migrations in their own folder, applied when the file is opened, as
+  the index does today. The deploy tool's `migrate` step is for apps that do not migrate at start,
+  so it is not used. Migrations only add: a migration never drops or renames in the release that stops using
   something, so older code can run against a newer schema.
 - Peak load is small: about 7 events a second observed, and backfill of the busiest day is 8,820
   events. One process and one writer are enough.
@@ -675,8 +676,8 @@ Decision: ADR 0008.
   owner's deploy tool on every green merge to `main`. This differs from the brief, which asked for
   Docker. The native path exists, is rehearsed in CI, and has snapshot and rollback. A container
   would duplicate it.
-- **What changes for the hub:** a `migrate` step in `deploy/app.toml`, a database in the existing
-  data directory, and nothing else. No new service, port, or data directory.
+- **What changes for the hub:** a database in the existing data directory, and nothing else. No new
+  service, port, data directory, or manifest change.
 - **Risky hub changes** carry the `hold-deploy` label until the owner releases them.
 - **A rollback restores the data snapshot.** Events received after the snapshot are lost at the hub
   and resent by the collectors (section 8).

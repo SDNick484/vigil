@@ -14,7 +14,8 @@ repository has no Dockerfile.
 ## Decision
 
 1. Keep the hub as a native OpenRC service deployed by the existing tool.
-2. Add a `migrate` step to `deploy/app.toml` for the hub database.
+2. The hub database migrates when it is opened, as the index does, so the manifest needs no
+   `migrate` step.
 3. Keep the database in the existing data directory, so no registry change is needed on the host.
 4. Mark pull requests that change hub storage or ingest with the `hold-deploy` label until the
    owner releases them.

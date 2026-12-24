@@ -17,7 +17,8 @@ the busiest observed rate, and a peak of about 7 events a second.
 2. Tables for events, current run state, per-run rollups, machine cursors, and the audit copy.
 3. **Detail expires after 30 days.** A run's rollup is written first and kept until the owner
    deletes it.
-4. Migrations are numbered files, run by the deploy tool's `migrate` step, and only ever add.
+4. Migrations are numbered files, applied when the database is opened, as the index does today,
+   and only ever add. The collector and the hub share one schema.
 5. `vigil doctor` warns when the database passes 250 MB.
 6. The JSON snapshots stay for the existing session pages.
 
