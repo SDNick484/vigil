@@ -1,0 +1,437 @@
+"""`vigil.harness.claude.events`: Claude Code transcripts to content-free fleet events."""
+
+import json
+import os
+import re
+from collections import Counter
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from tests.conftest import FIXTURE_PROJECT_DIR, freeze_tree, install_fixture_transcripts
+from vigil.fleet.events import ATTRS, Event, parse_event, to_wire
+from vigil.harness.claude.events import (
+    SourceFile,
+    discover,
+    discover_session,
+    finish_event,
+    parse_source,
+    tool_kind,
+)
+
+GOLDEN = Path(__file__).parent / "fixtures" / "fleet" / "claude-code" / "2.1.312" / "events.json"
+SUBAGENT_SESSION = "7bf4d32d-3526-48a2-9532-46c8ec375e87"
+AT = "2026-11-20T10:00:00.000Z"
+
+
+def record(kind: str, uuid: str, **fields: Any) -> dict[str, Any]:
+    return {
+        "type": kind,
+        "uuid": uuid,
+        "timestamp": AT,
+        "cwd": "/home/user/src/app",
+        "version": "2.1.312",
+        **fields,
+    }
+
+
+def assistant_record(
+    *,
+    uuid: str,
+    message_id: str | None = None,
+    tool_use: tuple[str, str] | None = None,
+    usage: dict[str, Any] | None = None,
+    model: str = "claude-placeholder",
+    request_session: str | None = None,
+    padding: int = 0,
+) -> dict[str, Any]:
+    content: list[dict[str, Any]] = [{"type": "text", "text": "x" * padding}]
+    if tool_use is not None:
+        call_id, name = tool_use
+        content.append({"type": "tool_use", "id": call_id, "name": name, "input": {}})
+    message: dict[str, Any] = {"model": model, "content": content}
+    if message_id is not None:
+        message["id"] = message_id
+    if usage is not None:
+        message["usage"] = usage
+    extra = {} if request_session is None else {"requestSessionId": request_session}
+    return record("assistant", uuid, message=message, **extra)
+
+
+def tool_result_record(
+    *, uuid: str, call_id: str, is_error: bool = False, denial: str | None = None
+) -> dict[str, Any]:
+    block = {"type": "tool_result", "tool_use_id": call_id, "content": "x", "is_error": is_error}
+    extra = {} if denial is None else {"toolDenialKind": denial}
+    return record("user", uuid, message={"content": [block]}, **extra)
+
+
+def handmade_source(
+    home: Path,
+    *,
+    lines: Sequence[dict[str, Any] | str],
+    tail: str = "",
+    session: str = "s1",
+) -> SourceFile:
+    """A main transcript of `lines` (and the unfinished `tail`) under the Claude home `home`."""
+    project = home / "projects" / "-home-user-src-app"
+    project.mkdir(parents=True, exist_ok=True)
+    text = "".join(f"{x if isinstance(x, str) else json.dumps(x)}\n" for x in lines)
+    (project / f"{session}.jsonl").write_text(text + tail)
+    (source,) = discover_session(home, project, session)
+    return source
+
+
+def read_in_two_parts(
+    source: SourceFile, cut: int, *, machine: str
+) -> tuple[list[Event], list[Event]]:
+    whole = source.path.read_bytes()
+    source.path.write_bytes(whole[:cut])
+    first = parse_source(source, 0, machine=machine)
+    source.path.write_bytes(whole)
+    second = parse_source(source, first.offset, machine=machine)
+    return first.events, second.events
+
+
+def parse(source: SourceFile, name: str) -> list[Event]:
+    return [e for e in parse_source(source, 0, machine="desk").events if e.name == name]
+
+
+def test_discover_finds_main_and_subagent_files(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    sources = discover(claude_home)
+    kinds = Counter(s.kind for s in sources)
+    assert kinds["main"] >= 6 and kinds["subagent"] == 1
+    (sub,) = [s for s in sources if s.kind == "subagent"]
+    assert sub.parent_run == sub.session == SUBAGENT_SESSION
+    assert sub.run == "a6baffeca9ef6541c"
+    assert (sub.label, sub.model, sub.depth, sub.finished) == ("general-purpose", "haiku", 1, True)
+    assert not sub.key.startswith("/")
+    assert [s.key for s in sources] == sorted(s.key for s in sources)
+
+
+def test_discover_reads_workflow_agents_and_their_meta(tmp_path: Path) -> None:
+    session = tmp_path / "projects" / "p" / "s1" / "subagents"
+    workflow = session / "workflows" / "wf_1"
+    workflow.mkdir(parents=True)
+    (workflow / "agent-w1.jsonl").write_text("")
+    (workflow / "agent-w1.meta.json").write_text(
+        json.dumps({"agentType": "worker", "spawnDepth": 2, "parentAgentId": "a1"})
+    )
+    (session / "agent-bare.jsonl").write_text("")
+    (session / "agent-junk.jsonl").write_text("")
+    (session / "agent-junk.meta.json").write_text("not json")
+    (tmp_path / "projects" / "p" / ".hidden.jsonl").write_text("")
+    sources = {s.run: s for s in discover(tmp_path)}
+    assert set(sources) == {"w1", "bare", "junk"}
+    w1 = sources["w1"]
+    assert (w1.kind, w1.label, w1.depth, w1.parent_run) == ("workflow", "worker", 2, "a1")
+    for name in ("bare", "junk"):
+        agent = sources[name]
+        assert (agent.kind, agent.label, agent.depth, agent.parent_run) == (
+            "subagent",
+            None,
+            1,
+            "s1",
+        )
+
+
+def test_discover_session_finds_one_sessions_files(claude_home: Path) -> None:
+    project = install_fixture_transcripts(claude_home) / FIXTURE_PROJECT_DIR
+    sources = discover_session(claude_home, project, SUBAGENT_SESSION)
+    assert sorted(s.kind for s in sources) == ["main", "subagent"]
+    assert discover_session(claude_home, project, "no-such-session") == []
+
+
+def test_parse_matches_the_golden_file(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    freeze_tree(claude_home)
+    events = [
+        to_wire(e) for s in discover(claude_home) for e in parse_source(s, 0, machine="desk").events
+    ]
+    if os.environ.get("VIGIL_UPDATE_GOLDEN") == "1":
+        GOLDEN.parent.mkdir(parents=True, exist_ok=True)
+        GOLDEN.write_text(json.dumps(events, indent=2) + "\n")
+    assert events == json.loads(GOLDEN.read_text())
+
+
+def test_events_hold_no_content(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    for source in discover(claude_home):
+        for event in parse_source(source, 0, machine="desk").events:
+            assert set(event.attrs) <= set(ATTRS)
+            assert all(len(v) <= 120 for v in event.attrs.values() if isinstance(v, str))
+            assert parse_event(to_wire(event), "desk") == event
+
+
+def test_every_real_session_starts_once_with_its_project(claude_home: Path) -> None:
+    project = install_fixture_transcripts(claude_home) / FIXTURE_PROJECT_DIR
+    for path in project.glob("*.jsonl"):
+        main, *_ = discover_session(claude_home, project, path.stem)
+        (started,) = parse(main, "session.started")
+        assert started.attrs == {
+            "vigil.project": started.attrs["vigil.project"],
+            "vigil.session.origin": "new",
+            "vigil.run.kind": "main",
+        }
+        assert started.harness_version == "2.1.312"
+
+
+def test_a_subagent_starts_with_its_meta(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    (sub,) = [s for s in discover(claude_home) if s.kind == "subagent"]
+    (started,) = parse(sub, "agent.started")
+    assert started.attrs == {
+        "gen_ai.agent.name": "general-purpose",
+        "gen_ai.request.model": "haiku",
+        "vigil.agent.depth": 1,
+        "vigil.run.kind": "subagent",
+    }
+    assert (started.run, started.parent_run) == (sub.run, SUBAGENT_SESSION)
+
+
+def test_reading_in_two_parts_gives_the_same_events(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    source = max(discover(claude_home), key=lambda s: s.path.stat().st_size)
+    whole = parse_source(source, 0, machine="desk")
+    half = source.path.stat().st_size // 2
+    # Cut the file at an arbitrary byte, read, restore, and read the rest.
+    first, second = read_in_two_parts(source, half, machine="desk")
+    assert {e.id for e in first + second} == {e.id for e in whole.events}
+
+
+@pytest.mark.parametrize("cut_after_lines", [1, 2])
+def test_a_session_starts_once_wherever_the_first_read_ends(
+    tmp_path: Path, cut_after_lines: int
+) -> None:
+    lines = [
+        {"type": "mode", "sessionId": "s1"},
+        record("user", "u1", message={"content": "hi"}),
+        record("user", "u2", message={"content": "again"}),
+    ]
+    source = handmade_source(tmp_path, lines=lines)
+    cut = len(b"".join(source.path.read_bytes().splitlines(keepends=True)[:cut_after_lines]))
+    first, second = read_in_two_parts(source, cut, machine="desk")
+    assert [e.name for e in first + second] == ["session.started"]
+
+
+def test_a_partial_last_line_is_left_and_a_huge_line_is_read(tmp_path: Path) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[assistant_record(uuid="u1", tool_use=("t1", "Read"), padding=1_300_000)],
+        tail='{"type":"user","uuid":"u2"',
+    )
+    parsed = parse_source(source, 0, machine="desk")
+    assert [e.name for e in parsed.events] == ["session.started", "tool.started"]
+    assert parsed.offset == source.path.stat().st_size - len('{"type":"user","uuid":"u2"')
+
+
+def test_usage_is_counted_once_per_message_id(tmp_path: Path) -> None:
+    usage_keys = {
+        "input_tokens": 5,
+        "output_tokens": 7,
+        "cache_read_input_tokens": 11,
+        "cache_creation_input_tokens": 13,
+    }
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            assistant_record(uuid="u1", message_id="m1", usage=usage_keys),
+            assistant_record(uuid="u2", message_id="m1", usage=usage_keys),
+        ],
+    )
+    (usage,) = parse(source, "usage.recorded")
+    assert usage.attrs == {
+        "gen_ai.usage.input_tokens": 5,
+        "gen_ai.usage.output_tokens": 7,
+        "gen_ai.usage.cache_read.input_tokens": 11,
+        "gen_ai.usage.cache_write.input_tokens": 13,
+    }
+
+
+def test_synthetic_messages_record_no_usage(tmp_path: Path) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            assistant_record(
+                uuid="u1",
+                message_id="m1",
+                model="<synthetic>",
+                usage={"input_tokens": 0, "output_tokens": 0},
+            )
+        ],
+    )
+    assert not parse(source, "usage.recorded")
+
+
+@pytest.mark.parametrize(
+    ("is_error", "denial", "status"),
+    [
+        (False, None, "completed"),
+        (True, None, "failed"),
+        (True, "user-rejected", "cancelled"),
+    ],
+)
+def test_tool_status(tmp_path: Path, is_error: bool, denial: str | None, status: str) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[tool_result_record(uuid="u1", call_id="t1", is_error=is_error, denial=denial)],
+    )
+    (finished,) = parse(source, "tool.finished")
+    assert finished.attrs == {"gen_ai.tool.call.id": "t1", "vigil.tool.status": status}
+
+
+def test_turns_and_compactions(tmp_path: Path) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            record(
+                "system",
+                "y1",
+                subtype="turn_duration",
+                durationMs=1500,
+                pendingBackgroundAgentCount=2,
+            ),
+            record("system", "y2", subtype="compact_boundary"),
+        ],
+    )
+    (turn,) = parse(source, "turn.finished")
+    assert turn.attrs == {"vigil.duration_ms": 1500, "vigil.pending_background": 2}
+    (compacted,) = parse(source, "context.compacted")
+    assert compacted.attrs == {}
+    assert compacted.observed_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    assert (compacted.source, compacted.harness) == ("transcript", "claude-code")
+
+
+def test_a_record_without_a_time_or_uuid(tmp_path: Path) -> None:
+    bare = {"type": "system", "subtype": "compact_boundary"}
+    source = handmade_source(tmp_path, lines=[bare])
+    os.utime(source.path, (0, 1_000_000))
+    (first,) = parse(source, "context.compacted")
+    assert first.observed_at == datetime.fromtimestamp(1_000_000, UTC)
+
+    later = {**bare, "timestamp": "2026-11-20T11:00:00+01:00"}
+    source = handmade_source(tmp_path, lines=[later, bare])
+    one, two = parse(source, "context.compacted")
+    assert two.observed_at == one.observed_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    assert one.id != two.id  # "@<byte offset>" keys
+
+
+def test_mcp_tool_names_are_hashed(tmp_path: Path) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[assistant_record(uuid="u1", tool_use=("t1", "mcp__private-server__do_thing"))],
+    )
+    (tool,) = parse(source, "tool.started")
+    assert re.fullmatch(r"mcp__[0-9a-f]{8}", str(tool.attrs["gen_ai.tool.name"]))
+    assert tool.attrs["vigil.tool.kind"] == "other"
+
+
+@pytest.mark.parametrize(
+    ("kind", "names"),
+    [
+        ("read", ["Read", "NotebookRead"]),
+        ("edit", ["Edit", "Write", "NotebookEdit"]),
+        ("execute", ["Bash"]),
+        ("search", ["Grep", "Glob", "ToolSearch"]),
+        ("fetch", ["WebFetch", "WebSearch"]),
+        ("agent", ["Agent", "Task", "Workflow"]),
+        ("other", ["Skill", "mcp__server__tool"]),
+    ],
+)
+def test_tool_kind(kind: str, names: list[str]) -> None:
+    assert {tool_kind(name) for name in names} == {kind}
+
+
+def test_a_forks_copies_emit_nothing_and_a_shared_call_has_one_id(tmp_path: Path) -> None:
+    usage = {"input_tokens": 5, "output_tokens": 7}
+    original = handmade_source(
+        tmp_path / "a",
+        session="s-orig",
+        lines=[
+            assistant_record(uuid="u1", message_id="m1", tool_use=("t1", "Read"), usage=usage),
+            tool_result_record(uuid="u2", call_id="t1"),
+        ],
+    )
+    fork = handmade_source(
+        tmp_path / "b",
+        session="s-fork",
+        lines=[
+            assistant_record(
+                uuid="u1",
+                message_id="m1",
+                tool_use=("t1", "Read"),
+                usage=usage,
+                request_session="s-orig",
+            ),
+            tool_result_record(uuid="u2", call_id="t1"),
+            assistant_record(uuid="u3", message_id="m2", tool_use=("t2", "Grep")),
+        ],
+    )
+    first = parse_source(original, 0, machine="desk").events
+    second = parse_source(fork, 0, machine="desk").events
+    assert [e.attrs.get("gen_ai.tool.call.id") for e in second if e.name == "tool.started"] == [
+        "t2"
+    ]
+    assert not [e for e in second if e.name == "usage.recorded"]
+    finished = {e.id for e in first if e.name == "tool.finished"}
+    assert finished == {e.id for e in second if e.name == "tool.finished"}
+
+
+def test_unknown_record_types_are_counted_by_name(tmp_path: Path) -> None:
+    source = handmade_source(tmp_path, lines=['{"type":"brand-new","uuid":"u9"}', "not json"])
+    drift = parse_source(source, 0, machine="desk").drift
+    assert drift == Counter({"unknown_record:brand-new": 1, "bad_line": 1})
+
+
+def test_hostile_values_cost_a_field_not_the_read(tmp_path: Path) -> None:
+    lone = "\ud800"
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            "[" * 100_000,
+            {"type": lone},
+            {"type": ["x"], "message": 3},
+            record("assistant", lone, message={"id": lone, "usage": [1], "content": 7}),
+            assistant_record(uuid=lone, message_id=lone, usage={"input_tokens": 1}),
+            assistant_record(uuid="u2", tool_use=(lone, f"mcp__{lone}")),
+            tool_result_record(uuid="u3", call_id=lone),
+            record("system", lone, subtype="compact_boundary", timestamp=5, version=lone),
+        ],
+    )
+    parsed = parse_source(source, 0, machine="desk")
+    assert [e.name for e in parsed.events] == [
+        "session.started",
+        "usage.recorded",
+        "tool.started",
+        "tool.finished",
+        "context.compacted",
+    ]
+    for event in parsed.events:
+        assert parse_event(to_wire(event), "desk") == event
+    assert parsed.drift["bad_line"] == 1
+    assert parsed.offset == source.path.stat().st_size
+
+
+def test_a_file_name_that_is_not_text_is_made_safe(tmp_path: Path) -> None:
+    project = tmp_path / "projects" / "p"
+    project.mkdir(parents=True)
+    path = project / os.fsdecode(b"bad\xff.jsonl")
+    path.write_text(json.dumps(record("user", "u1", message={"content": "hi"})) + "\n")
+    (source,) = discover(tmp_path)
+    (started,) = parse_source(source, 0, machine="desk").events
+    for value in (source.key, started.session, started.run):
+        value.encode()
+
+
+def test_finish_event(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    (sub,) = [s for s in discover(claude_home) if s.kind == "subagent"]
+    at = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
+    event = finish_event(sub, machine="desk", at=at)
+    assert (event.name, event.source, event.observed_at) == ("agent.finished", "meta", at)
+    assert (event.run, event.parent_run) == (sub.run, SUBAGENT_SESSION)
+    assert event.id == finish_event(sub, machine="desk", at=datetime.now(UTC)).id
