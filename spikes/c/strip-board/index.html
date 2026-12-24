@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vigil fleet</title>
+<link rel="stylesheet" href="board.css">
+</head>
+<body>
+<header class="top">
+  <h1>vigil fleet</h1>
+  <p class="clock"><span id="clock"></span> <span id="mode"></span></p>
+  <ul class="machines" id="machines" aria-label="Machines"></ul>
+</header>
+<nav class="tally" id="tally" aria-label="Bays"></nav>
+<main id="board"></main>
+<p class="sr" id="announce" aria-live="polite"></p>
+<section class="replay" aria-label="Replay">
+  <div class="track">
+    <div class="marks" id="marks" aria-hidden="true"></div>
+    <input id="scrub" type="range" min="0" max="10800" step="1" aria-label="Time shown">
+  </div>
+  <div class="keys">
+    <button type="button" id="prev">Previous move</button>
+    <button type="button" id="play">Play</button>
+    <button type="button" id="next">Next move</button>
+    <button type="button" id="now">Now</button>
+  </div>
+</section>
+<script src="fixture.js"></script>
+<script src="layout.js"></script>
+<script src="board.js"></script>
+</body>
+</html>

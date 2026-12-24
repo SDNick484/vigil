@@ -1,0 +1,7 @@
+{
+  "enabled": true,
+  "harnesses": ["antigravity"],
+  "max_minutes": 10,
+  "approval_timeout_seconds": 120,
+  "commands": ["ls", "python3 -m unittest", "git status", "git diff", "git log", "git add", "git commit"]
+}

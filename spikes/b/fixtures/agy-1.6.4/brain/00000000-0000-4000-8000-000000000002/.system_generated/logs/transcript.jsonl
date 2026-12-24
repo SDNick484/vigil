@@ -1,0 +1,2 @@
+{"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": "2026-12-24T06:25:14Z", "content": "<removed>"}
+{"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-24T06:25:14Z", "model": "gemini-4-neon-high", "input_tokens": 12176, "cache_read_tokens": 0, "output_tokens": 134, "tool_calls": [{"name": "run_command", "args": {"CommandLine": "<removed>", "WaitMsBeforeAsync": "<removed>", "toolSummary": "<removed>"}}]}

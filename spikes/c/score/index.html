@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vigil fleet: score</title>
+<link rel="stylesheet" href="score.css">
+</head>
+<body>
+<header>
+  <div class="clock">
+    <time id="clock"></time>
+    <p id="counts"></p>
+  </div>
+  <section class="needs" aria-labelledby="needs-h">
+    <h1 id="needs-h">Needs you</h1>
+    <ul id="needs"></ul>
+  </section>
+  <div class="controls">
+    <div class="spans" role="group" aria-label="Time shown">
+      <button type="button" data-span="15">15 min</button>
+      <button type="button" data-span="45">45 min</button>
+      <button type="button" data-span="180">3 h</button>
+    </div>
+    <button type="button" id="theme"></button>
+  </div>
+</header>
+<main id="score" aria-label="Score"></main>
+<footer>
+  <div class="replay">
+    <button type="button" id="play">Play</button>
+    <div class="scrub" id="scrub">
+      <input type="range" id="range" aria-label="Replay time" step="10">
+    </div>
+  </div>
+  <details id="keybox"><summary>Key</summary><div id="key"></div></details>
+</footer>
+<script src="fixture.js"></script>
+<script src="layout.js"></script>
+<script src="score.js"></script>
+</body>
+</html>

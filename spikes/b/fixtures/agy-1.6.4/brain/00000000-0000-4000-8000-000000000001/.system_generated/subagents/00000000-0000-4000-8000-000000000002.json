@@ -1,0 +1,12 @@
+{
+ "conversationId": "00000000-0000-4000-8000-000000000002",
+ "subagentDescriptor": {
+  "typeName": "self",
+  "role": "<removed>"
+ },
+ "state": "SUBAGENT_STATE_ALIVE",
+ "spawnStepIndex": 10,
+ "workspaceUris": [
+  "<removed>"
+ ]
+}

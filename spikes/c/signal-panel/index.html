@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vigil fleet: signal panel</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="panel.css">
+<script src="fixture.js" defer></script>
+<script src="panel.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <h1>vigil fleet</h1>
+  <p id="summary"></p>
+  <button type="button" id="theme">Dark</button>
+</header>
+
+<section class="needs" aria-labelledby="needs-title">
+  <h2 id="needs-title">Needs you</h2>
+  <ul id="needs"></ul>
+  <p id="needs-none">Nothing right now</p>
+  <p id="announce" class="sr" aria-live="polite"></p>
+</section>
+
+<main class="panel" id="panel" aria-label="Runs, by machine">
+  <svg id="art" aria-hidden="true"></svg>
+  <p id="clock"></p>
+  <ul id="lanes"></ul>
+</main>
+
+<section class="replay" aria-label="Replay">
+  <button type="button" id="play">Play</button>
+  <div class="scrub">
+    <svg id="marks" aria-hidden="true"></svg>
+    <input type="range" id="scrub" step="15" aria-label="Time shown">
+  </div>
+  <output id="shown" for="scrub"></output>
+</section>
+
+<ul class="key" id="key" aria-label="Key"></ul>
+</body>
+</html>
