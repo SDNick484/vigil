@@ -28,6 +28,8 @@ from vigil.claude_cli import (
     live_sessions_or_none,
 )
 from vigil.config import Config, load_config
+from vigil.fleet.feed import FleetFeed
+from vigil.fleet.service import FleetTasks
 from vigil.hub import HubStore
 from vigil.peers import PeerHub
 from vigil.push import HubPusher
@@ -125,6 +127,13 @@ class WebState:
     """Sends this machine's sessions to the hub in `[hub]`; None without `[hub]`."""
     commit: str | None = None
     """The commit the service runs, looked up when it started; None when it is not known."""
+    fleet: Callable[[], sqlite3.Connection] | None = None
+    """Opens the fleet store, `fleet.db` (`vigil.fleet.store`), creating it if needed; None when
+    this vigil keeps none."""
+    feed: FleetFeed = field(default_factory=FleetFeed)
+    """Tells who waits for it that the fleet store has new events."""
+    fleet_tasks: FleetTasks | None = None
+    """The collector and the sender while they run; None on a hub, and with fleet off."""
 
     def reload_config(self) -> None:
         """Re-read the config file (`vigil.paths.config_path`, where `vigil serve` reads it) after

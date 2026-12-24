@@ -318,6 +318,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.access_client_id` | unset | A Cloudflare Access service token's client ID, sent as `CF-Access-Client-Id` (a hub behind Access). Needs `hub.access_secret_file`. |
 | `hub.access_secret_file` | unset | File holding that service token's secret, sent as `CF-Access-Client-Secret`. Same rules as `server.token_file`. |
 | `hub.live_interval` | `900` | Seconds, 60 to 3600, between the push loop's own checks of which sessions are live (`claude agents --json`); a check made for a page in between is used too. |
+| `fleet.enabled` | `false` | Collect content-free events about this machine's Claude Code agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
 
@@ -353,7 +354,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions` | Sessions, newest activity first, one per resume chain (its newest session). |
 | `GET /api/v1/sessions/{id}` | One session plus `chain` (every session of its resume chain, oldest first) and `resume_command`. `{id}` may also be a unique id prefix or the session's exact title. 404 if nothing matches. |
 | `GET /api/v1/projects` | Projects: `project_key`, `label`, `session_count`, `last_activity_at`. |
-| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
+| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). `fleet` (null on a hub, and when `fleet.enabled` is off): `collector_running`, `sender_running` (null without `[hub]`), `last_error` (why the last batch of events failed, or how many of it the hub dropped; null when it went well), `dropped_total` (events the hub has dropped since the service started). |
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice), `error` (why it failed, or a note such as going over the budget) and `verdict` (`efficient` and `summary`, or null for a review without one). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
@@ -362,6 +363,9 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, and `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`). 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
+| `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
 Outside `/api/v1`, `GET /healthz` (or `HEAD`) is for monitors: `{"status": "ok", "commit": "<40 hex
 characters>"}` with `Cache-Control: no-store`, and nothing else. It says that vigil is up and which
@@ -487,7 +491,7 @@ The pages also fetch two HTML fragments: `GET /sessions/{id}/reviews/{rid}` (one
 reloads itself while it runs) and `GET /reviews/{rid}/suggestions/{i}/change` (a file
 suggestion's diff and its Apply form, or the text to copy and why).
 
-On a hub (`mode = "hub"`), machines push their sessions to two more endpoints, outside
+On a hub (`mode = "hub"`), machines push their sessions and events to three more endpoints, outside
 `/api/v1`. Only a `push` credential bound to `{name}` may use them (see Scopes under
 [Remote access](#remote-access)), with no `Origin` header, and `{name}` must be one of the hub's
 `machines`; on a vigil that is not a hub they answer 404.
@@ -508,6 +512,12 @@ On a hub (`mode = "hub"`), machines push their sessions to two more endpoints, o
   whitespace, UTF-8), answers `{"ok": true}` and marks the machine seen when the stored snapshot
   has that digest, else 409 `{"ok": false, "need_snapshot": true}`: the machine then sends the
   whole snapshot.
+- `POST /ingest/{name}/events` stores a batch of the machine's [live view](#live-view-experimental)
+  events: `{"format": 1, "epoch": "<16 hex digits>", "first_seq": <int>, "events": [...]}`, at most
+  500 events and 512 KiB. It answers `{"ok": true, "acked": <int>, "dropped": <int>}`: the last
+  event the hub holds without a gap before it, from which the machine goes on, and how many of
+  these it left out because they did not fit its rules. A malformed envelope, or an event that
+  names another machine, refuses the whole batch (422).
 
 The service only answers requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` (400
 otherwise), which stops other web sites reaching it through DNS rebinding. A POST must carry an
@@ -730,6 +740,42 @@ or the same under a project's `.claude/skills/` for that project only. `vigil an
 package, so it matches the `vigil analyze` it drives: after `vigil upgrade` (or any other upgrade),
 run the second line again to update it.
 
+## Live view (experimental)
+
+`/live` draws the Claude Code agents of the last hours as lines on a time axis: which sessions and
+subagents are running, waiting for you, or idle, and which agent started which. On one machine it
+shows that machine. On a [hub](#hub) it shows every machine that sends its events, and draws one
+that has gone silent as it was when last heard from.
+
+The page shows a stretch of time that ends now. A run that ended is on it when it overlaps that
+time. A run with no end is on it when something happened in it in that time, or when it was last
+reported running or waiting on you, however long ago. An idle or unknown session leaves the page
+once it has been so for longer than that.
+
+It is off by default. To turn it on, add this to the machine's config and restart vigil:
+
+    [fleet]
+    enabled = true
+
+vigil then reads the transcripts and the list of running sessions under the Claude home, which it
+never writes to, and keeps what happened as events in `$XDG_DATA_HOME/vigil/fleet.db`. With `[hub]`
+set as well (see [Push from a machine](#push-from-a-machine)), the events are also sent to the hub,
+and show at `/live` there (`https://hub.example.com/live`, say). **Upgrade the hub before the
+machines:** an older hub does not take events, and a machine keeps its own and tries again, waiting
+up to 5 minutes between tries, until it does. `fleet` in `GET /api/v1/health` says why the last try
+failed.
+
+| Sent to the hub as events | Never in an event |
+| --- | --- |
+| Names (machine, project folder, agent, tool, and model), ids, counts (tokens, for example), kinds, and times | Prompts, replies, commands, file contents, and paths beyond a project's folder name |
+
+That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts,
+is the same with the live view on or off. A project or agent name that holds an invisible
+formatting character (a text direction mark, for example) is left out, and the run is then shown by
+its kind. A tool name that holds one is left out of its event.
+
+Claude Code is the only harness it knows so far: a second one is not supported yet.
+
 ## Remote access
 
 By default vigil only listens on `127.0.0.1` and needs no login. To reach it from your other
@@ -773,7 +819,7 @@ each in its own file and each with a scope:
 | Scope | Allows |
 | --- | --- |
 | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
-| `push` | `PUT /ingest/{name}/sessions` and `POST /ingest/{name}/heartbeat` for its bound `name` only. |
+| `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for its bound `name` only. |
 | `full` | Everything vigil's own pages can do (and, on a hub, browsing its pages). Not ingest. |
 
     [[server.tokens]]
@@ -1155,7 +1201,7 @@ a bearer token is not accepted in its place.
 | Who | Credential | Scope | May |
 | --- | --- | --- | --- |
 | You, in a browser | Access sign-in, email in `server.access.emails` | `full` | Browse the hub's pages: sessions list, session pages, `/api/v1`. Not ingest. |
-| A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions` and `POST /ingest/{name}/heartbeat` for that machine only. |
+| A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for that machine only. |
 | A reader (a dashboard, a script) | Access service token with `scope = "read"`, or a `read` `[[server.tokens]]` token | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
 | A monitor | None (vigil asks for none; what is in front of it may) | none | `GET` and `HEAD` on `/healthz` only. |
 | A program on the hub itself | None: requests from `127.0.0.1` | `full` | Everything but ingest. |

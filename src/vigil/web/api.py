@@ -153,6 +153,18 @@ class HubPushOut(BaseModel):
     last_error: str | None
 
 
+class FleetOut(BaseModel):
+    """How the live view's own work goes: whether the collector and the sender run (`sender_running`
+    is null without `[hub]`), why the last batch of events failed, or that the hub dropped some of
+    it (null when it went well), and how many events the hub has dropped since the service
+    started."""
+
+    collector_running: bool
+    sender_running: bool | None
+    last_error: str | None
+    dropped_total: int
+
+
 class HealthOut(BaseModel):
     status: Literal["ok"]
     mode: Literal["local", "hub"]
@@ -162,6 +174,7 @@ class HealthOut(BaseModel):
     indexed_sessions: int
     last_scan_at: str | None
     hub: HubPushOut | None = None
+    fleet: FleetOut | None = None
 
 
 class ResumeOut(BaseModel):
@@ -420,6 +433,7 @@ def health(request: Request) -> dict[str, object]:
     with connection(request) as conn:
         count = conn.execute("SELECT count(*) FROM sessions").fetchone()[0]
     caps, _ = web.live.get()
+    fleet = web.fleet_tasks
     return {
         "status": "ok",
         "mode": "local",
@@ -429,6 +443,7 @@ def health(request: Request) -> dict[str, object]:
         "indexed_sessions": count,
         "last_scan_at": to_db(web.last_scan_at),
         "hub": _push_status(web),
+        "fleet": None if fleet is None else fleet.status(),
     }
 
 

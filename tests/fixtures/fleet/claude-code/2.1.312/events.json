@@ -1,0 +1,711 @@
+[
+  {
+    "id": "c5bdd0f5d0e270b59ee10fd43c582c99",
+    "name": "session.started",
+    "t": "2026-11-17T10:00:00+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "11111111-1111-4111-8111-111111111111",
+    "run": "11111111-1111-4111-8111-111111111111",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "broken-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "a5733da55348433ba17906c3ca4ee6af",
+    "name": "tool.started",
+    "t": "2026-11-17T10:00:02+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "11111111-1111-4111-8111-111111111111",
+    "run": "11111111-1111-4111-8111-111111111111",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Bash",
+      "gen_ai.tool.call.id": "t1",
+      "vigil.tool.kind": "execute"
+    }
+  },
+  {
+    "id": "02bb4176a38aff624233cc91b518912c",
+    "name": "session.started",
+    "t": "2026-11-17T15:07:10.230000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "run": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "6fefe8d03e058c54426c0dc7a67ce045",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:11.293000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "run": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 7,
+      "gen_ai.usage.cache_read.input_tokens": 11382,
+      "gen_ai.usage.cache_write.input_tokens": 8120
+    }
+  },
+  {
+    "id": "01d2fab58ec095fb9ac159041163dbe6",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:41.034000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "run": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 8,
+      "gen_ai.usage.cache_read.input_tokens": 11382,
+      "gen_ai.usage.cache_write.input_tokens": 8434
+    }
+  },
+  {
+    "id": "509f1e4046790bb848719c8e55b41dd0",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:51.707000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "run": "68e04fa1-b95c-4610-8221-261395d0ca5d",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 7,
+      "gen_ai.usage.cache_read.input_tokens": 15849,
+      "gen_ai.usage.cache_write.input_tokens": 4301
+    }
+  },
+  {
+    "id": "313647e1b58cdf1c72dbbe94ae0a6f7e",
+    "name": "session.started",
+    "t": "2026-11-17T15:08:07.950000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "9ff694df068c2bec1fd13e323d531df7",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:08.985000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 84,
+      "gen_ai.usage.cache_read.input_tokens": 14012,
+      "gen_ai.usage.cache_write.input_tokens": 5560
+    }
+  },
+  {
+    "id": "7e9923e5b9eb05bc33709cdc9f5382e3",
+    "name": "tool.started",
+    "t": "2026-11-17T15:08:08.985000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "ToolSearch",
+      "gen_ai.tool.call.id": "toolu_01GXtUn8JztnB9LogHvX7EC4",
+      "vigil.tool.kind": "search"
+    }
+  },
+  {
+    "id": "f60701682cecfff08b296c72bbf542b0",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:08:08.995000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_01GXtUn8JztnB9LogHvX7EC4",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "a1e1d8417ea34a9fb6370d48012f9e6f",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:09.945000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 55,
+      "gen_ai.usage.cache_read.input_tokens": 19572,
+      "gen_ai.usage.cache_write.input_tokens": 241
+    }
+  },
+  {
+    "id": "46b9ad50a0fc19a8b87c98a43f8f2272",
+    "name": "tool.started",
+    "t": "2026-11-17T15:08:09.945000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "mcp__d408c998",
+      "gen_ai.tool.call.id": "toolu_01GgahVEj7d15X92HhU8QwfZ",
+      "vigil.tool.kind": "other"
+    }
+  },
+  {
+    "id": "13e784b85f81b3a9e8c44173137e1609",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:08:09.963000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_01GgahVEj7d15X92HhU8QwfZ",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "4ae27c34c209dfd26f6807dcfa26f95a",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:11.200000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 136,
+      "gen_ai.usage.cache_read.input_tokens": 19813,
+      "gen_ai.usage.cache_write.input_tokens": 118
+    }
+  },
+  {
+    "id": "a14df38741f87063e99bd14f188dbeca",
+    "name": "tool.started",
+    "t": "2026-11-17T15:08:11.200000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Agent",
+      "gen_ai.tool.call.id": "toolu_01PCXfe18C8ttufGoft1swhp",
+      "vigil.tool.kind": "agent"
+    }
+  },
+  {
+    "id": "0c721de4d5996ea04783a1ea95a20323",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:08:11.216000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_01PCXfe18C8ttufGoft1swhp",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "7187daf6ece23270ef066a77e587760d",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:12.173000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 42,
+      "gen_ai.usage.cache_read.input_tokens": 19931,
+      "gen_ai.usage.cache_write.input_tokens": 625
+    }
+  },
+  {
+    "id": "78c57bcf73c038dfe4aea71b366ef98a",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:13.205000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 4,
+      "gen_ai.usage.cache_read.input_tokens": 20556,
+      "gen_ai.usage.cache_write.input_tokens": 613
+    }
+  },
+  {
+    "id": "2d4522103c98399589a90115028ed03b",
+    "name": "agent.started",
+    "t": "2026-11-17T15:08:11.205000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "a6baffeca9ef6541c",
+    "parent_run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.agent.name": "general-purpose",
+      "gen_ai.request.model": "haiku",
+      "vigil.agent.depth": 1,
+      "vigil.run.kind": "subagent"
+    }
+  },
+  {
+    "id": "ee1da71fc26d2aa198ba465cf56cefde",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:12.304000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "run": "a6baffeca9ef6541c",
+    "parent_run": "7bf4d32d-3526-48a2-9532-46c8ec375e87",
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 4,
+      "gen_ai.usage.cache_read.input_tokens": 0,
+      "gen_ai.usage.cache_write.input_tokens": 11537
+    }
+  },
+  {
+    "id": "adeabec1ed2995f405fc89b529771308",
+    "name": "session.started",
+    "t": "2026-11-17T15:07:10.230000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "run": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "6fefe8d03e058c54426c0dc7a67ce045",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:11.293000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "run": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 7,
+      "gen_ai.usage.cache_read.input_tokens": 11382,
+      "gen_ai.usage.cache_write.input_tokens": 8120
+    }
+  },
+  {
+    "id": "01d2fab58ec095fb9ac159041163dbe6",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:41.034000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "run": "7fb815ab-28b5-4123-85d0-64e6fd3b4141",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 8,
+      "gen_ai.usage.cache_read.input_tokens": 11382,
+      "gen_ai.usage.cache_write.input_tokens": 8434
+    }
+  },
+  {
+    "id": "192d2a8156c672a885f88d5c5738d47e",
+    "name": "session.started",
+    "t": "2026-11-17T15:07:52.710000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "90c5a2c13d5b4e9b385fd940ecf23136",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:53.881000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 164,
+      "gen_ai.usage.cache_read.input_tokens": 14012,
+      "gen_ai.usage.cache_write.input_tokens": 5563
+    }
+  },
+  {
+    "id": "afd6a72d73f5fa3dc1d99859eacc2f09",
+    "name": "tool.started",
+    "t": "2026-11-17T15:07:54.073000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Bash",
+      "gen_ai.tool.call.id": "toolu_01E4hFiynwDVSVN1i74kjPya",
+      "vigil.tool.kind": "execute"
+    }
+  },
+  {
+    "id": "b158ceff08b0b1b740f36e33b397f8ea",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:07:54.128000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_01E4hFiynwDVSVN1i74kjPya",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "96a84790a89f43d6fce7c23467c50ed8",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:56.185000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 128,
+      "gen_ai.usage.cache_read.input_tokens": 19575,
+      "gen_ai.usage.cache_write.input_tokens": 224
+    }
+  },
+  {
+    "id": "0fc7a7bc6e6710da69fe504486925a77",
+    "name": "tool.started",
+    "t": "2026-11-17T15:07:56.185000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Read",
+      "gen_ai.tool.call.id": "toolu_019US8UQD19tPAybAGNJrPRc",
+      "vigil.tool.kind": "read"
+    }
+  },
+  {
+    "id": "15402291e29fb8fe10aae5c6f8a52450",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:07:56.203000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_019US8UQD19tPAybAGNJrPRc",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "d525065cdf981a80318bf30501206f2f",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:56.979000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 53,
+      "gen_ai.usage.cache_read.input_tokens": 19799,
+      "gen_ai.usage.cache_write.input_tokens": 200
+    }
+  },
+  {
+    "id": "f09df6e5eee0d9831c77d5a671d1092c",
+    "name": "tool.started",
+    "t": "2026-11-17T15:07:56.979000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Skill",
+      "gen_ai.tool.call.id": "toolu_015naQ6ffUUQo1Y2CfbCx7Vf",
+      "vigil.tool.kind": "other"
+    }
+  },
+  {
+    "id": "340599c6b2d3dfa88e3d6aadc7b56358",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:07:56.991000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_015naQ6ffUUQo1Y2CfbCx7Vf",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "37a8fc16fd7566db8d95d5f8b09b7017",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:00.184000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "run": "c8232e85-1b73-42a7-b6af-192de6b33a26",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 559,
+      "gen_ai.usage.cache_read.input_tokens": 19999,
+      "gen_ai.usage.cache_write.input_tokens": 280
+    }
+  },
+  {
+    "id": "f194de967a83b6f22f115c5ef817a7de",
+    "name": "session.started",
+    "t": "2026-11-17T15:07:41.854000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba",
+    "run": "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "104b71f1a81a2e3058c2030058d778bd",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:07:42.913000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba",
+    "run": "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 6,
+      "gen_ai.usage.cache_read.input_tokens": 14012,
+      "gen_ai.usage.cache_write.input_tokens": 5489
+    }
+  },
+  {
+    "id": "ae5bd4a9d42dda38c0f8c1e89a522f06",
+    "name": "session.started",
+    "t": "2026-11-17T15:08:14.087000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "run": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "vigil.project": "fixture-repo",
+      "vigil.session.origin": "new",
+      "vigil.run.kind": "main"
+    }
+  },
+  {
+    "id": "00b9cf7a97ff0e667b17c5a92d4f5f04",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:16.641000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "run": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 588,
+      "gen_ai.usage.cache_read.input_tokens": 11382,
+      "gen_ai.usage.cache_write.input_tokens": 8948
+    }
+  },
+  {
+    "id": "15ce76f7c812f9af7c3645f814ceb97d",
+    "name": "tool.started",
+    "t": "2026-11-17T15:08:18.806000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "run": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.name": "Write",
+      "gen_ai.tool.call.id": "toolu_01W9MavRAdrPtkSaBpy8ykff",
+      "vigil.tool.kind": "edit"
+    }
+  },
+  {
+    "id": "df13baa1407d41556944465200c051ff",
+    "name": "tool.finished",
+    "t": "2026-11-17T15:08:18.838000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "run": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.tool.call.id": "toolu_01W9MavRAdrPtkSaBpy8ykff",
+      "vigil.tool.status": "completed"
+    }
+  },
+  {
+    "id": "90e26587a4ab439d27645d621c86aa91",
+    "name": "usage.recorded",
+    "t": "2026-11-17T15:08:21.286000+00:00",
+    "harness": "claude-code",
+    "harness_version": "2.1.312",
+    "session": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "run": "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594",
+    "parent_run": null,
+    "source": "transcript",
+    "semconv": "genai-0.1.0",
+    "attrs": {
+      "gen_ai.usage.input_tokens": 2,
+      "gen_ai.usage.output_tokens": 317,
+      "gen_ai.usage.cache_read.input_tokens": 20330,
+      "gen_ai.usage.cache_write.input_tokens": 702
+    }
+  }
+]

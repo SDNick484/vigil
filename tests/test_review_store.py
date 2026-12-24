@@ -203,7 +203,7 @@ def test_migration_0008_old_rows_have_no_verdict(
     path = tmp_path / "old" / "index.db"
     every = db.migrations()
     assert (8, "0008_review_verdict.sql") in [(v, name) for v, name, _ in every]
-    monkeypatch.setattr(db, "migrations", lambda: [m for m in every if m[0] < 8])
+    monkeypatch.setattr(db, "migrations", lambda package: [m for m in every if m[0] < 8])
     conn = connect(path)
     scan(conn, claude_home)
     review_id = insert(conn)
@@ -213,7 +213,7 @@ def test_migration_0008_old_rows_have_no_verdict(
             (json.dumps([asdict(FLAG)]), review_id),
         )
     conn.close()
-    monkeypatch.setattr(db, "migrations", lambda: every)
+    monkeypatch.setattr(db, "migrations", lambda package: every)
     conn = connect(path)
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(reviews)")}

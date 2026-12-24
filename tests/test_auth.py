@@ -128,12 +128,9 @@ def log_in(client: TestClient, origin: str = REMOTE_URL) -> Any:
 def test_non_loopback_without_token_refuses_start(
     vigil_env: VigilEnv,
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    served: list[uvicorn.Server],
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    runs: list[dict[str, Any]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: runs.append(kwargs))
-
     def refused(*argv: str) -> str:
         assert cli.main(["serve", *argv]) == 2
         return capsys.readouterr().err
@@ -158,12 +155,13 @@ def test_non_loopback_without_token_refuses_start(
     # A token file in place but a host that is not an address.
     write_token(token)
     assert "not an IP address" in refused("--host", "localhost")
-    assert runs == []
+    assert served == []
 
     # A good token file: listens where asked, and never trusts forwarding headers.
     assert cli.main(["serve"]) == 0
     assert cli.main(["serve", "--host", "192.0.2.1", "--port", "9000"]) == 0
-    assert [(run["host"], run["port"], run["proxy_headers"]) for run in runs] == [
+    configs = [server.config for server in served]
+    assert [(config.host, config.port, config.proxy_headers) for config in configs] == [
         ("0.0.0.0", 7787, False),
         ("192.0.2.1", 9000, False),
     ]
@@ -686,6 +684,7 @@ def test_scope_matrix(scoped_app: FastAPI, hub_app: FastAPI) -> None:
         if route.path is not None and route.path.startswith("/ingest/")
     ]
     assert sorted(path for path, _ in ingest) == [
+        "/ingest/{name}/events",
         "/ingest/{name}/heartbeat",
         "/ingest/{name}/sessions",
     ]

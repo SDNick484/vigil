@@ -1,8 +1,9 @@
 """The SQLite index: connecting, migrations and timestamp encoding.
 
-Migrations are the files `migrations/NNNN_<name>.sql` in this package, applied in number order,
-each in its own transaction, and recorded in `schema_migrations`. A migration is never edited once
-released; a change is a new file.
+Migrations are the files `migrations/NNNN_<name>.sql` in this package (or in another one, such as
+`vigil.fleet`, which keeps its own database the same way), applied in number order, each in its own
+transaction, and recorded in `schema_migrations`. A migration is never edited once released; a
+change is a new file.
 """
 
 import json
@@ -15,15 +16,16 @@ from pathlib import Path
 _MIGRATION_NAME = re.compile(r"^(\d{4})_[a-z0-9_]+\.sql$")
 
 
-def connect(path: Path) -> sqlite3.Connection:
-    """Open (creating if needed) the index at `path`, bring its schema up to date, and return a
-    connection in WAL mode with `sqlite3.Row` rows and foreign keys enforced.
+def connect(path: Path, package: str = "vigil.index") -> sqlite3.Connection:
+    """Open (creating if needed) the database at `path` (the index, unless `package` names another
+    package's migrations), bring its schema up to date, and return a connection in WAL mode with
+    `sqlite3.Row` rows and foreign keys enforced.
 
     The connection uses the standard library's default transaction handling: use `with conn:` to
     commit a group of writes.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    _migrate(path)
+    _migrate(path, package)
     conn = sqlite3.connect(path, timeout=10)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
@@ -31,10 +33,10 @@ def connect(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def migrations() -> list[tuple[int, str, str]]:
-    """Every bundled migration as `(version, file name, sql)`, in version order."""
+def migrations(package: str = "vigil.index") -> list[tuple[int, str, str]]:
+    """Every migration bundled in `package` as `(version, file name, sql)`, in version order."""
     found: list[tuple[int, str, str]] = []
-    for entry in resources.files("vigil.index").joinpath("migrations").iterdir():
+    for entry in resources.files(package).joinpath("migrations").iterdir():
         match = _MIGRATION_NAME.match(entry.name)
         if match:
             found.append((int(match.group(1)), entry.name, entry.read_text(encoding="utf-8")))
@@ -45,7 +47,7 @@ def migrations() -> list[tuple[int, str, str]]:
     return found
 
 
-def _migrate(path: Path) -> None:
+def _migrate(path: Path, package: str) -> None:
     # A separate autocommit connection, so each migration's BEGIN/COMMIT is ours alone and
     # `executescript` does no implicit transaction handling. BEGIN IMMEDIATE takes the write lock
     # before reading what is applied, so two processes starting together cannot both apply one.
@@ -56,7 +58,12 @@ def _migrate(path: Path) -> None:
             "CREATE TABLE IF NOT EXISTS schema_migrations ("
             "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
         )
-        for version, name, sql in migrations():
+        # Read without a lock first, so that opening an up-to-date database writes nothing and does
+        # not wait for one that does.
+        applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
+        for version, name, sql in migrations(package):
+            if version in applied:
+                continue
             conn.execute("BEGIN IMMEDIATE")
             try:
                 done = conn.execute(

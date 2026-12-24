@@ -572,3 +572,169 @@ def analysis_home(claude_home: Path) -> Path:
     shutil.copytree(ANALYSIS_FIXTURES, folder, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     freeze_tree(claude_home)
     return folder
+
+
+# Fleet events (fleet walking skeleton, Task 1).
+from collections.abc import Mapping  # noqa: E402
+
+from vigil.fleet.events import AttrValue, Event, event_id  # noqa: E402
+
+
+def make_event(
+    *,
+    name: str = "tool.started",
+    attrs: Mapping[str, AttrValue] | None = None,
+    at: datetime = T0,
+    record: str = "r1",
+    run: str = "s1",
+    parent_run: str | None = None,
+    machine: str = "desk",
+    session: str = "s1",
+    source: str = "transcript",
+) -> Event:
+    """A placeholder fleet event from Claude Code 2.1.312. Its id comes from the machine, the
+    session and run, `record` and `name`, as an adapter's would."""
+    return Event(
+        id=event_id(machine, "claude-code", session + "/" + run, record, name),
+        name=name,
+        observed_at=at,
+        machine=machine,
+        harness="claude-code",
+        harness_version="2.1.312",
+        session=session,
+        run=run,
+        parent_run=parent_run,
+        source=source,
+        attrs=dict(attrs or {}),
+    )
+
+
+# Fleet store (fleet walking skeleton, Task 2).
+from vigil.fleet.store import open_store  # noqa: E402
+
+
+def state_event(
+    run: str,
+    at: datetime,
+    state: str,
+    *,
+    waiting_on: str | None = None,
+    source: str = "registry",
+    machine: str = "desk",
+) -> Event:
+    """A `session.state_changed` event for the main run `run`, one per state and time."""
+    attrs: dict[str, AttrValue] = {"vigil.state": state}
+    if waiting_on is not None:
+        attrs["vigil.waiting_on"] = waiting_on
+    return make_event(
+        name="session.state_changed",
+        attrs=attrs,
+        at=at,
+        record=f"{state}@{at.isoformat()}",
+        run=run,
+        session=run,
+        machine=machine,
+        source=source,
+    )
+
+
+@pytest.fixture
+def fleet_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """An empty fleet store at `tmp_path / "fleet.db"`."""
+    conn = open_store(tmp_path / "fleet.db")
+    yield conn
+    conn.close()
+
+
+# Fleet outbox and event ingest (fleet walking skeleton, Task 6).
+from vigil.config import HubClientConfig  # noqa: E402
+from vigil.fleet.events import to_wire  # noqa: E402
+from vigil.fleet.outbox import EventSender  # noqa: E402
+from vigil.push import HubPusher  # noqa: E402
+
+
+def batch(
+    first_seq: int = 1, count: int = 1, epoch: str = "e" * 16, at: datetime | None = None
+) -> dict[str, Any]:
+    """The body machine `desk` sends to `POST /ingest/desk/events`: `count` placeholder events
+    numbered from `first_seq`, each a record of its own, at `at` (default: now)."""
+    at = at or datetime.now(UTC)
+    return {
+        "format": 1,
+        "epoch": epoch,
+        "first_seq": first_seq,
+        "events": [
+            to_wire(make_event(record=str(seq), at=at))
+            for seq in range(first_seq, first_seq + count)
+        ],
+    }
+
+
+@pytest.fixture
+def sender_to_hub(tmp_path: Path, hub_transport: HubRelay) -> EventSender:
+    """An `EventSender` for machine `desk` that reaches `hub_app` through `hub_transport`."""
+    token_file = _hub_token(tmp_path, "desk-push-token", PUSH_DESK)
+    config = HubClientConfig(url=HUB_URL, token_file=token_file)
+    return EventSender(HubPusher(config, "desk", transport=hub_transport))
+
+
+class _TokenPusher(HubPusher):
+    """A pusher for `desk` whose credential needs no file."""
+
+    def _credentials(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {PUSH_DESK}"}
+
+
+def pusher_over(transport: httpx.BaseTransport) -> HubPusher:
+    """A `HubPusher` for machine `desk` over `transport`, with no token file."""
+    return _TokenPusher(HubClientConfig(url=HUB_URL), "desk", transport=transport)
+
+
+def pusher_answering(
+    status: int, content: bytes = b"{}", headers: dict[str, str] | None = None
+) -> HubPusher:
+    """A `HubPusher` for machine `desk` whose hub gives every request this answer."""
+    return pusher_over(
+        httpx.MockTransport(lambda _: httpx.Response(status, content=content, headers=headers))
+    )
+
+
+# The live page (fleet walking skeleton, Task 8).
+import uvicorn  # noqa: E402
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[uvicorn.Server]:
+    """The servers `vigil serve` starts, none of which listens: each returns at once, as if it had
+    been told to stop."""
+    servers: list[uvicorn.Server] = []
+
+    def run(self: uvicorn.Server, sockets: Any = None) -> None:
+        self.started = True
+        servers.append(self)
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    return servers
+
+
+from vigil import claude_cli  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_capabilities() -> None:
+    """Forget what an earlier test's fake `claude` could do: every fake says the same version, by
+    which it is remembered."""
+    claude_cli.clear_cache()
+
+
+# The whole fleet, wired (fleet walking skeleton, Task 9).
+@pytest.fixture
+def vigil_env_with_fleet(vigil_env: VigilEnv) -> VigilEnv:
+    """`vigil_env` with `[fleet] enabled = true` in its config. The XDG folders in the environment
+    are those of whichever was set up last, so a test that also has a hub asks for the hub first."""
+    with config_path().open("a") as handle:
+        handle.write("\n[fleet]\nenabled = true\n")
+    return vigil_env
+
+
+from vigil.paths import config_path  # noqa: E402

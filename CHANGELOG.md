@@ -7,12 +7,18 @@ All notable changes to this project are recorded here, in the style of
 ## [Unreleased]
 
 ### Added
+- `scripts/privacy_check.py` and a `privacy` CI job keep private details out of the repository: built-in patterns for LAN addresses, personal mail addresses, and real home directories, plus the owner's own terms from `PRIVACY_LIST`, which a finding names by number only.
 - The Alpine hub can be deployed by [ha-deploy](https://github.com/SDNick484/ha-deploy) in release mode: `deploy/app.toml`, a build script, and a rehearsal with the real deployer in CI (the `release` job).
+- The fleet store (`fleet.db`) and a collector that fills it with content-free events from this machine's Claude Code sessions, off unless `[fleet] enabled = true`.
+- An outbox that sends those events to the hub in `[hub]`, and `POST /ingest/{name}/events` on the hub, which stores them and answers with its cursor.
+- Live view (experimental): the `/live` page, `GET /api/v1/lanes`, `GET /api/v1/fleet/cursor`, and the change stream `GET /api/v1/stream`.
+- `fleet` in `GET /api/v1/health`: whether the collector and the event sender run, why the last batch failed, and how many events the hub dropped.
 
 ### Changed
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
 - `deploy/alpine/install.sh` refuses, and changes nothing, on a host where ha-deploy deploys the hub (`/opt/vigil/current` exists).
 - `/healthz` and `/api/v1/health` report the commit from a `COMMIT` file that also names the repository on a second line, as ha-deploy writes it; the repository is not shown.
+- `vigil serve` ends open streams when it stops, so an open live page does not hold up a restart.
 
 ## [0.2.0] - 2026-12-21
 

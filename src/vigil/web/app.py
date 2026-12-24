@@ -14,10 +14,12 @@ from fastapi import APIRouter, FastAPI
 import vigil
 from vigil.commit import running_commit
 from vigil.config import Config
+from vigil.fleet import service as fleet_service
+from vigil.fleet.store import open_store
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
-from vigil.paths import data_dir, index_path
+from vigil.paths import data_dir, fleet_path, index_path
 from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
@@ -28,6 +30,7 @@ from vigil.web import (
     analysis_pages,
     api,
     auth,
+    fleet,
     healthz,
     hub_pages,
     ingest,
@@ -51,6 +54,7 @@ ROUTERS: list[APIRouter] = [
     analysis_pages.router,
     start_pages.router,
     healthz.router,
+    fleet.router,
 ]
 
 
@@ -85,11 +89,17 @@ def create_app(
     In hub mode (`config.mode == "hub"`) there is no index (`conn_factory` defaults to one that
     raises RuntimeError), no watcher and no review, and nothing runs `claude`; `start_watcher`
     is ignored. The machines' snapshots (`vigil.hub.HubStore`, in the data dir's `hub/`) are
-    read on startup, and when each was last seen is written on shutdown.
+    read on startup, and when each was last seen is written on shutdown. The events they send go
+    into the fleet store (`vigil.fleet.store`), which the first batch creates.
 
     With `config.hub`, this machine's sessions are pushed to that hub while the service runs
     (`vigil.push.run_push_loop`, started after the watcher, whose scans it follows; stopped on
     shutdown); `hub_transport` replaces the network for those requests (tests).
+
+    With `config.fleet.enabled`, a vigil that is not a hub keeps a fleet store of its own, made by
+    the first pass, and collects this machine's events into it while it runs; with `config.hub`
+    too, they are sent to that hub (`vigil.fleet.service`). A hub does neither, whatever the
+    setting says.
     """
     remote = auth.load_auth(config.server, data_dir(), access_transport=access_transport)
     is_hub = config.mode == "hub"
@@ -98,16 +108,22 @@ def create_app(
     web = WebState(config=config, conn_factory=factory, peers=hub, commit=running_commit())
     if is_hub:
         web.hub = HubStore(data_dir() / HUB_DIR, config.machines, config.hub_mode.stale_after)
+    if is_hub or config.fleet.enabled:
+        web.fleet = functools.partial(open_store, fleet_path())
     hub_config = config.hub if not is_hub else None
     if hub_config is not None:
         web.pusher = HubPusher(hub_config, local_machine(config), transport=hub_transport)
     changed: asyncio.Event | None = None
     """Set after each scan while the push loop runs: the snapshot is built again."""
+    fleet_scanned: asyncio.Event | None = None
+    """Set after each scan while the collector runs: it reads what changed."""
 
     def scanned(stats: ScanStats) -> None:
         web.last_scan_at = datetime.now(UTC)
         if changed is not None:
             changed.set()
+        if fleet_scanned is not None:
+            fleet_scanned.set()
 
     def snapshot_now() -> dict[str, Any]:
         conn = factory()
@@ -118,7 +134,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal changed
+        nonlocal changed, fleet_scanned
         if web.hub is not None:
             store = web.hub
             await asyncio.to_thread(store.load)
@@ -150,9 +166,23 @@ def create_app(
                 ),
                 name="vigil-push",
             )
+        if web.fleet is not None:
+            fleet_scanned = asyncio.Event()
+            web.fleet_tasks = fleet_service.start(
+                web.fleet,
+                config.claude_home,
+                local_machine(config),
+                web.feed,
+                fleet_scanned,
+                web.pusher,
+            )
         try:
             yield
         finally:
+            if web.fleet_tasks is not None:
+                await fleet_service.stop(web.feed, web.fleet_tasks)
+                web.fleet_tasks = None
+                fleet_scanned = None
             if pushing is not None:
                 pushing.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

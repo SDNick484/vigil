@@ -37,7 +37,7 @@ def test_ci_runs_weekly_and_by_hand_with_read_only_permissions() -> None:
 
 def test_every_job_has_a_timeout() -> None:
     jobs = _jobs(CI.read_text())
-    assert set(jobs) == {"gate", "ebuild-syntax", "release", "audit"}
+    assert set(jobs) == {"gate", "ebuild-syntax", "release", "audit", "privacy"}
     for name, block in jobs.items():
         assert re.search(r"^    timeout-minutes: \d+$", block, re.MULTILINE), name
 

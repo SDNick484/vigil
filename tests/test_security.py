@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import sqlite3
 from collections.abc import MutableMapping
 from pathlib import Path
@@ -275,25 +276,53 @@ def test_check_bind_address() -> None:
 
 
 def test_serve_refuses_non_loopback(
-    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    vigil_env: VigilEnv, served: list[uvicorn.Server], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    runs: list[dict[str, Any]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: runs.append(kwargs))
     for host in ("0.0.0.0", "192.0.2.1", "::"):
         assert cli.main(["serve", "--host", host]) == 2
         assert f"refusing to listen on {host}" in capsys.readouterr().err
-    assert runs == []
+    assert served == []
 
 
 def test_serve_binds_loopback_on_the_configured_port(
-    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+    vigil_env: VigilEnv, served: list[uvicorn.Server]
 ) -> None:
-    runs: list[dict[str, Any]] = []
-    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: runs.append(kwargs))
     assert cli.main(["serve"]) == 0
     assert cli.main(["serve", "--port", "9000"]) == 0
     expected = [("127.0.0.1", 7787), ("127.0.0.1", 9000)]
-    assert [(run["host"], run["port"]) for run in runs] == expected
+    assert [(server.config.host, server.config.port) for server in served] == expected
+
+
+def test_serve_ends_with_status_3_when_it_could_not_start(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        with pytest.raises(SystemExit) as ended:  # by uvicorn, as with `uvicorn.run`
+            cli.main(["serve", "--port", str(port)])
+    assert ended.value.code == 3
+    # And when the server gives up without a word.
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: None)
+    assert cli.main(["serve"]) == 3
+
+
+def test_ctrl_c_ends_serve_with_status_0(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(self: uvicorn.Server) -> None:
+        self.started = True
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    assert cli.main(["serve"]) == 0
+
+
+def test_serve_limits_how_long_it_waits_for_open_requests(
+    vigil_env: VigilEnv, served: list[uvicorn.Server]
+) -> None:
+    assert cli.main(["serve"]) == 0
+    limit = served[0].config.timeout_graceful_shutdown
+    assert limit is not None and 0 < limit <= 5
 
 
 READ = Grant("read")
@@ -316,6 +345,11 @@ PUSH_LAPTOP = Grant("push", "laptop")
         (PUSH_LAPTOP, "PUT", "/ingest/laptop/sessions", None),
         (PUSH_LAPTOP, "POST", "/ingest/laptop/heartbeat", None),
         (PUSH_LAPTOP, "POST", "/ingest/desk/heartbeat", "needs scope push for desk"),
+        (PUSH_LAPTOP, "POST", "/ingest/laptop/events", None),
+        (PUSH_LAPTOP, "POST", "/ingest/desk/events", "needs scope push for desk"),
+        (PUSH_LAPTOP, "PUT", "/ingest/laptop/events", "needs scope push for laptop"),
+        (PUSH_LAPTOP, "POST", "/ingest/laptop/events/", "needs scope push for laptop"),
+        (PUSH_LAPTOP, "POST", "/ingest/laptop/events/x", "needs scope push for laptop"),
         (PUSH_LAPTOP, "PUT", "/ingest/desk/sessions", "needs scope push for desk"),
         (Grant("push", "desk"), "PUT", "/ingest/laptop/sessions", "needs scope push for laptop"),
         (PUSH_LAPTOP, "POST", "/ingest/laptop/sessions", "needs scope push for laptop"),
@@ -328,6 +362,8 @@ PUSH_LAPTOP = Grant("push", "laptop")
         (PUSH_LAPTOP, "POST", "/sessions/x/resume", "needs scope full"),
         (FULL, "PUT", "/ingest/laptop/sessions", "needs scope push for laptop"),
         (FULL, "POST", "/ingest/laptop/heartbeat", "needs scope push for laptop"),
+        (FULL, "POST", "/ingest/laptop/events", "needs scope push for laptop"),
+        (READ, "POST", "/ingest/laptop/events", "needs scope push for laptop"),
         (FULL, "GET", "/ingest", None),
         (FULL, "POST", "/sessions/x/resume", None),
         (FULL, "GET", "/api/v1/sessions", None),

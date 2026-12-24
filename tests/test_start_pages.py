@@ -550,20 +550,13 @@ def access_logger() -> Iterator[logging.Logger]:
 
 
 def test_serve_drops_the_start_query_from_its_access_log(
-    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch, access_logger: logging.Logger
+    vigil_env: VigilEnv, served: list[uvicorn.Server], access_logger: logging.Logger
 ) -> None:
     from vigil import cli
 
-    seen: list[list[logging.Filter | Any]] = []
-
-    def run(app: Any, **kwargs: Any) -> None:
-        # uvicorn sets up its logging here; the filter must survive that.
-        uvicorn.Config(app, **kwargs)
-        seen.append(list(access_logger.filters))
-
-    monkeypatch.setattr(uvicorn, "run", run)
     assert cli.main(["serve"]) == 0
-    [filters] = seen
-    assert sum(isinstance(item, DropStartQuery) for item in filters) == 1
+    # uvicorn set up its logging when the server was made; the filter survived that.
+    assert len(served) == 1
+    assert sum(isinstance(item, DropStartQuery) for item in access_logger.filters) == 1
     drop_start_queries()  # once only
     assert sum(isinstance(item, DropStartQuery) for item in access_logger.filters) == 1
