@@ -14,6 +14,7 @@ All notable changes to this project are recorded here, in the style of
 - Live view (experimental): the `/live` page, `GET /api/v1/lanes`, `GET /api/v1/fleet/cursor`, and the change stream `GET /api/v1/stream`.
 - `fleet` in `GET /api/v1/health`: whether the collector and the event sender run, why the last batch failed, and how many events the hub dropped.
 - The live view ends a session that leaves Claude Code's list of running sessions, with its unfinished subagents, and shows a run that goes on after its end as one line with a break; a session never seen running is probably idle, and a hub ignores times more than a day ahead of its clock (fleet migration 0004).
+- Format drift: `adapter.drift` events with counts by name, "unverified version" on the live page, a drift check in `vigil doctor`, and `scripts/make_fixture.py`, which turns a transcript into a fixture with no content.
 
 ### Changed
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.

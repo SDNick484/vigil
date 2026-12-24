@@ -1,0 +1,3 @@
+{"type":"user","uuid":"u1","sessionId":"66666666-6666-4666-8666-666666666666","cwd":"/home/user/src/app","version":"2.1.312","timestamp":"2026-11-20T10:00:00.000Z","message":{"role":"user","content":"placeholder"}}
+{"type":"future-record","uuid":"u2","sessionId":"66666666-6666-4666-8666-666666666666","cwd":"/home/user/src/app","version":"2.1.312","timestamp":"2026-11-20T10:00:00.000Z"}
+{"type":"system","subtype":"turn_duration","uuid":"u3","sessionId":"66666666-6666-4666-8666-666666666666","cwd":"/home/user/src/app","version":"2.1.312","timestamp":"2026-11-20T10:00:00.000Z"}

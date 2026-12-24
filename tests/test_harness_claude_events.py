@@ -488,7 +488,7 @@ def test_a_drift_name_holds_nothing_that_an_event_refuses(tmp_path: Path) -> Non
     opening = record("user", "u1", message={"content": "hi"})
     lines = [opening, *({"type": f"new{char}"} for char in ("\u202e", "\u2028", "\x07", "\u00e9"))]
     drift = parse_source(handmade_source(tmp_path, lines=lines), 0, machine="desk").drift
-    assert drift == Counter({"unknown_record:new?": 3, "unknown_record:new\u00e9": 1})
+    assert drift == Counter({"unknown_record:other": 4})
 
 
 def test_hostile_values_cost_a_field_not_the_read(tmp_path: Path) -> None:

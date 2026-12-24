@@ -364,7 +364,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
-| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, and `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`). 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). 404 when `fleet.enabled` is off, except on a hub. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
@@ -786,6 +786,33 @@ it, is sent as `custom-` and 8 hex digits of its hash. A tool name that is not a
 always sent that way, and MCP tool names are always hashed.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
+
+### Format drift
+
+Claude Code's transcript format changes without notice, and vigil passes over what it does not know.
+So that this is seen, it counts such things by name: `unknown_record:<type>`,
+`missing_field:<record>.<field>`, `bad_line`, `bad_id`, and `other` (a record type that is not a
+plain identifier, which is never sent).
+
+- `vigil doctor` reads the transcripts changed in the last 7 days (at most 100 MB, newest first) and
+  shows the installed version, the verified range (2.1.312 to 2.1.325, what the test fixtures
+  cover), and the counts. It does this whether or not the live view is on.
+- The live page shows "unverified version" beside a machine that sent events in its window from a
+  version outside that range. vigil works as it did.
+- With the live view on, the collector sends an `adapter.drift` event for each version when a day
+  (UTC) is over, and when vigil stops, holding names and counts only: at most 20 names, the rest
+  summed under `other`. The events of one day add up. A killed vigil loses its counts.
+
+To record a fixture for a new version, run a short session of your own in a scratch folder with
+nothing private in it (`tests/fixtures/README.md` says how), then, from the checkout:
+
+    .venv/bin/python scripts/make_fixture.py ~/.claude/projects/<folder>/<session id>.jsonl
+
+It only reads the transcript. It writes `tests/fixtures/transcripts/<version>/<id>.jsonl` with every
+prompt, reply, tool input and result, path, branch, and id removed or replaced, and writes nothing
+when `scripts/privacy_check.py` finds something in it. **Read the file before you commit it.** Then
+widen `VERIFIED` in `src/vigil/harness/claude/events.py` to the new version, and run the tests: the
+drift over each version's fixtures must be zero, so teach the adapter any new name first.
 
 ## Remote access
 

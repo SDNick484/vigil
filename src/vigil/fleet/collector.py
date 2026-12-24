@@ -11,16 +11,17 @@ import asyncio
 import contextlib
 import logging
 import os
+import secrets
 import sqlite3
 import stat
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
-from vigil.fleet.events import Event
+from vigil.fleet.events import MAX_DRIFT_NAMES, Event, event_id
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import (
     RunRow,
@@ -38,6 +39,7 @@ from vigil.fleet.store import (
 from vigil.fleet.threads import in_thread
 from vigil.harness.claude.events import (
     HARNESS,
+    OTHER,
     SourceFile,
     discover,
     discover_session,
@@ -122,6 +124,86 @@ class CollectStats:
     events_new: int
     """Events really stored: one that an earlier pass stored is not counted."""
     drift: Counter[str]
+    versioned: Counter[tuple[str | None, str]] = field(default_factory=Counter, compare=False)
+    """`drift` by harness version and name."""
+
+
+DRIFT = "drift"
+"""The session and run of an `adapter.drift` event, which belongs to none."""
+
+
+class DriftTotals:
+    """What the passes of one collector run did not understand, by day (UTC) and harness version.
+
+    A day becomes one `adapter.drift` event for each version once it is over, or when the collector
+    stops. The counts are of this run alone, and no line is read by two runs, so the events of a day
+    add up. Those of a collector that is killed are lost."""
+
+    def __init__(self, machine: str, now: Callable[[], datetime] | None = None) -> None:
+        self._machine = machine
+        self._now = now or (lambda: datetime.now(UTC))
+        self._run = secrets.token_hex(8)
+        self._days: dict[date, Counter[tuple[str | None, str]]] = {}
+
+    def add(self, versioned: Counter[tuple[str | None, str]]) -> None:
+        """Count what a pass found, under today."""
+        if versioned:
+            self._days.setdefault(self._now().date(), Counter()).update(versioned)
+
+    def due(self) -> bool:
+        """Whether a day that is over has counts to send."""
+        today = self._now().date()
+        return any(day != today for day in self._days)
+
+    def flush(self, conn: sqlite3.Connection, *, everything: bool = False) -> None:
+        """Store the events of the days that are over, or of every day, and forget their counts."""
+        now = self._now()
+        for day in [day for day in self._days if everything or day != now.date()]:
+            last = datetime(day.year, day.month, day.day, 23, 59, 59, tzinfo=UTC)
+            append(conn, self._events(day, min(last, now)))
+            del self._days[day]
+
+    def _events(self, day: date, at: datetime) -> list[Event]:
+        versions: dict[str | None, Counter[str]] = {}
+        for (version, name), count in self._days[day].items():
+            versions.setdefault(version, Counter())[name] += count
+        return [
+            Event(
+                id=event_id(
+                    self._machine,
+                    HARNESS,
+                    f"{DRIFT}/{self._run}",
+                    f"{day}/{version or ''}",
+                    "adapter.drift",
+                ),
+                name="adapter.drift",
+                observed_at=at,
+                machine=self._machine,
+                harness=HARNESS,
+                harness_version=version,
+                session=DRIFT,
+                run=DRIFT,
+                parent_run=None,
+                source="transcript",
+                attrs={"vigil.drift.counts": _counts(names)},
+            )
+            for version, names in versions.items()
+        ]
+
+
+def _by_count(item: tuple[str, int]) -> tuple[int, str]:
+    return -item[1], item[0]
+
+
+def _counts(names: Counter[str]) -> str:
+    """The `vigil.drift.counts` of `names`. When there are too many for one event, the ones
+    counted least are summed under `OTHER`."""
+    kept = names
+    if len(names) > MAX_DRIFT_NAMES:
+        ranked = sorted((item for item in names.items() if item[0] != OTHER), key=_by_count)
+        kept = Counter(dict(ranked[: MAX_DRIFT_NAMES - 1]))
+        kept[OTHER] = names.total() - kept.total()
+    return ",".join(f"{name}={count}" for name, count in sorted(kept.items()))
 
 
 def _row_key(key: str, *, finished: bool) -> str:
@@ -159,7 +241,7 @@ def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) 
         key = source.key
     # After the events: a stop between the two only reads the same lines again.
     set_source(conn, key, status.st_size, status.st_mtime_ns, parsed.offset)
-    return CollectStats(1, new, parsed.drift)
+    return CollectStats(1, new, parsed.drift, parsed.versioned)
 
 
 def collect_files(
@@ -178,6 +260,7 @@ def collect_files(
     failures = failures or FailureLog()
     files_read = events_new = 0
     drift: Counter[str] = Counter()
+    versioned: Counter[tuple[str | None, str]] = Counter()
     for source in discover(claude_home) if sources is None else sources:
         try:
             stats = _collect_source(conn, source, machine)
@@ -189,7 +272,8 @@ def collect_files(
         files_read += stats.files_read
         events_new += stats.events_new
         drift += stats.drift
-    return CollectStats(files_read, events_new, drift)
+        versioned += stats.versioned
+    return CollectStats(files_read, events_new, drift, versioned)
 
 
 def _newest(paths: Iterable[Path]) -> Path | None:
@@ -412,6 +496,11 @@ class _Passes:
     """Whether a sweep was started: before that, transcripts may hold more than the store."""
     runs: dict[str, LiveRun] | None = None
     """What was last recorded for each session; None until it was read from the store."""
+    drift: DriftTotals = field(init=False)
+    """What was not understood, not yet sent as events."""
+
+    def __post_init__(self) -> None:
+        self.drift = DriftTotals(self.machine)
 
     def live(self) -> int:
         """One live pass. Returns the store's last `seq`."""
@@ -490,6 +579,7 @@ class _Passes:
             except Exception as error:
                 self.failures.report(f"cannot read {source.key}", error)
             else:
+                self.drift.add(stats.versioned)
                 if stats.files_read:
                     tracked.note_change(now)
                 elif source.finished:
@@ -572,11 +662,18 @@ class _Passes:
                 stats = collect_files(
                     conn, self.claude_home, self.machine, [source], failures=self.failures
                 )
+                self.drift.add(stats.versioned)
                 tracked = self.tracked.get(source.session)
                 if stats.files_read and tracked is not None:
                     # The next live pass will not see that change.
                     tracked.note_change(self.clock())
                     tracked.settled.pop(source.key, None)  # a finished agent that ran again
+            return last_seq(conn)
+
+    def flush_drift(self, *, everything: bool = False) -> int:
+        """Store the drift events that are due (`DriftTotals.flush`). Returns the last `seq`."""
+        with contextlib.closing(self.store()) as conn:
+            self.drift.flush(conn, everything=everything)
             return last_seq(conn)
 
 
@@ -597,6 +694,9 @@ async def run(
     When it is set again within `sweep_gap` seconds of a sweep that did, it stays set until then.
     A sweep whose files cannot be listed is tried again after `sweep_gap` seconds, and what was
     known before it stays, `scanned` included.
+
+    What the passes did not understand is stored as `adapter.drift` events (`DriftTotals`) when its
+    day is over, and when this is cancelled.
 
     `store` opens the fleet store, and is called in worker threads. `feed` gets the store's last
     `seq` when it moves. `clock` tells the seconds that pace the loop.
@@ -635,6 +735,11 @@ async def run(
                 except Exception as error:
                     failures.report("a live pass failed", error)
                 next_live = clock() + live_every
+                if passes.drift.due():
+                    try:
+                        feed.publish(await in_thread(passes.flush_drift))
+                    except Exception as error:
+                        failures.report("cannot store drift", error)
             elif passes.pending and clock() >= next_slice:
                 try:
                     feed.publish(await in_thread(passes.sweep_slice))
@@ -646,6 +751,11 @@ async def run(
             else:
                 await asyncio.sleep(max(0.0, next_live - clock()))
     finally:
+        # No pass is under way: `in_thread` waits for its thread.
+        try:
+            passes.flush_drift(everything=True)
+        except Exception as error:
+            failures.report("cannot store drift", error)
         if listing is not None:
             # It holds no connection, so its thread is left to end by itself.
             listing.cancel()
