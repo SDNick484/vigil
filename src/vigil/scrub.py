@@ -104,7 +104,7 @@ def _home_patterns(home: str) -> list[re.Pattern[str]]:
         return []  # no home, or `/`
     encoded = re.sub(r"[^A-Za-z0-9]", "-", home)
     return [
-        # Not inside a longer path or name: under `/srv`, or with `-old` after it, is another folder.
+        # Not inside a longer path or name: under `/srv`, or with `-old` after it, is elsewhere.
         re.compile(rf"(?<![A-Za-z0-9_.~-]){re.escape(home)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"),
         # Only as a path component: `/root` must not turn "non-root" into "non~".
         re.compile(rf"(?<=/){re.escape(encoded)}(?![A-Za-z0-9])"),
