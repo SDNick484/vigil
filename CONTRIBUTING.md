@@ -43,5 +43,7 @@ Rules of the road:
   or terminal; use the `fake_bin` fixture, which puts recording fakes on `PATH`.
 - The repository is public: no real names, home paths, hostnames, emails, tokens or session
   content in any committed file, fixtures included. Use placeholders.
+  `python scripts/privacy_check.py` checks the tree (`--staged` what you are about to commit,
+  `--range main..HEAD` a branch and its commits); CI runs it as the `privacy` job.
 
 See `CLAUDE.md` for the full constraints and the places where new code is appended.

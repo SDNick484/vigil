@@ -28,6 +28,31 @@ jobs:
       - run: pip install -e .[dev]
       - run: ruff check . && ruff format --check . && mypy && pytest
 
+  privacy:
+    # The repository is public. Built-in patterns (LAN addresses, personal mail addresses, real
+    # home directories) always run; the PRIVACY_LIST secret adds the owner's own terms where it
+    # is available (not on a fork's pull request). A finding names a term by its number only, so
+    # this log never shows the list. A pull request's commits are checked too: what they add,
+    # their messages, and that they carry a noreply address.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: "3.14"
+      - run: python scripts/privacy_check.py
+        env:
+          PRIVACY_LIST: ${{ secrets.PRIVACY_LIST }}
+      - if: github.event_name == 'pull_request'
+        run: python scripts/privacy_check.py --range "origin/$BASE_REF..$HEAD_SHA"
+        env:
+          PRIVACY_LIST: ${{ secrets.PRIVACY_LIST }}
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+
   ebuild-syntax:
     # A full pkgcheck run needs a gentoo/stage3 container with the Portage tree synced and
     # pkgcheck emerged, which takes far longer than a few minutes, so CI only checks syntax.

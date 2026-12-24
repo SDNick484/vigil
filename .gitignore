@@ -10,3 +10,5 @@ dist/
 .venv/
 .queue/
 .superpowers/
+.claude/worktrees/
+.privacy-list
