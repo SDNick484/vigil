@@ -148,6 +148,35 @@ def test_discover_session_finds_one_sessions_files(claude_home: Path) -> None:
     assert discover_session(claude_home, project, "no-such-session") == []
 
 
+def test_discover_session_leaves_out_what_it_is_told_to(
+    claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = install_fixture_transcripts(claude_home) / FIXTURE_PROJECT_DIR
+    main, agent = discover_session(claude_home, project, SUBAGENT_SESSION)
+    touched: list[str] = []
+    is_file = Path.is_file
+
+    def record_is_file(path: Path) -> bool:
+        touched.append(path.name)
+        return is_file(path)
+
+    monkeypatch.setattr(Path, "is_file", record_is_file)
+    assert discover_session(claude_home, project, SUBAGENT_SESSION, skip={agent.key}) == [main]
+    assert touched == [main.path.name]
+    # Only agents are left out.
+    assert main in discover_session(claude_home, project, SUBAGENT_SESSION, skip={main.key})
+
+
+def test_the_id_key_does_not_name_the_folder(claude_home: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    sources = [s for s in discover(claude_home) if s.session == SUBAGENT_SESSION]
+    (agent,) = [s for s in sources if s.kind == "subagent"]
+    assert {s.id_key for s in sources} == {
+        f"main/{SUBAGENT_SESSION}",
+        f"agent/{SUBAGENT_SESSION}/{agent.run}",
+    }
+
+
 def test_parse_matches_the_golden_file(claude_home: Path) -> None:
     install_fixture_transcripts(claude_home)
     freeze_tree(claude_home)

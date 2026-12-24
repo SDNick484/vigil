@@ -8,14 +8,17 @@ says so (`requestSessionId`) and emits nothing. A copied `user` record is not ma
 of usage and tool events come from the message id or call id alone: the same call seen in two
 files is one event. What remains: a copied tool result whose original file is gone is counted for
 the fork, and copied `system` records emit `turn.finished` and `context.compacted` again under the
-fork's key."""
+fork's key.
+
+The ids of the other events come from the session and run, never from the project folder: a
+transcript moves to another one when its session enters a worktree, and is then read again."""
 
 import hashlib
 import json
 import os
 import unicodedata
 from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
@@ -93,7 +96,7 @@ attributes before cleaning."""
 class SourceFile:
     """One transcript file and what is known of its run without reading it."""
 
-    key: str  # path relative to the Claude home, the stable source identity
+    key: str  # path relative to the Claude home: what is read, and changes when the file moves
     path: Path
     session: str
     run: str  # the session id for a main transcript, else the agent id
@@ -103,6 +106,13 @@ class SourceFile:
     model: str | None
     depth: int
     finished: bool  # meta "finished", for a subagent
+
+    @property
+    def id_key(self) -> str:
+        """What the ids of this source's own events are made from, wherever the file is."""
+        if self.kind == "main":
+            return f"main/{self.session}"
+        return f"agent/{self.session}/{self.run}"
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,9 +179,12 @@ def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: s
     )
 
 
-def discover_session(claude_home: Path, project_dir: Path, session: str) -> list[SourceFile]:
+def discover_session(
+    claude_home: Path, project_dir: Path, session: str, *, skip: Collection[str] = ()
+) -> list[SourceFile]:
     """The sources of one session in `project_dir`: its main transcript and its agents' files.
-    The ids come from file names, and a file whose name is not one is skipped."""
+    The ids come from file names, and a file whose name is not one is skipped. An agent's file
+    whose key (`SourceFile.key`) is in `skip` is left out, untouched but for the listing."""
     if _id(session) is None:
         return []
     sources: list[SourceFile] = []
@@ -194,6 +207,8 @@ def discover_session(claude_home: Path, project_dir: Path, session: str) -> list
     subagents = project_dir / session / "subagents"
     for pattern, kind in _AGENT_FILES:
         for path in sorted(subagents.glob(pattern)):
+            if skip and _relative_key(claude_home, path) in skip:
+                continue
             run = _id(path.stem.removeprefix("agent-"))
             if run is not None and path.is_file():
                 sources.append(_agent_source(claude_home, path, session, run, kind))
@@ -387,7 +402,7 @@ def _event(
     origin: str,
     attrs: Mapping[str, object],
 ) -> Event:
-    source_key = "" if name in _SHARED_NAMES else source.key
+    source_key = "" if name in _SHARED_NAMES else source.id_key
     return Event(
         id=event_id(machine, HARNESS, source_key, _utf8(record_key), name),
         name=name,

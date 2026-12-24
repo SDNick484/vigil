@@ -15,7 +15,7 @@ import sqlite3
 import stat
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -48,6 +48,8 @@ LOOKUP_MOST = 60.0
 """The most seconds between two lookups for one session."""
 DISCOVER_EVERY = 30.0
 """The most seconds a live session's files are taken from memory before they are listed again."""
+CHANGED_EVERY = 1.0
+"""The least time (s) between two such listings made because one of the files changed."""
 FOLDERS_EVERY = 5.0
 """The least time (s) between two listings of `projects/` made for lookups that missed."""
 LOG_EVERY = 60.0
@@ -181,15 +183,19 @@ def session_folders(sources: Iterable[SourceFile]) -> dict[str, Path]:
 
 
 def live_sources(
-    claude_home: Path, folders: Mapping[str, Path], sessions: Iterable[str]
+    claude_home: Path,
+    folders: Mapping[str, Path],
+    sessions: Iterable[str],
+    *,
+    skip: Collection[str] = (),
 ) -> tuple[list[SourceFile], set[str]]:
-    """The sources of `sessions`, and those of `sessions` whose main transcript is not where
-    `folders` says, or whose folder is not in it."""
+    """The sources of `sessions`, less the agents whose key is in `skip`, and those of `sessions`
+    whose main transcript is not where `folders` says, or whose folder is not in it."""
     sources: list[SourceFile] = []
     missing: set[str] = set()
     for session in sessions:
         folder = folders.get(session)
-        found = [] if folder is None else discover_session(claude_home, folder, session)
+        found = [] if folder is None else discover_session(claude_home, folder, session, skip=skip)
         if any(source.kind == "main" for source in found):
             sources += found
         else:
@@ -259,16 +265,15 @@ class _Listing:
 
 @dataclass(slots=True)
 class _Tracked:
-    """A live session's files, as last listed. Listing them opens every agent's meta file, so it
-    is not done on every pass."""
+    """A live session's files, as last listed. Listing them opens the meta file of every agent
+    that is not settled, so it is not done on every pass."""
 
     folder: Path
     sources: list[SourceFile]
-    due: float
-    """When to list them again at the latest."""
+    listed_at: float
     settled: set[str]
     """The finished agents, by key, that were found unchanged since they were read. Live passes
-    leave them alone; a sweep still looks at them."""
+    leave them alone, until a sweep reads something new in one."""
     changed: bool = False
     """Whether something new was read: a new agent is announced by a line of its parent."""
 
@@ -329,21 +334,17 @@ class _Passes:
         now = self.clock()
         folder = self.folders.get(session)
         tracked = self.tracked.get(session)
-        if (
-            folder is None
-            or tracked is None
-            or tracked.changed
-            or tracked.folder != folder
-            or now >= tracked.due
+        if tracked is not None and tracked.folder != folder:
+            tracked = None
+        if tracked is None or now >= tracked.listed_at + (
+            CHANGED_EVERY if tracked.changed else DISCOVER_EVERY
         ):
-            sources, missing = live_sources(self.claude_home, self.folders, [session])
+            settled = set() if tracked is None else tracked.settled
+            sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
             if folder is None or missing:
                 self._forget(session)
                 return False
-            settled = set() if tracked is None else tracked.settled
-            # One that is not finished now may be running again.
-            settled &= {source.key for source in sources if source.finished}
-            tracked = _Tracked(folder, sources, now + DISCOVER_EVERY, settled)
+            tracked = _Tracked(folder, sources, now, settled)
             self.tracked[session] = tracked
         for source in tracked.sources:
             if source.key in tracked.settled:
@@ -424,6 +425,7 @@ class _Passes:
                 tracked = self.tracked.get(source.session)
                 if stats.files_read and tracked is not None:
                     tracked.changed = True  # the next live pass will not see that change
+                    tracked.settled.discard(source.key)  # a finished agent that ran again
             return last_seq(conn)
 
 

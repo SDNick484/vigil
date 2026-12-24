@@ -1,6 +1,6 @@
 [
   {
-    "id": "d1810b3849da8d388a4bde06c43c1d53",
+    "id": "c5bdd0f5d0e270b59ee10fd43c582c99",
     "name": "session.started",
     "t": "2026-11-17T10:00:00+00:00",
     "harness": "claude-code",
@@ -34,7 +34,7 @@
     }
   },
   {
-    "id": "47f6b5bf10d930a5aec5cc887664b145",
+    "id": "02bb4176a38aff624233cc91b518912c",
     "name": "session.started",
     "t": "2026-11-17T15:07:10.230000+00:00",
     "harness": "claude-code",
@@ -105,7 +105,7 @@
     }
   },
   {
-    "id": "006541d076b2d5704b69a9bffa465f47",
+    "id": "313647e1b58cdf1c72dbbe94ae0a6f7e",
     "name": "session.started",
     "t": "2026-11-17T15:08:07.950000+00:00",
     "harness": "claude-code",
@@ -311,7 +311,7 @@
     }
   },
   {
-    "id": "f906835c4f27d88675cc715c248cd75f",
+    "id": "2d4522103c98399589a90115028ed03b",
     "name": "agent.started",
     "t": "2026-11-17T15:08:11.205000+00:00",
     "harness": "claude-code",
@@ -347,7 +347,7 @@
     }
   },
   {
-    "id": "13f9e5aa852ccc67793cafb5159a9fbd",
+    "id": "adeabec1ed2995f405fc89b529771308",
     "name": "session.started",
     "t": "2026-11-17T15:07:10.230000+00:00",
     "harness": "claude-code",
@@ -400,7 +400,7 @@
     }
   },
   {
-    "id": "6cd9c63f7cbd20509ed85f0798af9390",
+    "id": "192d2a8156c672a885f88d5c5738d47e",
     "name": "session.started",
     "t": "2026-11-17T15:07:52.710000+00:00",
     "harness": "claude-code",
@@ -588,7 +588,7 @@
     }
   },
   {
-    "id": "a9172685867df51713a10304fd4bff27",
+    "id": "f194de967a83b6f22f115c5ef817a7de",
     "name": "session.started",
     "t": "2026-11-17T15:07:41.854000+00:00",
     "harness": "claude-code",
@@ -623,7 +623,7 @@
     }
   },
   {
-    "id": "11100c8878038d4b376a53620904e184",
+    "id": "ae5bd4a9d42dda38c0f8c1e89a522f06",
     "name": "session.started",
     "t": "2026-11-17T15:08:14.087000+00:00",
     "harness": "claude-code",

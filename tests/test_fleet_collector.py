@@ -256,6 +256,39 @@ def test_reading_only_given_sources_leaves_the_rest(
     assert collect_files(fleet_db, claude_home, "desk").files_read > 1
 
 
+def test_a_transcript_that_moved_adds_no_event(
+    fleet_db: sqlite3.Connection, claude_home: Path
+) -> None:
+    path = install_one_transcript(claude_home, lines=3)
+    with path.open("ab") as handle:
+        handle.write(_line("system", "u-turn", subtype="turn_duration", durationMs=5))
+        handle.write(_line("system", "u-compact", subtype="compact_boundary"))
+    install_agents(path, 2)
+    assert collect_files(fleet_db, claude_home, "desk").files_read == 3
+    before = last_seq(fleet_db)
+    assert count(fleet_db, "turn.finished") == count(fleet_db, "context.compacted") == 1
+    path.parent.rename(path.parent.with_name("-home-user-src-app-worktree"))
+    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(3, 0, Counter())
+    assert last_seq(fleet_db) == before
+
+
+def test_a_fork_gets_events_of_its_own(fleet_db: sqlite3.Connection, claude_home: Path) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    with path.open("ab") as handle:
+        handle.write(_line("system", "u-turn", subtype="turn_duration", durationMs=5))
+    collect_files(fleet_db, claude_home, "desk")
+    path.with_name("s-fork.jsonl").write_bytes(path.read_bytes())
+    collect_files(fleet_db, claude_home, "desk")
+    rows = fleet_db.execute(
+        "SELECT session, name FROM events WHERE name != 'tool.started' ORDER BY session, name"
+    )
+    assert [tuple(row) for row in rows] == [
+        (session, name)
+        for session in (SESSION, "s-fork")
+        for name in ("session.started", "turn.finished")
+    ]
+
+
 # One pass over the registry.
 
 
@@ -625,11 +658,19 @@ class Stepped:
         with closing(open_store(self.db)) as conn:
             return count(conn, name)
 
-    def until(self, end: float) -> None:
-        """One live pass a second, up to `end`."""
+    def until(self, end: float, step: float = 1, each: Callable[[], None] | None = None) -> None:
+        """One live pass every `step` seconds, up to `end`, and `each` before every pass."""
         while self.now < end:
-            self.now += 1
+            self.now += step
+            if each is not None:
+                each()
             self.passes.live()
+
+    def sweep(self) -> None:
+        """One whole sweep."""
+        self.passes.start_sweep(self.passes.list_sources())
+        while self.passes.pending:
+            self.passes.sweep_slice()
 
 
 @pytest.fixture
@@ -764,7 +805,42 @@ def test_a_finished_agent_that_runs_again_is_read(stepped: Stepped, claude_home:
     append_tool_call(agent, "again", "Read")
     append_tool_call(main, "t9", "Agent")
     stepped.until(6)
+    assert stepped.count("tool.started") == 3  # live passes leave a finished agent alone
+    stepped.sweep()
     assert stepped.count("tool.started") == 4
+    stepped.until(7)
+    append_tool_call(agent, "and-again", "Read")
+    stepped.until(8)  # and follow it once a sweep saw it run
+    assert stepped.count("tool.started") == 5
+
+
+def test_a_writing_session_opens_no_meta_file_of_a_finished_agent(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    install_agents(main, 300)
+    install_agents(main, 2, finished=False)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    lines = 0
+
+    def write() -> None:
+        nonlocal lines
+        lines += 1
+        append_tool_call(main, f"more{lines}", "Read")
+
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(8, step=0.5, each=write)
+        install_agents(main, 3, finished=False)  # the third is new
+        stepped.until(9, step=0.5, each=write)
+        assert stepped.count("agent.started") == 303
+        stepped.until(13, step=0.5, each=write)
+    assert stepped.count("tool.started") == 1 + 303 + 20
+    opened = Counter(Path(path).name for path in calls.opens if path.endswith(".meta.json"))
+    assert set(opened) == {f"agent-open{number}.meta.json" for number in range(3)}
+    assert max(opened.values()) <= 11
+    assert not [path for path in calls.stats if "agent-done" in path]
 
 
 def test_a_live_session_that_moves_is_followed(
