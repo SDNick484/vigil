@@ -17,12 +17,15 @@ from collections import Counter
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import IO, Any
 
 from vigil.fleet.events import Event, clean_attrs, event_id
 
 HARNESS = "claude-code"
+HEAD = 200
+"""Lines of a main transcript searched for a `cwd`: it opens with state records that have none."""
 
 # The record types counted by name in transcripts of Claude Code 2.1.304 to 2.1.355.
 _KNOWN_TYPES = frozenset(
@@ -245,8 +248,25 @@ def _project_cwd(source: SourceFile, record: _Record) -> str | None:
     return cwd if isinstance(cwd, str) and not _is_copy(source, record) else None
 
 
-def _started_before(handle: IO[bytes], offset: int) -> bool:
-    """True when an earlier read, up to `offset`, held a record, so it emitted the run's start."""
+def _opening(source: SourceFile, handle: IO[bytes]) -> tuple[int | None, str | None] | None:
+    """Where a main transcript's `session.started` is taken from, as the record's byte offset and
+    `cwd`: the first record with one in the first `HEAD` lines, else the first record. None when
+    the file is still too short to tell. It depends on the file alone, not on how it is read."""
+    first: int | None = None
+    lines = 0
+    for start, _, record in islice(_lines(handle, 0), HEAD):
+        lines += 1
+        if record is None:
+            continue
+        if (cwd := _project_cwd(source, record)) is not None:
+            return start, cwd
+        if first is None:
+            first = start
+    return (first, None) if lines == HEAD else None
+
+
+def _held_record(handle: IO[bytes], offset: int) -> bool:
+    """True when an earlier read, up to `offset`, held a record."""
     for start, _, record in _lines(handle, 0):
         if start >= offset:
             break
@@ -405,18 +425,25 @@ def _record_event(
 def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
     """The events in the complete lines of `source` from byte `offset`.
 
-    The read that holds a file's first record emits the run's start. A main transcript opens with
-    state records that have no `cwd`, so its `session.started` is taken from the first record of
-    that read that has one, else from the first record, with no project."""
+    A main transcript read from 0 that is too short to say where it started (`_opening`) is left
+    unread: no events and offset 0, so the next pass reads the same bytes again. A read from
+    above 0 never emits `session.started`. A subagent's start comes with the read that holds its
+    first record."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
     counted: set[str] = set()
     last: datetime | None = None
-    opening: Event | None = None  # a session.started with no project, until a `cwd` is seen
     end = offset
     with source.path.open("rb") as handle:
         modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC)
-        started = offset > 0 and _started_before(handle, offset)
+        opening: tuple[int | None, str | None] | None = None
+        agent_started = True
+        if source.kind != "main":
+            agent_started = offset > 0 and _held_record(handle, offset)
+        elif offset == 0:
+            opening = _opening(source, handle)
+            if opening is None:
+                return Parsed([], 0, drift)
         for start, line_end, record in _lines(handle, offset):
             end = line_end
             if record is None:
@@ -429,22 +456,11 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
             at = _time(record.get("timestamp"))
             last = at or last
             facts: list[_Fact] = []
-            if not started:
-                if source.kind != "main":
-                    facts.append(_agent_fact(source))
-                    started = True
-                elif (cwd := _project_cwd(source, record)) is not None:
-                    facts.append(_session_fact(cwd))
-                    started = True
-                elif opening is None:
-                    opening = _record_event(
-                        source,
-                        _session_fact(None),
-                        record,
-                        machine=machine,
-                        start=start,
-                        at=at or modified,
-                    )
+            if not agent_started:
+                facts.append(_agent_fact(source))
+                agent_started = True
+            elif opening is not None and start == opening[0]:
+                facts.append(_session_fact(opening[1]))
             if not _is_copy(source, record):
                 facts += _record_facts(record, counted)
             events += [
@@ -458,8 +474,6 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
                 )
                 for fact in facts
             ]
-    if not started and opening is not None:
-        events.insert(0, opening)
     return Parsed(events, end, drift)
 
 

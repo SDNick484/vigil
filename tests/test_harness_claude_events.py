@@ -14,6 +14,7 @@ import pytest
 from tests.conftest import FIXTURE_PROJECT_DIR, freeze_tree, install_fixture_transcripts
 from vigil.fleet.events import ATTRS, Event, parse_event, to_wire
 from vigil.harness.claude.events import (
+    HEAD,
     SourceFile,
     discover,
     discover_session,
@@ -207,39 +208,66 @@ def cut_after(source: SourceFile, lines: int) -> int:
     return len(b"".join(source.path.read_bytes().splitlines(keepends=True)[:lines]))
 
 
-@pytest.mark.parametrize("cut_after_lines", [1, 2])
+STATE_RECORDS: list[dict[str, Any]] = [
+    {"type": "mode", "sessionId": "s1", "timestamp": "2026-11-20T09:00:00.000Z"},
+    {"type": "custom-title", "sessionId": "s1"},
+]
+
+
+@pytest.mark.parametrize("cut_after_lines", [0, 1, 2])
 def test_a_session_starts_once_wherever_the_first_read_ends(
     tmp_path: Path, cut_after_lines: int
 ) -> None:
     lines = [
-        {"type": "mode", "sessionId": "s1"},
+        *STATE_RECORDS,
         record("user", "u1", message={"content": "hi"}),
-        record("user", "u2", message={"content": "again"}),
+        assistant_record(uuid="u2", message_id="m1", tool_use=("t1", "Read")),
     ]
     source = handmade_source(tmp_path, lines=lines)
-    (whole,) = parse(source, "session.started")
-    assert whole.attrs["vigil.project"] == "app"
+    whole = parse_source(source, 0, machine="desk").events
     first, second = read_in_two_parts(source, cut_after(source, cut_after_lines), machine="desk")
-    (started,) = first + second
-    assert started.id == whole.id
+    assert first == []  # nothing is consumed before the `cwd` record
+    assert [e.id for e in second] == [e.id for e in whole]
+    assert second[0].name == "session.started"
+    assert second[0].attrs == whole[0].attrs
+    assert second[0].attrs["vigil.project"] == "app"
 
 
-@pytest.mark.parametrize("cut_after_lines", [0, 1, 2])
-def test_a_session_with_no_cwd_starts_once_from_its_first_record(
+def test_a_short_file_with_no_cwd_is_left_until_one_arrives(tmp_path: Path) -> None:
+    source = handmade_source(tmp_path, lines=STATE_RECORDS)
+    waiting = parse_source(source, 0, machine="desk")
+    assert (waiting.events, waiting.offset, waiting.drift) == ([], 0, Counter())
+    with source.path.open("a") as handle:
+        handle.write(json.dumps(assistant_record(uuid="u1", tool_use=("t1", "Read"))) + "\n")
+    parsed = parse_source(source, waiting.offset, machine="desk")
+    assert [e.name for e in parsed.events] == ["session.started", "tool.started"]
+    assert parsed.events[0].attrs["vigil.project"] == "app"
+    assert parsed.offset == source.path.stat().st_size
+
+
+@pytest.mark.parametrize("cut_after_lines", [1, HEAD - 1, HEAD])
+def test_a_long_file_with_no_cwd_starts_from_its_first_record(
     tmp_path: Path, cut_after_lines: int
 ) -> None:
-    lines: list[dict[str, Any]] = [
-        {"type": "mode", "sessionId": "s1", "timestamp": "2026-11-20T09:00:00.000Z"},
-        {"type": "custom-title", "sessionId": "s1"},
-        {"type": "user", "uuid": "u1", "timestamp": AT, "message": {"content": "hi"}},
-    ]
-    source = handmade_source(tmp_path, lines=lines)
-    (whole,) = parse_source(source, 0, machine="desk").events
-    assert whole.name == "session.started"
-    assert whole.observed_at == datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
-    assert whole.attrs == {"vigil.session.origin": "new", "vigil.run.kind": "main"}
+    source = handmade_source(tmp_path, lines=STATE_RECORDS[:1] + STATE_RECORDS[1:] * HEAD)
+    parsed = parse_source(source, 0, machine="desk")
+    (started,) = parsed.events
+    assert started.name == "session.started"
+    assert started.observed_at == datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+    assert started.attrs == {"vigil.session.origin": "new", "vigil.run.kind": "main"}
+    assert parsed.offset == source.path.stat().st_size
     first, second = read_in_two_parts(source, cut_after(source, cut_after_lines), machine="desk")
-    assert first + second == [whole]
+    assert first + second == [started]
+
+
+@pytest.mark.parametrize(("state_lines", "project"), [(HEAD - 1, "app"), (HEAD, None)])
+def test_only_the_head_is_searched_for_a_cwd(
+    tmp_path: Path, state_lines: int, project: str | None
+) -> None:
+    lines = [*STATE_RECORDS[:1] * state_lines, record("user", "u1", message={"content": "hi"})]
+    source = handmade_source(tmp_path, lines=lines)
+    (started,) = parse(source, "session.started")
+    assert started.attrs.get("vigil.project") == project
 
 
 def test_the_real_fixtures_hold_no_unknown_record_types(claude_home: Path) -> None:
@@ -341,13 +369,15 @@ def test_turns_and_compactions(tmp_path: Path) -> None:
 
 def test_a_record_without_a_time_or_uuid(tmp_path: Path) -> None:
     bare = {"type": "system", "subtype": "compact_boundary"}
-    source = handmade_source(tmp_path, lines=[bare])
+    opening = record("user", "u0", message={"content": "hi"})
+    del opening["timestamp"]
+    source = handmade_source(tmp_path, lines=[opening, bare])
     os.utime(source.path, (0, 1_000_000))
     (first,) = parse(source, "context.compacted")
     assert first.observed_at == datetime.fromtimestamp(1_000_000, UTC)
 
     later = {**bare, "timestamp": "2026-11-20T11:00:00+01:00"}
-    source = handmade_source(tmp_path, lines=[later, bare])
+    source = handmade_source(tmp_path, lines=[opening, later, bare])
     one, two = parse(source, "context.compacted")
     assert two.observed_at == one.observed_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
     assert one.id != two.id  # "@<byte offset>" keys
@@ -415,7 +445,10 @@ def test_a_forks_copies_emit_nothing_and_a_shared_call_has_one_id(tmp_path: Path
 
 
 def test_unknown_record_types_are_counted_by_name(tmp_path: Path) -> None:
-    source = handmade_source(tmp_path, lines=['{"type":"brand-new","uuid":"u9"}', "not json"])
+    opening = record("user", "u1", message={"content": "hi"})
+    source = handmade_source(
+        tmp_path, lines=[opening, '{"type":"brand-new","uuid":"u9"}', "not json"]
+    )
     drift = parse_source(source, 0, machine="desk").drift
     assert drift == Counter({"unknown_record:brand-new": 1, "bad_line": 1})
 
