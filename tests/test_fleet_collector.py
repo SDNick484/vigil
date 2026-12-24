@@ -135,9 +135,9 @@ def test_an_unchanged_file_is_not_opened(
     collect_files(fleet_db, claude_home, "desk")
     opened: list[str] = []
 
-    def record(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+    def record(source: SourceFile, offset: int, *, machine: str, home: str | None) -> Parsed:
         opened.append(source.key)
-        return parse_source(source, offset, machine=machine)
+        return parse_source(source, offset, machine=machine, home=home)
 
     monkeypatch.setattr(collector, "parse_source", record)
     assert collect_files(fleet_db, claude_home, "desk").files_read == 0
@@ -222,10 +222,10 @@ def test_a_file_that_is_gone_or_fails_is_named_and_skipped(
     sources = discover(claude_home)
     sources[0].path.unlink()
 
-    def parse(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+    def parse(source: SourceFile, offset: int, *, machine: str, home: str | None) -> Parsed:
         if source.session == "s1":
             raise ValueError("placeholder content")
-        return parse_source(source, offset, machine=machine)
+        return parse_source(source, offset, machine=machine, home=home)
 
     monkeypatch.setattr(collector, "parse_source", parse)
     assert collect_files(fleet_db, claude_home, "desk", sources).files_read == 1
@@ -1032,7 +1032,7 @@ def test_an_unreadable_live_file_is_not_logged_by_every_pass(
     install_one_transcript(claude_home, lines=2)
     write_registry(claude_home, SESSION)
 
-    def refuse(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+    def refuse(source: SourceFile, offset: int, *, machine: str, home: str | None) -> Parsed:
         raise PermissionError("placeholder")
 
     monkeypatch.setattr(collector, "parse_source", refuse)
@@ -1261,10 +1261,10 @@ def test_live_passes_run_during_a_sweep(loop: Loop, monkeypatch: pytest.MonkeyPa
         listing.wait(10)
         return discover(home)
 
-    def slow_parse(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+    def slow_parse(source: SourceFile, offset: int, *, machine: str, home: str | None) -> Parsed:
         order.append("file")
         time.sleep(0.01)
-        return parse_source(source, offset, machine=machine)
+        return parse_source(source, offset, machine=machine, home=home)
 
     def live(*args: Any, **kwargs: Any) -> tuple[dict[str, LiveRun], int]:
         order.append("live")
@@ -1305,3 +1305,24 @@ def test_a_cancel_waits_for_the_pass_to_close_its_connection(loop: Loop) -> None
         release.set()
 
     loop.run(body)
+
+
+def test_a_session_in_the_home_folder_is_collected_as_tilde(
+    fleet_db: sqlite3.Connection, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HOME", "/home/user")
+    project = claude_home / "projects" / "-home-user"
+    project.mkdir(parents=True)
+    line = {
+        "type": "user",
+        "uuid": "u1",
+        "timestamp": "2026-11-20T09:00:00Z",
+        "cwd": "/home/user",
+        "message": {"content": "placeholder"},
+    }
+    (project / "s1.jsonl").write_text(json.dumps(line) + "\n")
+    collect_files(fleet_db, claude_home, "desk")
+    (attrs,) = fleet_db.execute(
+        "SELECT attrs FROM events WHERE name = 'session.started'"
+    ).fetchone()
+    assert json.loads(attrs)["vigil.project"] == "~"

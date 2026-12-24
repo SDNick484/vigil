@@ -226,7 +226,7 @@ def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) 
     offset = 0 if known is None or known[2] > status.st_size else known[2]
     # A known limit: a file is read to its end in one go, so the first read of a very large one
     # holds up live passes until it is parsed (about 2 s for 90 MB).
-    parsed = parse_source(source, offset, machine=machine)
+    parsed = parse_source(source, offset, machine=machine, home=str(Path.home()))
     new = append(conn, parsed.events)
     # Asked again: what was listed may be from before the agent was sent a message, and what was
     # read is then no finish.

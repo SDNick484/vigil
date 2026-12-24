@@ -776,6 +776,8 @@ failed.
 | --- | --- |
 | Names (machine, project folder, agent, tool, and model), ids, counts (tokens, for example), kinds, and times | Prompts, replies, commands, file contents, and paths beyond a project's folder name |
 
+A project's name is the last part of the folder the session started in, except that a session started in your home folder itself is named `~`, so that your login name is not sent.
+
 That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts
 ([as much as `hub.share` says](#what-the-hub-holds)), is the same with the live view on or off. A project name that holds an invisible formatting
 character (a text direction mark, for example) is left out.
