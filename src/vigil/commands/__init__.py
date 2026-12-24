@@ -45,4 +45,14 @@ def find_session(conn: sqlite3.Connection, ident: str) -> SessionRow | None:
 def resume_command(row: SessionRow) -> str:
     """The shell command that resumes `row` by hand, in its folder."""
     command = f"claude --resume {row.session_id}"
-    return f"cd {shlex.quote(row.cwd)} && {command}" if row.cwd else command
+    return f"cd {_quoted_folder(row.cwd)} && {command}" if row.cwd else command
+
+
+def _quoted_folder(cwd: str) -> str:
+    """`cwd` as one shell word. A leading `~`, which is how a hub holds a home folder
+    (`vigil.push`), stays outside the quotes so that the shell expands it."""
+    if cwd == "~":
+        return cwd
+    if cwd.startswith("~/"):
+        return "~/" + shlex.quote(cwd[2:])
+    return shlex.quote(cwd)
