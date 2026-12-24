@@ -561,3 +561,34 @@ def test_a_leftover_reason_is_dropped_unless_waiting(claude_home: Path) -> None:
         claude_home, pid=101, sessionId="s1", status="busy", waitingFor="permission prompt"
     )
     assert read(claude_home)["s1"].waiting_on is None
+
+
+@pytest.mark.parametrize("behind", [timedelta(0), timedelta(seconds=2)])
+def test_states_of_one_session_only_move_forward_in_time(behind: timedelta) -> None:
+    """Even when the clock was set back: the store takes only a later state."""
+    late = T0 + timedelta(seconds=10)
+    at = late - behind
+    recorded = {
+        "s1": LiveRun("s1", "running", None, late, None, 101),
+        "s2": LiveRun("s2", "running", None, T0, None, 102),
+    }
+    after = late + timedelta(milliseconds=1)
+    idle = {"s1": LiveRun("s1", "idle", None, at, None, 101), "s2": recorded["s2"]}
+    for now, state in ((idle, "idle"), ({}, "idle"), (None, "unknown")):
+        events = state_events(recorded, now, machine="desk", at=at)
+        (event,) = [event for event in events if event.session == "s1"]
+        assert (event.attrs["vigil.state"], event.observed_at) == (state, after)
+        kind = f"{state}|" if now else state
+        key = f"{kind}@{after.isoformat()}"
+        assert event.id == event_id("desk", "claude-code", "registry/s1", key, event.name)
+        # One session's time does not move another's.
+        assert all(event.observed_at == at for event in events if event.session == "s2")
+        following = advance(recorded, now, events, at=at)
+        assert following["s1"].at == after
+        for event in events:
+            assert following[event.session].at == event.observed_at
+
+
+def test_a_second_failed_probe_leaves_the_recorded_time() -> None:
+    recorded = {"s1": LiveRun("s1", "unknown", None, T0, None, 101)}
+    assert advance(recorded, None, [], at=T0 + timedelta(seconds=5)) == recorded

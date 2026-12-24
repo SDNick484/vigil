@@ -24,6 +24,8 @@ _MAX_BYTES = 2**20
 """The most a registry file may hold; a real one is well under this."""
 _RETRY_AFTER = 0.05
 """Seconds before an unreadable file is read once more: it is read while being written."""
+_STEP = timedelta(milliseconds=1)
+"""The least time between two states recorded for one session."""
 _STATES = {
     "busy": "running",
     "idle": "idle",
@@ -203,6 +205,11 @@ def _state_event(
     )
 
 
+def _after(old: LiveRun | None, time: datetime) -> datetime:
+    """`time`, or just after the state recorded in `old` when it is not later than that."""
+    return time if old is None else max(time, old.at + _STEP)
+
+
 def state_events(
     before: Mapping[str, LiveRun] | None,
     now: Mapping[str, LiveRun] | None,
@@ -217,19 +224,22 @@ def state_events(
     argument is the time of this probe. It stamps what is inferred (a session that is gone is idle,
     and after a failed probe, where `now` is None, a session is unknown), and a change whose own
     time is not later than the recorded one, so that a session can recover from an inferred state:
-    an event keyed on the old time could have an id the store already holds. No event is stamped
-    later than `at`: the store takes only a later state, so a time ahead of this clock would
-    block every change until then."""
+    an event keyed on the old time could have an id the store already holds. No registry time
+    later than `at` is used: the store takes only a later state, so a time ahead of this clock
+    would block every change until then. For the same reason the states of one session only move
+    forward in time: when this clock was set back, an event is stamped just after the recorded
+    state, and so later than `at`."""
     before = before or {}
 
     def inferred(run: LiveRun, state: str) -> Event:
+        stamp = _after(run, at)
         return _state_event(
             run,
             machine=machine,
             state=state,
             waiting_on=None,
-            record_key=f"{state}@{at.isoformat()}",
-            at=at,
+            record_key=f"{state}@{stamp.isoformat()}",
+            at=stamp,
             source="inferred",
         )
 
@@ -240,7 +250,8 @@ def state_events(
         old = before.get(session)
         if old is not None and (old.state, old.waiting_on) == (run.state, run.waiting_on):
             continue
-        stamp = at if run.at > at or (old is not None and run.at <= old.at) else run.at
+        own = at if run.at > at or (old is not None and run.at <= old.at) else run.at
+        stamp = _after(old, own)
         events.append(
             _state_event(
                 run,
@@ -261,9 +272,12 @@ def state_events(
 
 
 def after_failure(before: Mapping[str, LiveRun] | None, at: datetime) -> dict[str, LiveRun]:
-    """What is recorded for each session of `before` once a probe at `at` has failed."""
+    """What is recorded for each session of `before` once a probe at `at` has failed: unknown, at
+    the time of the event that says so."""
     return {
-        session: replace(run, state="unknown", waiting_on=None, at=at)
+        session: run
+        if run.state == "unknown"
+        else replace(run, state="unknown", waiting_on=None, at=_after(run, at))
         for session, run in (before or {}).items()
     }
 
@@ -297,7 +311,9 @@ def advance(
         # No pid: its process may now serve another session (`/clear`), and `read_registry` must
         # not carry this one over that session's file.
         if run.state != "idle":
-            recorded[session] = replace(run, state="idle", waiting_on=None, at=at, pid=0)
+            recorded[session] = replace(
+                run, state="idle", waiting_on=None, at=stamps[session], pid=0
+            )
         elif at - run.at < keep:
             recorded[session] = replace(run, pid=0)
     return recorded

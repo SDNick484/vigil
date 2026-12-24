@@ -1,6 +1,7 @@
 """The collector (`vigil.fleet.collector`) and the feed it wakes (`vigil.fleet.feed`)."""
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -40,6 +41,7 @@ from vigil.fleet.store import (
     live_states,
     open_store,
     run_state,
+    set_source,
 )
 from vigil.harness.claude.events import Parsed, SourceFile, discover, parse_source
 from vigil.harness.claude.live import LiveRun
@@ -80,13 +82,26 @@ def install_one_transcript(claude_home: Path, lines: int, session: str = SESSION
     return path
 
 
-def write_registry(claude_home: Path, session: str, status: str = "busy") -> Path:
-    """A registry file for `session`, updated at T0, in the name of this test's own (living)
-    process."""
+def install_agents(transcript: Path, count: int, *, finished: bool = True) -> list[Path]:
+    """`count` subagents of the session of `transcript`, each with one tool call."""
+    folder = transcript.with_suffix("") / "subagents"
+    folder.mkdir(parents=True, exist_ok=True)
+    name = "done" if finished else "open"
+    paths = [folder / f"agent-{name}{number}.jsonl" for number in range(count)]
+    for path in paths:
+        path.with_suffix(".meta.json").write_text(json.dumps({"finished": finished}))
+        append_tool_call(path, f"{path.stem}-t", "Read")
+    return paths
+
+
+def write_registry(
+    claude_home: Path, session: str, status: str = "busy", updated_at: datetime = T0
+) -> Path:
+    """A registry file for `session`, in the name of this test's own (living) process."""
     folder = claude_home / "sessions"
     folder.mkdir(exist_ok=True)
     path = folder / f"{os.getpid()}.json"
-    updated = int(T0.timestamp() * 1000)
+    updated = int(updated_at.timestamp() * 1000)
     path.write_text(
         json.dumps({"sessionId": session, "status": status, "statusUpdatedAt": updated})
     )
@@ -280,6 +295,40 @@ def test_a_forgotten_session_that_comes_back_is_stamped_after_its_stored_state(
     assert row is not None and (row.state, row.state_at) == ("running", at)
 
 
+def store_state(conn: sqlite3.Connection) -> str:
+    row = run_state(conn, "desk", "claude-code", "s1")
+    assert row is not None
+    return row.state
+
+
+def test_a_session_that_ends_after_the_clock_was_set_back_is_idle(
+    fleet_db: sqlite3.Connection, claude_home: Path
+) -> None:
+    at = T0 + timedelta(seconds=10)
+    registry = write_registry(claude_home, "s1", updated_at=at)
+    runs, _ = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    registry.unlink()
+    at -= timedelta(seconds=2)
+    for minute in range(13):
+        now = at + timedelta(minutes=minute)
+        runs, _ = collect_live(fleet_db, claude_home, "desk", runs, at=now)
+    assert runs == {} and store_state(fleet_db) == "idle"
+
+
+def test_a_session_that_goes_busy_while_the_clock_is_behind_is_running(
+    fleet_db: sqlite3.Connection, claude_home: Path
+) -> None:
+    at = T0 + timedelta(seconds=10)
+    write_registry(claude_home, "s1", "idle", updated_at=at)
+    runs, _ = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    at -= timedelta(seconds=3)
+    write_registry(claude_home, "s1", "busy", updated_at=at)
+    for second in range(5):
+        now = at + timedelta(seconds=second)
+        runs, _ = collect_live(fleet_db, claude_home, "desk", runs, at=now)
+    assert store_state(fleet_db) == "running"
+
+
 # The feed.
 
 
@@ -467,21 +516,21 @@ def test_run_reads_a_live_session_without_a_sweep(loop: Loop) -> None:
 def test_run_reads_the_last_lines_of_a_session_that_just_ended(loop: Loop) -> None:
     path = install_one_transcript(loop.claude_home, lines=2)
     registry = write_registry(loop.claude_home, SESSION)
-    hold = threading.Lock()
+    end = threading.Event()
 
     def store() -> sqlite3.Connection:
-        with hold:
-            return open_store(loop.db)
+        # Called at the start of a pass, so both changes fall between two readings.
+        if end.is_set() and registry.exists():
+            append_tool_call(path, "t9", "Grep")
+            registry.unlink()
+        return open_store(loop.db)
 
     loop.store = store
 
     async def body() -> None:
         await until(lambda: loop.count("tool.started") == 1)
         await loop.passes()
-        with hold:  # both changes fall between two passes
-            await asyncio.sleep(0.03)
-            append_tool_call(path, "t9", "Grep")
-            registry.unlink()
+        end.set()
         await until(lambda: loop.count("tool.started") == 2)
         assert loop.sweeps == 1
 
@@ -570,6 +619,12 @@ class Stepped:
         monkeypatch.setattr(collector, "_find_folder", counted_find)
         monkeypatch.setattr(collector, "_project_folders", counted_list)
 
+        self.db = db
+
+    def count(self, name: str) -> int:
+        with closing(open_store(self.db)) as conn:
+            return count(conn, name)
+
     def until(self, end: float) -> None:
         """One live pass a second, up to `end`."""
         while self.now < end:
@@ -609,6 +664,150 @@ def test_the_project_folders_are_listed_at_most_once_in_five_seconds(
     assert stepped.lookups == [0, 3] and stepped.listings == [0]
     stepped.until(8)
     assert stepped.lookups == [0, 3, 8] and stepped.listings == [0, 8]
+
+
+def test_a_state_change_makes_the_next_lookup_due(stepped: Stepped, claude_home: Path) -> None:
+    write_registry(claude_home, SESSION, "idle")
+    stepped.passes.live()
+    stepped.until(100)  # the next lookup would be at 135
+    install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION, "busy")
+    stepped.until(101)
+    assert stepped.count("tool.started") == 1
+
+
+# What a live session's files cost, and where they are.
+
+
+class FileCalls:
+    """Counts `stat` and `open` calls on paths under `root`, and listings of folders there."""
+
+    def __init__(self, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.stats: list[str] = []
+        self.opens: list[str] = []
+        self.listings: list[str] = []
+
+        def wrap(module: Any, name: str, seen: list[str]) -> None:
+            real = getattr(module, name)
+
+            def counted(path: Any, *args: Any, **kwargs: Any) -> Any:
+                if not isinstance(path, int) and str(path).startswith(str(root)):
+                    seen.append(str(path))
+                return real(path, *args, **kwargs)
+
+            monkeypatch.setattr(module, name, counted)
+
+        wrap(os, "stat", self.stats)
+        wrap(io, "open", self.opens)
+        wrap(os, "scandir", self.listings)
+        wrap(os, "listdir", self.listings)
+
+
+@pytest.mark.parametrize("finished", [0, 50, 300])
+def test_an_idle_live_pass_costs_nothing_for_a_finished_agent(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch, finished: int
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    install_agents(main, finished)
+    running = install_agents(main, 2, finished=False)
+    registry = write_registry(claude_home, SESSION)
+    stepped.until(3)
+    assert stepped.count("agent.finished") == finished
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(4)
+    assert sorted(calls.stats) == sorted(map(str, [registry, main, *running]))
+    assert calls.opens == [str(registry)]
+    assert calls.listings == [str(registry.parent)]
+
+
+def test_a_new_agent_is_read_once_its_parent_wrote_a_line(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    (agent,) = install_agents(main, 1, finished=False)
+    stepped.until(4)
+    assert stepped.count("agent.started") == 0  # nothing said so yet
+    append_tool_call(main, "t9", "Agent")
+    stepped.until(6)
+    assert stepped.count("agent.started") == 1
+    # What a sweep read of the parent counts too.
+    install_agents(main, 2, finished=False)
+    append_tool_call(main, "t10", "Agent")
+    stepped.passes.pending.extend(s for s in discover(claude_home) if s.kind == "main")
+    stepped.passes.sweep_slice()
+    stepped.until(7)
+    assert stepped.count("agent.started") == 2
+
+
+def test_an_agent_nothing_announced_is_found_within_thirty_seconds(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    install_agents(main, 1)
+    stepped.until(31)
+    assert stepped.count("agent.started") == 0
+    stepped.until(33)
+    assert stepped.count("agent.started") == 1
+
+
+def test_a_finished_agent_that_runs_again_is_read(stepped: Stepped, claude_home: Path) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (agent,) = install_agents(main, 1)
+    write_registry(claude_home, SESSION)
+    stepped.until(4)
+    agent.with_suffix(".meta.json").write_text('{"finished": false}')
+    append_tool_call(agent, "again", "Read")
+    append_tool_call(main, "t9", "Agent")
+    stepped.until(6)
+    assert stepped.count("tool.started") == 4
+
+
+def test_a_live_session_that_moves_is_followed(
+    stepped: Stepped, claude_home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    stepped.until(10)
+    folder = path.parent.with_name("-home-user-src-app-worktree")
+    folder.mkdir()
+    moved = path.rename(folder / path.name)
+    append_tool_call(moved, "t9", "Grep")
+    stepped.until(11)
+    assert stepped.count("tool.started") == 2
+    append_tool_call(moved, "t10", "Grep")
+    stepped.until(12)
+    assert stepped.count("tool.started") == 3
+    assert caplog.records == []
+
+
+@pytest.mark.parametrize("active", ["-a", "-z"])
+def test_of_two_transcripts_of_a_session_the_newer_is_live(
+    stepped: Stepped, claude_home: Path, active: str
+) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    for name in ("-a", "-z"):
+        folder = path.parent.with_name(name)
+        folder.mkdir()
+        copy = folder / path.name
+        copy.write_bytes(path.read_bytes())
+        seconds = T0.timestamp() + (60 if name == active else 0)
+        os.utime(copy, (seconds, seconds))
+    path.unlink()
+    write_registry(claude_home, SESSION)
+    expected = path.parent.with_name(active)
+    assert session_folders(discover(claude_home)) == {SESSION: expected}
+    stepped.until(2)
+    assert stepped.passes.folders == {SESSION: expected}  # by a lookup
+    stepped.passes.start_sweep(stepped.passes.list_sources())
+    assert stepped.passes.folders == {SESSION: expected}  # by a sweep
+    append_tool_call(expected / path.name, "t9", "Grep")
+    stepped.until(3)
+    assert stepped.count("tool.started") == 2
 
 
 # Repeated failures.
@@ -667,7 +866,71 @@ def test_an_unreadable_live_file_is_not_logged_by_every_pass(
     assert caplog.text.count("cannot read") == 1
 
 
+def test_failure_log_forgets_what_has_nothing_to_tell() -> None:
+    now = 0.0
+    failures = collector.FailureLog(clock=lambda: now)
+    failures.report("once", OSError())
+    failures.report("twice", OSError())
+    failures.report("twice", OSError())
+    now = 60.0
+    failures.report("later", OSError())
+    assert [what for what, _ in failures._seen] == ["twice", "later"]
+
+
+def test_a_live_source_that_cannot_be_stored_does_not_stop_the_others(
+    stepped: Stepped,
+    claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    install_agents(main, 2, finished=False)
+    write_registry(claude_home, SESSION)
+
+    def store(conn: sqlite3.Connection, key: str, *args: int) -> None:
+        if key.endswith("open0.jsonl"):
+            raise sqlite3.OperationalError("placeholder")
+        set_source(conn, key, *args)
+
+    monkeypatch.setattr(collector, "set_source", store)
+    stepped.until(1)
+    with closing(open_store(stepped.db)) as conn:
+        keys = [row["key"] for row in conn.execute("SELECT key FROM sources ORDER BY key")]
+    assert [key.rpartition("/")[2] for key in keys] == [main.name, "agent-open1.jsonl"]
+    assert "a live pass failed: OperationalError" in caplog.text
+
+
 # What `run` does when a pass fails or is cancelled.
+
+
+def test_a_failed_listing_is_tried_again_after_the_gap(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = install_one_transcript(loop.claude_home, lines=2)
+    failures = 0
+
+    async def body() -> None:
+        await until(lambda: loop.count("tool.started") == 1)
+        await loop.passes()
+        real = collector._project_folders
+
+        def fail(home: Path) -> list[Path] | None:
+            nonlocal failures
+            failures += 1
+            raise RuntimeError("placeholder")
+
+        monkeypatch.setattr(collector, "_project_folders", fail)
+        append_tool_call(path, "t9", "Read")
+        loop.scanned.set()
+        await until(lambda: failures == 1)
+        await loop.passes()
+        monkeypatch.setattr(collector, "_project_folders", real)
+        await loop.passes()
+        assert loop.count("tool.started") == 1
+        loop.clock.ahead += 30
+        await until(lambda: loop.count("tool.started") == 2)
+
+    loop.run(body)
 
 
 def test_run_corrects_a_state_left_by_an_earlier_run(loop: Loop) -> None:

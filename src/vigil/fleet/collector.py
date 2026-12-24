@@ -12,6 +12,7 @@ import contextlib
 import logging
 import os
 import sqlite3
+import stat
 import time
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -45,6 +46,8 @@ LOOKUP_FIRST = 5.0
 """Seconds before a live session's folder is looked for again; doubled after each miss."""
 LOOKUP_MOST = 60.0
 """The most seconds between two lookups for one session."""
+DISCOVER_EVERY = 30.0
+"""The most seconds a live session's files are taken from memory before they are listed again."""
 FOLDERS_EVERY = 5.0
 """The least time (s) between two listings of `projects/` made for lookups that missed."""
 LOG_EVERY = 60.0
@@ -70,6 +73,12 @@ class FailureLog:
         if last is not None and now - last[0] < LOG_EVERY:
             self._seen[key] = (last[0], last[1] + 1)
             return
+        # Forget those with nothing left to tell, or every file that ever failed would stay.
+        self._seen = {
+            other: (at, left_out)
+            for other, (at, left_out) in self._seen.items()
+            if left_out or now - at < LOG_EVERY
+        }
         self._seen[key] = (now, 0)
         if last is not None and last[1]:
             more = f" (and {last[1]} more times since the last such line)"
@@ -86,6 +95,32 @@ class CollectStats:
     events_new: int
     """Events really stored: one that an earlier pass stored is not counted."""
     drift: Counter[str]
+
+
+def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) -> CollectStats:
+    """Read what is new in `source` into the store. Raises what `stat`, the parser, or the store
+    raises."""
+    # The meta file can say "finished" after the transcript's last line was read. A finished
+    # source is recorded under a key of its own, so that change alone causes one more read.
+    key = f"{source.key}#finished" if source.finished else source.key
+    known = get_source(conn, key)
+    status = source.path.stat()
+    if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
+        return CollectStats(0, 0, Counter())
+    if known is None and source.finished:
+        known = get_source(conn, source.key)
+    offset = 0 if known is None or known[2] > status.st_size else known[2]
+    # A known limit: a file is read to its end in one go, so the first read of a very large one
+    # holds up live passes until it is parsed (about 2 s for 90 MB).
+    parsed = parse_source(source, offset, machine=machine)
+    events = parsed.events
+    if source.finished:
+        modified = datetime.fromtimestamp(status.st_mtime, UTC)
+        events = [*events, finish_event(source, machine=machine, at=modified)]
+    new = append(conn, events)
+    # After the events: a stop between the two only reads the same lines again.
+    set_source(conn, key, status.st_size, status.st_mtime_ns, parsed.offset)
+    return CollectStats(1, new, parsed.drift)
 
 
 def collect_files(
@@ -105,54 +140,60 @@ def collect_files(
     files_read = events_new = 0
     drift: Counter[str] = Counter()
     for source in discover(claude_home) if sources is None else sources:
-        # The meta file can say "finished" after the transcript's last line was read. A finished
-        # source is recorded under a key of its own, so that change alone causes one more read.
-        key = f"{source.key}#finished" if source.finished else source.key
-        known = get_source(conn, key)
         try:
-            stat = source.path.stat()
-            if known is not None and known[:2] == (stat.st_size, stat.st_mtime_ns):
-                continue
-            if known is None and source.finished:
-                known = get_source(conn, source.key)
-            offset = 0 if known is None or known[2] > stat.st_size else known[2]
-            # A known limit: a file is read to its end in one go, so the first read of a very
-            # large one holds up live passes until it is parsed (about 2 s for 90 MB).
-            parsed = parse_source(source, offset, machine=machine)
+            stats = _collect_source(conn, source, machine)
         except sqlite3.Error:
             raise
         except Exception as error:  # one bad file must not hide the ones after it
             failures.report(f"cannot read {source.key}", error)
             continue
-        events = parsed.events
-        if source.finished:
-            modified = datetime.fromtimestamp(stat.st_mtime, UTC)
-            events = [*events, finish_event(source, machine=machine, at=modified)]
-        events_new += append(conn, events)
-        # After the events: a stop between the two only reads the same lines again.
-        set_source(conn, key, stat.st_size, stat.st_mtime_ns, parsed.offset)
-        files_read += 1
-        drift += parsed.drift
+        files_read += stats.files_read
+        events_new += stats.events_new
+        drift += stats.drift
     return CollectStats(files_read, events_new, drift)
+
+
+def _newest(paths: Iterable[Path]) -> Path | None:
+    """The file most recently modified of `paths`, or None when none of them is a file. Entering a
+    worktree can leave a session's transcript in two project folders: this one is in use."""
+    found: list[tuple[int, Path]] = []
+    for path in paths:
+        try:
+            status = path.stat()
+        except OSError:
+            continue
+        if stat.S_ISREG(status.st_mode):
+            found.append((status.st_mtime_ns, path))
+    return max(found)[1] if found else None
 
 
 def session_folders(sources: Iterable[SourceFile]) -> dict[str, Path]:
     """The project folder of each session whose main transcript is in `sources`."""
-    return {source.session: source.path.parent for source in sources if source.kind == "main"}
+    paths: dict[str, list[Path]] = {}
+    for source in sources:
+        if source.kind == "main":
+            paths.setdefault(source.session, []).append(source.path)
+    # Nearly every session has one, which needs no `stat`.
+    return {
+        session: (found[0] if len(found) == 1 else _newest(found) or found[0]).parent
+        for session, found in paths.items()
+    }
 
 
 def live_sources(
     claude_home: Path, folders: Mapping[str, Path], sessions: Iterable[str]
 ) -> tuple[list[SourceFile], set[str]]:
-    """The sources of `sessions`, and those of `sessions` whose folder is not in `folders`."""
+    """The sources of `sessions`, and those of `sessions` whose main transcript is not where
+    `folders` says, or whose folder is not in it."""
     sources: list[SourceFile] = []
     missing: set[str] = set()
     for session in sessions:
         folder = folders.get(session)
-        if folder is None:
-            missing.add(session)
+        found = [] if folder is None else discover_session(claude_home, folder, session)
+        if any(source.kind == "main" for source in found):
+            sources += found
         else:
-            sources += discover_session(claude_home, folder, session)
+            missing.add(session)
     return sources, missing
 
 
@@ -167,7 +208,8 @@ def _project_folders(claude_home: Path) -> list[Path] | None:
 
 def _find_folder(folders: Sequence[Path], session: str) -> Path | None:
     """The one of `folders` that holds the main transcript of `session`: one `stat` for each."""
-    return next((folder for folder in folders if (folder / f"{session}.jsonl").is_file()), None)
+    path = _newest(folder / f"{session}.jsonl" for folder in folders)
+    return None if path is None else path.parent
 
 
 def _recorded(row: RunRow) -> LiveRun:
@@ -206,6 +248,31 @@ def collect_live(
     return advance(known, now, events, at=at), new
 
 
+@dataclass(frozen=True, slots=True)
+class _Listing:
+    """What a sweep starts from."""
+
+    sources: list[SourceFile]
+    folders: dict[str, Path]
+    projects: list[Path] | None
+
+
+@dataclass(slots=True)
+class _Tracked:
+    """A live session's files, as last listed. Listing them opens every agent's meta file, so it
+    is not done on every pass."""
+
+    folder: Path
+    sources: list[SourceFile]
+    due: float
+    """When to list them again at the latest."""
+    settled: set[str]
+    """The finished agents, by key, that were found unchanged since they were read. Live passes
+    leave them alone; a sweep still looks at them."""
+    changed: bool = False
+    """Whether something new was read: a new agent is announced by a line of its parent."""
+
+
 @dataclass
 class _Passes:
     """The work `run` hands to a worker thread, one call at a time, and what it keeps between
@@ -225,6 +292,8 @@ class _Passes:
     lookups: dict[str, tuple[float, float]] = field(default_factory=dict)
     """For each running session with no known folder: when to look again, and how long that
     wait was."""
+    tracked: dict[str, _Tracked] = field(default_factory=dict)
+    """The files of each live session."""
     pending: deque[SourceFile] = field(default_factory=deque)
     """The sources the sweep under way has not looked at yet."""
     runs: dict[str, LiveRun] | None = None
@@ -243,17 +312,70 @@ class _Passes:
             # more, for what it wrote before it ended.
             running = {session for session, run in self.runs.items() if run.pid}
             ended = {session for session, run in before.items() if run.pid} - running
-            sources, missing = live_sources(self.claude_home, self.folders, running | ended)
-            sources += self._look_up(missing & running)
-            collect_files(conn, self.claude_home, self.machine, sources, failures=self.failures)
+            shown = running | ended
+            self.tracked = {name: kept for name, kept in self.tracked.items() if name in shown}
+            missing = {session for session in sorted(shown) if not self._read(conn, session)}
+            for session, run in self.runs.items():
+                # A state was recorded, so a transcript may be about to appear: look at once.
+                if session not in before or before[session].at != run.at:
+                    self.lookups.pop(session, None)
+            for session in self._look_up(missing & running):
+                self._read(conn, session)
             return last_seq(conn)
 
-    def _look_up(self, missing: set[str]) -> list[SourceFile]:
-        """The sources of those of `missing`, all the running sessions with no known folder, whose
-        transcript a lookup finds now. A session with no prompt yet has none, maybe for hours, so
-        each miss doubles the wait before the next lookup."""
+    def _read(self, conn: sqlite3.Connection, session: str) -> bool:
+        """Read what is new in the files of `session`. False when its folder is not known, or no
+        longer holds its transcript; the folder is then forgotten."""
+        now = self.clock()
+        folder = self.folders.get(session)
+        tracked = self.tracked.get(session)
+        if (
+            folder is None
+            or tracked is None
+            or tracked.changed
+            or tracked.folder != folder
+            or now >= tracked.due
+        ):
+            sources, missing = live_sources(self.claude_home, self.folders, [session])
+            if folder is None or missing:
+                self._forget(session)
+                return False
+            settled = set() if tracked is None else tracked.settled
+            # One that is not finished now may be running again.
+            settled &= {source.key for source in sources if source.finished}
+            tracked = _Tracked(folder, sources, now + DISCOVER_EVERY, settled)
+            self.tracked[session] = tracked
+        for source in tracked.sources:
+            if source.key in tracked.settled:
+                continue
+            try:
+                stats = _collect_source(conn, source, self.machine)
+            except FileNotFoundError:
+                if source.kind == "main":  # it moved, as when a session enters a worktree
+                    self._forget(session)
+                    return False
+                tracked.changed = True
+            except sqlite3.Error as error:
+                self.failures.report("a live pass failed", error)
+            except Exception as error:
+                self.failures.report(f"cannot read {source.key}", error)
+            else:
+                if stats.files_read:
+                    tracked.changed = True
+                elif source.finished:
+                    tracked.settled.add(source.key)
+        return True
+
+    def _forget(self, session: str) -> None:
+        self.folders.pop(session, None)
+        self.tracked.pop(session, None)
+
+    def _look_up(self, missing: set[str]) -> list[str]:
+        """Those of `missing`, all the running sessions with no known folder, whose transcript a
+        lookup finds now; their folders are then known. A session with no prompt yet has none,
+        maybe for hours, so each miss doubles the wait before the next lookup."""
         self.lookups = {session: self.lookups[session] for session in missing & set(self.lookups)}
-        sources: list[SourceFile] = []
+        found: list[str] = []
         for session in sorted(missing):
             now = self.clock()
             due, wait = self.lookups.get(session, (now, 0.0))
@@ -273,20 +395,21 @@ class _Passes:
             else:
                 self.lookups.pop(session, None)
                 self.folders[session] = folder
-                sources += discover_session(self.claude_home, folder, session)
-        return sources
+                found.append(session)
+        return found
 
-    def list_sources(self) -> tuple[list[SourceFile], list[Path] | None]:
-        """Every source, and every project folder. It opens no connection and changes nothing
-        here, so it may run beside the other calls."""
-        return discover(self.claude_home), _project_folders(self.claude_home)
+    def list_sources(self) -> _Listing:
+        """Every source, session folder, and project folder. It opens no connection and changes
+        nothing here, so it may run beside the other calls."""
+        sources = discover(self.claude_home)
+        return _Listing(sources, session_folders(sources), _project_folders(self.claude_home))
 
-    def start_sweep(self, sources: Sequence[SourceFile], projects: list[Path] | None) -> None:
+    def start_sweep(self, listing: _Listing) -> None:
         """Take what `list_sources` returned as the sweep to do."""
-        self.folders = session_folders(sources)
-        if projects is not None:
-            self.projects = projects
-        self.pending.extend(sources)
+        self.folders = listing.folders
+        if listing.projects is not None:
+            self.projects = listing.projects
+        self.pending.extend(listing.sources)
 
     def sweep_slice(self) -> int:
         """Collect pending sources for `SLICE_SECONDS`. Returns the store's last `seq`."""
@@ -295,9 +418,12 @@ class _Passes:
             while self.pending and time.monotonic() < deadline:
                 # Taken off first, so one that cannot be stored is not tried again and again.
                 source = self.pending.popleft()
-                collect_files(
+                stats = collect_files(
                     conn, self.claude_home, self.machine, [source], failures=self.failures
                 )
+                tracked = self.tracked.get(source.session)
+                if stats.files_read and tracked is not None:
+                    tracked.changed = True  # the next live pass will not see that change
             return last_seq(conn)
 
 
@@ -331,6 +457,7 @@ async def run(
     """Collect until cancelled: a live pass every `live_every` seconds, and a sweep at start,
     `sweep_every` seconds after the last one, and when `scanned` is set. A sweep clears `scanned`.
     When it is set again within `sweep_gap` seconds of a sweep that did, it stays set until then.
+    A sweep whose files cannot be listed is tried again after `sweep_gap` seconds.
 
     `store` opens the fleet store, and is called in worker threads. `feed` gets the store's last
     `seq` when it moves. `clock` tells the seconds that pace the loop.
@@ -340,18 +467,19 @@ async def run(
     logged, and the loop goes on at its normal pace."""
     failures = FailureLog(clock)
     passes = _Passes(store, claude_home, machine, clock, failures)
-    listing: asyncio.Task[tuple[list[SourceFile], list[Path] | None]] | None = None
+    listing: asyncio.Task[_Listing] | None = None
     after_scan = False  # the sweep under way cleared `scanned`
     next_live = next_sweep = next_scanned = next_slice = clock()
     try:
         while True:
             if listing is not None and listing.done():
+                next_sweep = clock() + sweep_every
                 try:
-                    passes.start_sweep(*listing.result())
+                    passes.start_sweep(listing.result())
                 except Exception as error:
                     failures.report("a sweep pass failed", error)
+                    next_sweep = clock() + sweep_gap
                 listing = None
-                next_sweep = clock() + sweep_every
                 if after_scan:
                     next_scanned = clock() + sweep_gap
             elif listing is None and not passes.pending:
