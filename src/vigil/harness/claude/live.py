@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -50,6 +50,14 @@ class LiveRun:
     at: datetime  # statusUpdatedAt, or the file's modification time
     version: str | None
     pid: int = 0
+    gone_at: datetime | None = field(default=None, compare=False)
+    """When it was first missing from the registry; None while it is there, and when no pass saw it
+    leave."""
+
+
+ENDED = "ended"
+"""The `state` of a `LiveRun` read from the store whose run has ended. No registry file has it, so
+the session's return is always a change."""
 
 
 def process_alive(pid: int, proc_start: int | None) -> bool:
@@ -312,8 +320,49 @@ def advance(
         # not carry this one over that session's file.
         if run.state != "idle":
             recorded[session] = replace(
-                run, state="idle", waiting_on=None, at=stamps[session], pid=0
+                run,
+                state="idle",
+                waiting_on=None,
+                at=stamps[session],
+                pid=0,
+                gone_at=run.gone_at or stamps[session],
             )
-        elif at - run.at < keep:
-            recorded[session] = replace(run, pid=0)
+        elif run.pid:
+            recorded[session] = replace(run, pid=0, gone_at=max(at, run.at))
+        elif at - (run.gone_at or run.at) < keep:
+            recorded[session] = run
     return recorded
+
+
+def end_event(
+    session: str, run: str, *, machine: str, parent_run: str | None, at: datetime
+) -> Event:
+    """The end at `at` of a run that said nothing of it: `session.ended` for a session that is no
+    longer running, and `agent.finished` for an agent of one."""
+    name = "session.ended" if run == session else "agent.finished"
+    return Event(
+        id=event_id(machine, HARNESS, f"registry/{session}", f"{run}@{at.isoformat()}", name),
+        name=name,
+        observed_at=at,
+        machine=machine,
+        harness=HARNESS,
+        harness_version=None,
+        session=session,
+        run=run,
+        parent_run=parent_run,
+        source="inferred",
+        attrs={},
+    )
+
+
+def guessed_idle(session: str, *, machine: str, at: datetime) -> Event:
+    """The guess that a session which was never seen running is idle since its last event, `at`."""
+    return _state_event(
+        LiveRun(session, "idle", None, at, version=None),
+        machine=machine,
+        state="idle",
+        waiting_on=None,
+        record_key=f"idle@{at.isoformat()}",
+        at=at,
+        source="inferred",
+    )

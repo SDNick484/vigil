@@ -4,7 +4,10 @@ It holds the events, one `runs` row derived from them for each agent run, a hub'
 machine's events, and a collector's offset into each source. An event is stored once per
 `(machine, id)`, and a run comes out the same whatever order its events arrive in, except that of
 two states with the same time it keeps the last to arrive. Every function that writes commits
-before it returns."""
+before it returns.
+
+A run has ended when nothing of it is later than its last end event (`ENDS`). Any other event after
+that reopens it: `ended_at` is cleared, and the time between the two is a `Gap`."""
 
 import json
 import secrets
@@ -12,7 +15,7 @@ import sqlite3
 import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from vigil.fleet.events import SEMCONV, Event, to_wire
@@ -53,6 +56,24 @@ class StateChange:
     waiting_on: str | None
     source: str
 
+
+@dataclass(frozen=True, slots=True)
+class Gap:
+    """The time between an end of a run and the event that reopened it."""
+
+    machine: str
+    run: str
+    start: datetime
+    end: datetime
+
+
+ENDS = ("session.ended", "agent.finished")
+"""The events that end a run."""
+
+MAX_AHEAD = timedelta(days=1)
+"""How far ahead of a hub's clock an event's time may be. A later one is stored and counted as
+taken, and changes nothing else: the store takes only a later state, so it would freeze its run
+until then. A collector has no other clock to hold its own events against."""
 
 _opening = threading.Lock()
 """Held while a store is created (`open_store`)."""
@@ -138,7 +159,8 @@ def append(
                 ),
             )
             if cursor.rowcount:
-                _update_run(conn, event)
+                if received_at is None or event.observed_at <= received_at + MAX_AHEAD:
+                    _update_run(conn, event)
                 added += 1
     return added
 
@@ -147,6 +169,7 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
     at = to_db(event.observed_at)
     key = (event.machine, event.run)
     main = event.run == event.session
+    parent = None if event.parent_run == event.run else event.parent_run
     conn.execute(
         "INSERT OR IGNORE INTO runs (machine, run, session, parent_run, harness, kind, depth, "
         "started_at, last_event_at, state, state_source, state_at) "
@@ -154,7 +177,7 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
         (
             *key,
             event.session,
-            event.parent_run,
+            parent,
             event.harness,
             "main" if main else "subagent",
             0 if main else 1,
@@ -165,8 +188,20 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
     conn.execute(
         "UPDATE runs SET started_at = min(started_at, ?), last_event_at = max(last_event_at, ?), "
         "parent_run = coalesce(parent_run, ?) WHERE machine = ? AND run = ?",
-        (at, at, event.parent_run, *key),
+        (at, at, parent, *key),
     )
+    # So an end is always at `last_event_at`, and one that arrives late, after a later event of
+    # another kind, ends nothing. Of an end and another event at one time, the end counts.
+    if event.name in ENDS:
+        conn.execute(
+            "UPDATE runs SET ended_at = ? WHERE machine = ? AND run = ? AND last_event_at = ?",
+            (at, *key, at),
+        )
+    else:
+        conn.execute(
+            "UPDATE runs SET ended_at = NULL WHERE machine = ? AND run = ? AND ended_at < ?",
+            (*key, at),
+        )
     attrs = event.attrs
     match event.name:
         case "session.started":
@@ -187,12 +222,6 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
                     attrs.get("vigil.agent.depth"),
                     *key,
                 ),
-            )
-        case "agent.finished" | "session.ended":
-            conn.execute(
-                "UPDATE runs SET ended_at = max(coalesce(ended_at, ''), ?) "
-                "WHERE machine = ? AND run = ?",
-                (at, *key),
             )
         case "session.state_changed":
             # `<=`: of two states at one time the last to arrive counts, as in `state_changes`.
@@ -366,8 +395,56 @@ def run_state(conn: sqlite3.Connection, machine: str, harness: str, session: str
     return None if row is None else _run_row(row)
 
 
-_STATE_COLUMNS = "SELECT seq, observed_at, source, attrs FROM events "
-_STATE_OF_RUN = "WHERE name = 'session.state_changed' AND machine = :machine AND run = :run "
+def last_event_at(conn: sqlite3.Connection, machine: str, run: str) -> datetime | None:
+    """The time of the newest event of `run`, or None when it has none."""
+    row = conn.execute(
+        "SELECT last_event_at FROM runs WHERE machine = ? AND run = ?", (machine, run)
+    ).fetchone()
+    return None if row is None else _time(row["last_event_at"])
+
+
+_MAIN_OPEN = (
+    "SELECT * FROM runs WHERE ended_at IS NULL AND state = ? AND machine = ? AND harness = ? "
+    "AND run = session "
+)
+
+
+def idle_sessions(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
+    """The main runs that are idle, have no end, and were once listed as a running session. One
+    that is only guessed to be idle, since it was never seen running, is left out."""
+    rows = conn.execute(
+        _MAIN_OPEN + "AND EXISTS (SELECT 1 FROM events WHERE name = 'session.state_changed' "
+        "AND events.machine = runs.machine AND events.run = runs.run AND source = 'registry')",
+        ("idle", machine, harness),
+    )
+    return [_run_row(row) for row in rows]
+
+
+def stateless_sessions(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
+    """The main runs with no end of which no state was ever recorded."""
+    rows = conn.execute(_MAIN_OPEN + "AND state_at = ''", ("unknown", machine, harness))
+    return [_run_row(row) for row in rows]
+
+
+def orphans(conn: sqlite3.Connection, machine: str, harness: str) -> list[tuple[RunRow, datetime]]:
+    """The subagent runs with no end whose session has ended, each with the time it did."""
+    rows = conn.execute(
+        "SELECT child.*, main.ended_at AS session_ended_at FROM runs AS child "
+        "JOIN runs AS main ON main.machine = child.machine AND main.run = child.session "
+        "WHERE child.ended_at IS NULL AND main.ended_at IS NOT NULL "
+        "AND child.machine = ? AND child.harness = ? AND child.run != child.session",
+        (machine, harness),
+    )
+    return [(_run_row(row), _time(row["session_ended_at"])) for row in rows]
+
+
+# What `MAX_AHEAD` lets set nothing is not drawn either once its time has come.
+_IN_TIME = "(received_at IS NULL OR julianday(observed_at) <= julianday(received_at) + 1) "
+# Both indexes are named, or the planner takes `events_run` and reads every event of the run.
+_STATE_COLUMNS = "SELECT seq, observed_at, source, attrs FROM events INDEXED BY events_state "
+_STATE_OF_RUN = (
+    f"WHERE name = 'session.state_changed' AND machine = :machine AND run = :run AND {_IN_TIME}"
+)
 _STATES_BETWEEN = (
     f"SELECT * FROM ({_STATE_COLUMNS}{_STATE_OF_RUN}"
     "AND observed_at < :start ORDER BY observed_at DESC, seq DESC LIMIT 1) "
@@ -401,6 +478,31 @@ def state_changes(
             )
         )
     return changes
+
+
+_IS_END = f"name IN {ENDS} "
+_GAPS = (
+    "SELECT max(ended) AS ended, reopened FROM (SELECT observed_at AS ended, ("
+    "SELECT observed_at FROM events AS later WHERE later.machine = last.machine "
+    f"AND later.run = last.run AND later.observed_at > last.observed_at AND NOT {_IS_END}"
+    f"AND {_IN_TIME}ORDER BY later.observed_at LIMIT 1) AS reopened "
+    f"FROM events AS last INDEXED BY events_ended WHERE {_IS_END}AND machine = :machine "
+    f"AND run = :run AND observed_at <= :end AND {_IN_TIME}) "
+    "WHERE reopened >= :start GROUP BY reopened ORDER BY reopened"
+)
+
+
+def gaps(
+    conn: sqlite3.Connection, runs: Iterable[RunRow], start: datetime, end: datetime
+) -> list[Gap]:
+    """The times in the window from `start` to `end` between an end of each of `runs` and the
+    event that reopened it, oldest first for each."""
+    window = {"start": to_db(start), "end": to_db(end)}
+    return [
+        Gap(run.machine, run.run, _time(row["ended"]), _time(row["reopened"]))
+        for run in runs
+        for row in conn.execute(_GAPS, {"machine": run.machine, "run": run.run, **window})
+    ]
 
 
 def _time(value: str) -> datetime:

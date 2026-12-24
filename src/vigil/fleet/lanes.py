@@ -5,12 +5,12 @@ machine whose clock is wrong cannot draw outside it."""
 
 import dataclasses
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from vigil.fleet.store import LASTING, MAX_DEPTH, RunRow, StateChange
+from vigil.fleet.store import LASTING, MAX_DEPTH, Gap, RunRow, StateChange
 
 MAX_FINISHED_CHILDREN = 8
 """How many of a parent's finished children get a lane, the newest ones, not counting those with a
@@ -72,11 +72,17 @@ class Layout:
 
 
 def layout(
-    runs: Sequence[RunRow], changes: Sequence[StateChange], *, start: datetime, end: datetime
+    runs: Sequence[RunRow],
+    changes: Sequence[StateChange],
+    gaps: Sequence[Gap] = (),
+    *,
+    start: datetime,
+    end: datetime,
 ) -> Layout:
     """Lay out the runs that belong to the window from `start` to `end` (as
     `vigil.fleet.store.runs_between` picks them): a block of rows for each machine, each child
-    below its parent."""
+    below its parent. A run that ended and went on is one lane, with a segment in the state "ended"
+    for each of its `gaps`."""
 
     def clamp(at: datetime) -> datetime:
         return min(max(at, start), end)
@@ -84,17 +90,24 @@ def layout(
     history: defaultdict[tuple[str, str], list[StateChange]] = defaultdict(list)
     for change in sorted(changes, key=lambda change: change.at):
         history[change.machine, change.run].append(change)
+    closed: defaultdict[tuple[str, str], list[Gap]] = defaultdict(list)
+    for gap in sorted(gaps, key=lambda gap: gap.start):
+        closed[gap.machine, gap.run].append(gap)
     machines: defaultdict[str, list[RunRow]] = defaultdict(list)
+    parents: defaultdict[str, dict[str, str | None]] = defaultdict(dict)
+    for run in runs:
+        parents[run.machine][run.run] = run.parent_run
     for run in _belonging(runs, start, end):
         machines[run.machine].append(run)
 
     lanes: list[Lane] = []
     for machine in sorted(machines):
-        for run, hidden in _ordered(machines[machine]):
+        for run, hidden in _ordered(machines[machine], parents[machine]):
             ended = _ended_at(run)
             segments = []
+            key = (machine, run.run)
             for first, last, state, waiting_on, inferred in _spans(
-                run, history.get((machine, run.run), []), end
+                run, history.get(key, []), closed.get(key, []), end
             ):
                 first, last = clamp(first), clamp(last)
                 if first < last:
@@ -170,19 +183,46 @@ def _belonging(runs: Sequence[RunRow], start: datetime, end: datetime) -> list[R
     return [run for key, run in given.items() if key in kept]
 
 
+type _Span = tuple[datetime, datetime, str, str | None, bool]
+
+
 def _spans(
-    run: RunRow, changes: Sequence[StateChange], end: datetime
-) -> list[tuple[datetime, datetime, str, str | None, bool]]:
+    run: RunRow, changes: Sequence[StateChange], gaps: Sequence[Gap], end: datetime
+) -> list[_Span]:
     """The run's `(start, end, state, waiting_on, inferred)` stretches, not yet clamped to the
-    window. `changes` are the run's own, oldest first."""
-    ended = _ended_at(run)
+    window. `changes` and `gaps` are the run's own, oldest first."""
+    spans: list[_Span] = []
+    begin = run.started_at
+    left = list(changes)
+    for gap in gaps:
+        own = [change for change in left if change.at < gap.end]
+        left = left[len(own) :]
+        spans += _stretch(run, own, begin, gap.start, end, reopened=begin != run.started_at)
+        spans.append((gap.start, gap.end, "ended", None, True))
+        begin = gap.end
+    return spans + _stretch(run, left, begin, _ended_at(run), end, reopened=bool(gaps))
+
+
+def _stretch(
+    run: RunRow,
+    changes: Sequence[StateChange],
+    begin: datetime,
+    ended: datetime | None,
+    end: datetime,
+    *,
+    reopened: bool,
+) -> list[_Span]:
+    """One stretch of the run, from `begin` until it `ended`, or until now, which is `end`."""
     stop = end if ended is None else ended
     if changes:
         untils = [change.at for change in changes[1:]] + [stop]
-        first = min(max(changes[0].at, run.started_at), stop)
-        return [(run.started_at, first, "unknown", None, True)] + [
+        first = min(max(changes[0].at, begin), stop)
+        # Before its first state it did something: what reopened it, or, when that state is only
+        # a guess that it has stopped, all that is known of it.
+        worked = reopened or (changes[0].state, changes[0].source) == ("idle", "inferred")
+        return [(begin, first, "running" if worked else "unknown", None, True)] + [
             (
-                max(change.at, run.started_at),
+                max(change.at, begin),
                 min(until, stop),
                 change.state,
                 change.waiting_on,
@@ -191,36 +231,39 @@ def _spans(
             for change, until in zip(changes, untils, strict=True)
         ]
     if ended is not None:
-        return [(run.started_at, ended, "running", None, True)]
-    seen = max(run.last_event_at, run.started_at)
+        return [(begin, ended, "running", None, True)]
+    seen = max(run.last_event_at, begin)
     if run.kind != "main":  # Only main runs report their state.
         seen += WORKING_FOR
     return [
-        (run.started_at, seen, "running", None, True),
+        (begin, seen, "running", None, True),
         (seen, end, "unknown", None, True),
     ]
 
 
-def _ordered(runs: Sequence[RunRow]) -> list[tuple[RunRow, int]]:
+def _ordered(
+    runs: Sequence[RunRow], ancestry: Mapping[str, str | None]
+) -> list[tuple[RunRow, int]]:
     """One machine's runs in row order, each with the number of its children left out. Main runs
     come first, then the children whose parent is not among `runs`; each is followed by its
     descendants. Siblings and each of those two groups are in order of `started_at`. A child that
-    is left out takes all its descendants with it."""
+    is left out takes all its descendants with it. `ancestry` has the parent of every run that is
+    known, also of those that are not among `runs`."""
     runs = sorted(runs, key=lambda run: (run.started_at, run.run))
-    parents = {run.run: run.parent_run for run in runs}
+    parents = {run.run for run in runs}
     children: defaultdict[str, list[RunRow]] = defaultdict(list)
     for run in runs:
         if run.parent_run in parents:
             children[run.parent_run].append(run)
 
-    # The runs that have a descendant still running.
+    # The runs that have a descendant still running, also through one that is not in the window.
     busy: set[str] = set()
     for run in runs:
         if run.ended_at is None:
             above = run.parent_run
-            while above in parents and above not in busy:
+            while above is not None and above not in busy:
                 busy.add(above)
-                above = parents[above]
+                above = ancestry.get(above)
 
     placed: dict[str, tuple[RunRow, int]] = {}
     hidden: set[str] = set()

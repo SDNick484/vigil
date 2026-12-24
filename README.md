@@ -753,6 +753,10 @@ time. A run with no end is on it when something happened in it in that time, or 
 reported running or waiting on you, however long ago. An idle or unknown session leaves the page
 once it has been so for longer than that.
 
+A session ends when it leaves Claude Code's list of running sessions, and so do its unfinished
+subagents. When it is resumed, or a finished subagent is sent a message, the same line goes on
+after a break. After `/clear` the old session ends and a new line starts.
+
 It is off by default. To turn it on, add this to the machine's config and restart vigil:
 
     [fleet]

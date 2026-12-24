@@ -192,6 +192,12 @@ call seen in two files is one event (spike A).
    opened or closed, and not which tool or agent it belongs to, nor how it was answered. The
    adapter joins a prompt with the open tool calls and leaves the tool empty when more than one
    is open. The outcome comes later, from the transcript's tool result (spike A).
+8. **An end is not final.** Any later event of a run other than an end reopens it. A session that
+   leaves the registry ends, as does each of its subagents with no end, and both are marked
+   `inferred`. A session with a transcript that was never seen in the registry is guessed to be
+   idle, and has no end.
+9. **A hub does not trust a clock far ahead of its own.** An event stamped more than a day ahead of
+   the hub's time is stored, and does not change its run.
 
 ## 7. Harness adapters
 

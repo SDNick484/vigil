@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.lanes import layout, to_json
-from vigil.fleet.store import last_seq, runs_between, state_changes
+from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
 from vigil.web import state
 from vigil.web.pages import _render
 
@@ -62,7 +62,13 @@ def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180)
         # Read first: what arrives after it is told by the stream.
         cursor = last_seq(conn)
         runs = runs_between(conn, start, now)
-        result = layout(runs, state_changes(conn, runs, start, now), start=start, end=now)
+        result = layout(
+            runs,
+            state_changes(conn, runs, start, now),
+            gaps(conn, runs, start, now),
+            start=start,
+            end=now,
+        )
     contact = _contact(request, result.machines)
     return to_json(result, cursor=cursor) | {"now": now.isoformat(), "contact": contact}
 
