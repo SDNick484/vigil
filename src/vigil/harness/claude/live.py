@@ -1,0 +1,235 @@
+"""Claude Code's session registry as live state, and its changes as fleet events.
+
+Claude Code keeps `<claude_home>/sessions/<pid>.json` for each running process. Another program
+writes these files, so any content is expected, and they are only ever opened for reading. Their
+format has no promise of stability (`docs/research/03a-inventory-claude-code.md`, section 7)."""
+
+import json
+import os
+import re
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
+from vigil.harness.claude.events import HARNESS
+
+_FILE = re.compile(r"([0-9]+)\.json")
+"""A registry file. Others beside it (such as `.key` files) are never opened."""
+_PROC_START = re.compile(r"[0-9]{1,20}")
+_RETRY_AFTER = 0.05
+"""Seconds before an unreadable file is read once more: it is read while being written."""
+_STATES = {
+    "busy": "running",
+    "idle": "idle",
+    "shell": "idle",  # the turn is over and a background shell is still running
+    "waiting": "requires_action",
+}
+_WAITING_ON = {
+    "permission prompt": "permission",
+    "sandbox request": "permission",  # UNVERIFIED
+    "worker request": "permission",  # UNVERIFIED
+    "input needed": "question",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class LiveRun:
+    """One running session, as its registry file last said."""
+
+    session: str
+    state: str  # one of STATES
+    waiting_on: str | None
+    at: datetime  # statusUpdatedAt, or the file's modification time
+    version: str | None
+    pid: int = 0
+
+
+def process_alive(pid: int, proc_start: int | None) -> bool:
+    """True when process `pid` exists and, if `proc_start` is given, started then. The start time
+    tells it apart from a later process with the same pid."""
+    process = Path("/proc") / str(pid)
+    if proc_start is None:
+        return process.exists()
+    try:
+        stat = (process / "stat").read_bytes()
+    except OSError:
+        return False
+    # Field 2 is the command in parentheses and may hold spaces, so count from after it:
+    # field 22 is the 20th of what follows.
+    fields = stat.rpartition(b")")[2].split()
+    return len(fields) > 19 and fields[19] == str(proc_start).encode()
+
+
+def _load(path: Path) -> tuple[dict[str, Any], float] | None:
+    """The object in the registry file `path` and the file's modification time, or None when it
+    cannot be parsed."""
+    try:
+        # Opening a pipe would block.
+        if not path.is_file():
+            return None
+        with path.open("rb") as handle:
+            modified = os.fstat(handle.fileno()).st_mtime
+            data = json.loads(handle.read())
+    except OSError, ValueError, RecursionError:
+        return None
+    if not isinstance(data, dict) or "sessionId" not in data:
+        return None
+    return data, modified
+
+
+def _proc_start(value: object) -> int | None:
+    """`procStart`, which Claude Code writes as a string of digits."""
+    if type(value) is int:
+        return value
+    if isinstance(value, str) and _PROC_START.fullmatch(value):
+        return int(value)
+    return None
+
+
+def _updated_at(value: object, modified: float) -> datetime:
+    """`statusUpdatedAt` (milliseconds since the epoch), else the file's modification time."""
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        try:
+            return datetime.fromtimestamp(value / 1000, UTC)
+        except ValueError, OverflowError, OSError:
+            pass
+    return datetime.fromtimestamp(modified, UTC)
+
+
+def _run(pid: int, data: Mapping[str, object], modified: float) -> LiveRun | None:
+    """The run a registry object describes, or None when its session id cannot be one."""
+    session = data.get("sessionId")
+    if not isinstance(session, str) or not Ident().accepts(session):
+        return None
+    status = data.get("status")
+    waiting = data.get("waitingFor")
+    version = data.get("version")
+    return LiveRun(
+        session=session,
+        state=_STATES.get(status, "unknown") if isinstance(status, str) else "unknown",
+        waiting_on=None
+        if waiting is None
+        else (_WAITING_ON.get(waiting, "other") if isinstance(waiting, str) else "other"),
+        at=_updated_at(data.get("statusUpdatedAt"), modified),
+        version=version if isinstance(version, str) and VERSION.fullmatch(version) else None,
+        pid=pid,
+    )
+
+
+def read_registry(
+    claude_home: Path,
+    *,
+    alive: Callable[[int, int | None], bool] = process_alive,
+    previous: Mapping[str, LiveRun] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+) -> dict[str, LiveRun] | None:
+    """The running sessions by session id: {} when there is no registry, None when it cannot be
+    listed.
+
+    A file that cannot be parsed, even on a second read, keeps its pid's run from `previous`, so
+    a torn read does not make a session look gone."""
+    folder = claude_home / "sessions"
+    try:
+        names = sorted(os.listdir(folder))
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    last = {run.pid: run for run in (previous or {}).values()}
+    runs: dict[str, LiveRun] = {}
+    for name in names:
+        match = _FILE.fullmatch(name)
+        if match is None:
+            continue
+        pid = int(match[1])
+        loaded = _load(folder / name)
+        if loaded is None:
+            sleep(_RETRY_AFTER)
+            loaded = _load(folder / name)
+        if loaded is None:
+            run = last.get(pid)
+        else:
+            data, modified = loaded
+            if not alive(pid, _proc_start(data.get("procStart"))):
+                continue
+            run = _run(pid, data, modified)
+        # After `/clear` or a resume, two files can name one session.
+        if run is not None and (run.session not in runs or run.at > runs[run.session].at):
+            runs[run.session] = run
+    return runs
+
+
+def _state_event(
+    run: LiveRun,
+    *,
+    machine: str,
+    state: str,
+    waiting_on: str | None,
+    record_key: str,
+    at: datetime,
+    source: str,
+) -> Event:
+    name = "session.state_changed"
+    return Event(
+        id=event_id(machine, HARNESS, f"registry/{run.session}", record_key, name),
+        name=name,
+        observed_at=at,
+        machine=machine,
+        harness=HARNESS,
+        harness_version=run.version,
+        session=run.session,
+        run=run.session,
+        parent_run=None,
+        source=source,
+        attrs=clean_attrs({"vigil.state": state, "vigil.waiting_on": waiting_on}),
+    )
+
+
+def state_events(
+    before: Mapping[str, LiveRun] | None,
+    now: Mapping[str, LiveRun] | None,
+    *,
+    machine: str,
+    at: datetime,
+) -> list[Event]:
+    """The `session.state_changed` events that turn `before` into `now`.
+
+    `at` is the time of what is inferred: a session that is gone is idle, and after a failed probe
+    (`now` is None) every known session is unknown."""
+    before = before or {}
+
+    def inferred(run: LiveRun, state: str) -> Event:
+        return _state_event(
+            run,
+            machine=machine,
+            state=state,
+            waiting_on=None,
+            record_key=f"{state}@{at.isoformat()}",
+            at=at,
+            source="inferred",
+        )
+
+    if now is None:
+        return [inferred(run, "unknown") for run in before.values()]
+    events: list[Event] = []
+    for session, run in now.items():
+        old = before.get(session)
+        if old is not None and (old.state, old.waiting_on) == (run.state, run.waiting_on):
+            continue
+        events.append(
+            _state_event(
+                run,
+                machine=machine,
+                state=run.state,
+                waiting_on=run.waiting_on,
+                record_key=f"{run.state}|{run.waiting_on or ''}@{run.at.isoformat()}",
+                at=run.at,
+                source="registry",
+            )
+        )
+    events += [inferred(run, "idle") for session, run in before.items() if session not in now]
+    return events
