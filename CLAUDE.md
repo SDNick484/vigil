@@ -40,8 +40,10 @@ CI runs exactly this; run it before every commit:
 - A hub never runs any agent binary, and has no route that starts, answers, or messages an agent.
 - Ingest also accepts `POST /ingest/{name}/events`, a batch of fleet events, under the same `push` rule. The hub drops an event that fails the allow-list or the shape rules and stores the rest of the batch; it refuses a batch only for a malformed envelope, an event that names another machine, or a machine whose stored events have reached `hub_mode.max_events_mb`.
 - Fleet events (`vigil.fleet`) carry names, ids, counts, kinds, and times only: attribute keys come from one allow-list (`vigil.fleet.events.ATTRS`), and for anything else the machine drops the attribute, and the hub drops the event.
-- The fleet collector and the event sender run only with `[fleet] enabled = true`, and never on a hub. With it off, a local vigil starts neither and creates no `fleet.db`.
+- The fleet collector and the event sender run only with `[fleet] enabled = true`, and never on a hub. With it off, a local vigil starts neither, and creates `fleet.db` only when an audited action is recorded.
 - Fleet events are deleted only by retention (`vigil.fleet.retention`), and only when their run has ended, its rollup holds what they add, and, on a machine that sends to a hub, the hub has acknowledged them. Retention takes the time from a clock that is passed in, and never changes a cursor's `seq`.
+- Every control action (Resume, Restart with Remote Control, Start, Review, Apply, and Always use; on the web and from the command line) writes a row to the hash-chained audit log (`vigil.fleet.audit`, table `audit` in `fleet.db`) before it has any effect, and is refused when the row cannot be written. A row holds ids, a project's name, and the actor (a token's name, `loopback`, `login`, `cli`, or the Access identity): never a credential, and nothing about a prompt, not its hash or its length. A hub writes no row of its own.
+- An `observe` credential may only GET and HEAD, by one rule in `vigil.web.security.authorize` that does not look at the path, and has no ingest route.
 - The live page (`GET /live`) is served under the strict content security policy `vigil.web.fleet.LIVE_CSP`, with no inline script or style.
 
 ## Append points

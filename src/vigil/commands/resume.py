@@ -6,8 +6,9 @@ import shlex
 import sys
 
 from vigil.claude_cli import capabilities, live_sessions
-from vigil.commands import find_session, open_index
+from vigil.commands import audited, find_session, open_index
 from vigil.config import Config
+from vigil.fleet.audit import AuditError
 from vigil.resume import ResumePlan, ResumeRefused, copy_note, execute, plan_resume
 
 
@@ -44,13 +45,19 @@ class ResumeCommand:
                 return 1
             caps = capabilities()
             try:
-                plan = plan_resume(row, caps, live_sessions(caps), config.resume, os.environ)
                 if args.print_only:
-                    print(describe(plan))
+                    live = live_sessions(caps)
+                    print(describe(plan_resume(row, caps, live, config.resume, os.environ)))
                     return 0
-                launched = execute(plan, conn=conn)
+                with audited(config, "resume", row) as action:
+                    plan = plan_resume(row, caps, live_sessions(caps), config.resume, os.environ)
+                    action.allow()
+                    launched = execute(plan, conn=conn)
             except ResumeRefused as refused:
                 print(f"vigil: {refused.reason}", file=sys.stderr)
+                return 2
+            except AuditError as error:
+                print(f"vigil: not resumed: {error}", file=sys.stderr)
                 return 2
         finally:
             conn.close()

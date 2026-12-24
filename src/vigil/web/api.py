@@ -22,6 +22,7 @@ import vigil
 from vigil.catalog import current_catalog
 from vigil.claude_cli import Capabilities, LiveSession
 from vigil.commands import resume_command
+from vigil.fleet.audit import Action
 from vigil.hub import find_hub_session, hub_projects, hub_rows
 from vigil.index.db import to_db
 from vigil.index.queries import (
@@ -52,6 +53,7 @@ from vigil.resume import (
 from vigil.serialize import apply_status
 from vigil.usage import build_report, catalog_entry_to_dict, refresh_sources, report_to_dict
 from vigil.web import WebState, connection, local_only, state
+from vigil.web.audit import audited
 from vigil.wire import SessionRecord, session_to_dict
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
@@ -446,7 +448,8 @@ def resume(request: Request, session_id: str) -> dict[str, object] | JSONRespons
         with session_lock(row.session_id):
             caps, live = web.live.get(fresh=True)
             try:
-                started = start_resume(web, conn, row, caps, live)
+                with audited(request, "resume", session=row.session_id) as action:
+                    started = start_resume(web, conn, row, caps, live, action)
             except ResumeRefused as refused:
                 return refusal_response(409, refused.reason, restartable=refused.restartable)
     return resume_answer(web, started)
@@ -466,17 +469,19 @@ def start_resume(
     row: SessionRow,
     caps: Capabilities,
     live: dict[str, LiveSession] | None,
+    action: Action,
     extra_flags: Sequence[str] = (),
 ) -> _Started:
     """Plan the resume of `row` against `live` (with `extra_flags` if it is started) and carry it
-    out. Sessions that could not be listed (`live` is None) are planned for as not live. Raises
-    ResumeRefused."""
+    out, once `action` is recorded. Sessions that could not be listed (`live` is None) are planned
+    for as not live. Raises ResumeRefused, or AuditError."""
     live = live or {}
     plan = plan_resume(row, caps, live, web.config.resume, os.environ, extra_flags)
     if not TERMINAL_ALLOWED.get() and plan.start is None:
         # Live with a link (plan_resume refuses it without one): start nothing.
+        action.allow("joined")
         return _Started(_as_it_is(plan), None, joinable_link(row, live))
-    return launch_plan(plan, conn)
+    return launch_plan(plan, conn, action)
 
 
 def _as_it_is(plan: ResumePlan) -> Launched:
@@ -484,8 +489,10 @@ def _as_it_is(plan: ResumePlan) -> Launched:
     return Launched(shlex.join(plan.attach), plan.terminal, plan.session_id)
 
 
-def launch_plan(plan: ResumePlan, conn: sqlite3.Connection) -> _Started:
-    """Carry out `plan`, which starts a session. Raises ResumeRefused."""
+def launch_plan(plan: ResumePlan, conn: sqlite3.Connection, action: Action) -> _Started:
+    """Carry out `plan`, which starts a session, once `action` is recorded. Raises ResumeRefused,
+    or AuditError when it is not, and then nothing is started."""
+    action.allow()
     launched_at = datetime.now(UTC)
     return _Started(execute(plan, conn=conn), launched_at, None)
 
@@ -547,32 +554,37 @@ def restart_remote(
         if row is None:
             return refusal_response(404, _no_session(session_id))
         with session_lock(row.session_id):
-            caps, listed = web.live.get(fresh=True)
-            live = listed or {}
-            running = live.get(row.session_id)
-            link = joinable_link(row, live) if running is not None else None
-            if link is not None:
-                attach = shlex.join(attach_argv(row.session_id))
-                return _resumed(Launched(attach, None, row.session_id), link)
-            if running is None or running.kind != "background":
-                return refusal_response(
-                    409,
-                    "only a session running in the background can be restarted",
-                    restartable=False,
-                )
             try:
-                # Everything that can refuse a start is checked before anything is stopped.
-                plan_resume(row, caps, _without(live, row), web.config.resume, os.environ)
-                stop_session(row.session_id, web.live.probe)
+                with audited(request, "restart-remote", session=row.session_id) as action:
+                    started = _restart(web, conn, row, action)
             except ResumeRefused as refused:
                 return refusal_response(409, refused.reason, restartable=False)
-            caps, listed = web.live.get(fresh=True)
-            try:
-                started = start_resume(web, conn, row, caps, listed)
-            except ResumeRefused as refused:
-                reason = f"stopped, but could not start it again: {refused.reason}"
-                return refusal_response(409, reason, restartable=False)
     return resume_answer(web, started)
+
+
+def _restart(web: WebState, conn: sqlite3.Connection, row: SessionRow, action: Action) -> _Started:
+    """Stop `row` and start it again, once `action` is recorded, unless it can already be joined.
+    Raises ResumeRefused, or AuditError with nothing stopped."""
+    caps, listed = web.live.get(fresh=True)
+    live = listed or {}
+    running = live.get(row.session_id)
+    link = joinable_link(row, live) if running is not None else None
+    if link is not None:
+        action.allow("joined")
+        attach = shlex.join(attach_argv(row.session_id))
+        return _Started(Launched(attach, None, row.session_id), None, link)
+    if running is None or running.kind != "background":
+        raise ResumeRefused("only a session running in the background can be restarted")
+    # Everything that can refuse a start is checked before anything is stopped.
+    plan_resume(row, caps, _without(live, row), web.config.resume, os.environ)
+    action.allow()
+    stop_session(row.session_id, web.live.probe)
+    caps, listed = web.live.get(fresh=True)
+    try:
+        return start_resume(web, conn, row, caps, listed, action)
+    except ResumeRefused as refused:
+        reason = f"stopped, but could not start it again: {refused.reason}"
+        raise ResumeRefused(reason) from refused
 
 
 def _resumed(launched: Launched, link: str | None, *, pending: bool = False) -> dict[str, object]:

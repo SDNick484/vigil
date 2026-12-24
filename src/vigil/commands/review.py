@@ -11,10 +11,11 @@ import sys
 
 from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.claude_cli import capabilities
-from vigil.commands import find_session, open_index
+from vigil.commands import audited, find_session, open_index
 from vigil.config import Config
 from vigil.flags import FlagRefused, check, parse_suggested
-from vigil.review.runner import ReviewRefused, busy_review, run_review
+from vigil.fleet.audit import AuditError
+from vigil.review.runner import ReviewRefused, busy_review, check_reviewable, run_review
 from vigil.review.schema import Suggestion
 from vigil.review.store import Review, get_review, review_to_dict
 
@@ -91,16 +92,22 @@ class ReviewCommand:
             refresh_catalog(conn)
             catalog = current_catalog(conn)
             try:
-                review_id = run_review(
-                    row,
-                    config.review,
-                    catalog,
-                    config.resume.default_flags,
-                    conn,
-                    claude_version=capabilities().version,
-                )
+                with audited(config, "review", row) as action:
+                    check_reviewable(row)
+                    action.allow()
+                    review_id = run_review(
+                        row,
+                        config.review,
+                        catalog,
+                        config.resume.default_flags,
+                        conn,
+                        claude_version=capabilities().version,
+                    )
             except ReviewRefused as refused:
                 print(f"vigil: {refused.reason}", file=sys.stderr)
+                return 2
+            except AuditError as error:
+                print(f"vigil: not reviewed: {error}", file=sys.stderr)
                 return 2
             review = get_review(conn, review_id)
         finally:

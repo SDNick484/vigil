@@ -4,16 +4,20 @@ Shared by the commands that read the index: they open it, bring it up to date wi
 scan, and look sessions up the same way.
 """
 
+import functools
 import shlex
 import sqlite3
 import sys
 
 from vigil.config import Config
+from vigil.fleet.audit import Action, ActionName, AuditLog, policy_hash
+from vigil.fleet.store import open_store
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import ScanStats
 from vigil.index.scanner import scan as scan_transcripts  # `scan` is the submodule's name
-from vigil.paths import index_path
+from vigil.paths import fleet_path, index_path
+from vigil.peers import local_machine
 
 
 def open_index(config: Config) -> sqlite3.Connection:
@@ -56,3 +60,16 @@ def _quoted_folder(cwd: str) -> str:
     if cwd.startswith("~/"):
         return "~/" + shlex.quote(cwd[2:])
     return shlex.quote(cwd)
+
+
+def audited(config: Config, name: ActionName, row: SessionRow) -> Action:
+    """The context to take the action `name` on `row` in, asked for at a terminal
+    (`vigil.fleet.audit`)."""
+    audit = AuditLog(
+        functools.partial(open_store, fleet_path()),
+        local_machine(config),
+        emit=config.fleet.enabled and config.mode != "hub",
+    )
+    return audit.action(
+        name, actor="cli", policy=policy_hash(config), targets={"session": row.session_id}
+    )

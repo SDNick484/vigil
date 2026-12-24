@@ -22,6 +22,8 @@ The rules, checked on both requests and again by `plan_start_new`:
 - The POST passes the guard (`vigil.web.security`: same `Origin` for this machine and for the
   cookie or an Access user, so a cross-site POST is refused), must carry `confirm=yes`, and must
   come from a person's browser: a bearer token or an Access service token is refused (403).
+- The start is recorded in the audit log (`vigil.fleet.audit`) with the folder's name, and with
+  nothing about the prompt.
 """
 
 import logging
@@ -50,6 +52,7 @@ from vigil.resume import (
 )
 from vigil.web import connection, local_only, state
 from vigil.web.api import RefusalOut, ResumeOut, launch_plan, refusal_response, resume_answer
+from vigil.web.audit import audited
 from vigil.web.auth import Grant
 from vigil.web.pages import templates
 from vigil.web.security import ACCESS_KEY, GRANT_KEY
@@ -248,24 +251,27 @@ def start_session(
     if confirm != "yes":
         return refusal_response(400, "starting needs confirm=yes")
     if not from_a_browser(request):
-        return refusal_response(
-            403, "a session with a prompt is started only from the confirm page, in a browser"
-        )
+        with audited(request, "start"):  # recorded as refused
+            return refusal_response(
+                403, "a session with a prompt is started only from the confirm page, in a browser"
+            )
     web = state(request)
     new_id = str(uuid.uuid4())
     with connection(request) as conn:
         try:
-            text = check_prompt(prompt)
-            # Value rules first, so a bad value is refused before `claude` is asked anything.
-            requested_flags(model, effort, name, None)
-            cwd = indexed_folder(conn, folder)
-            refresh_catalog(conn)
-            flags = requested_flags(model, effort, name, current_catalog(conn))
-            caps, _ = web.live.get()
-            plan = plan_start_new(
-                cwd, flags, caps, web.config.resume, os.environ, new_id, prompt=text
-            )
-            started = launch_plan(plan, conn)
+            with audited(request, "start") as action:
+                text = check_prompt(prompt)
+                # Value rules first, so a bad value is refused before `claude` is asked anything.
+                requested_flags(model, effort, name, None)
+                cwd = indexed_folder(conn, folder)
+                action.targets["project"] = os.path.basename(cwd)
+                refresh_catalog(conn)
+                flags = requested_flags(model, effort, name, current_catalog(conn))
+                caps, _ = web.live.get()
+                plan = plan_start_new(
+                    cwd, flags, caps, web.config.resume, os.environ, new_id, prompt=text
+                )
+                started = launch_plan(plan, conn, action)
         except ResumeRefused as refused:
             return refusal_response(409, refused.reason)
     return resume_answer(web, started)
