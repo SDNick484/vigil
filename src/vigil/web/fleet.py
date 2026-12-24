@@ -22,6 +22,8 @@ from fastapi.responses import HTMLResponse, StreamingResponse
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.lanes import layout, to_json
 from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
+from vigil.harness.claude.events import HARNESS, is_verified
+from vigil.index.db import to_db
 from vigil.web import state
 from vigil.web.pages import _render
 
@@ -55,7 +57,9 @@ def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180)
     it was last reported running or waiting on a person; one that has been idle or unknown for
     longer is not. `now` is this service's clock, and the end of the window. On a hub, `contact`
     says of each machine when it was last heard from, and whether it has been silent for too long
-    to say that its runs still are as drawn. Elsewhere it is empty: the machine is this one."""
+    to say that its runs still are as drawn. Elsewhere it is empty: the machine is this one.
+    `unverified` names, for each machine, the harnesses that wrote events in the window with a
+    version their adapter was not verified with."""
     now = datetime.now(UTC)
     start = now - timedelta(minutes=minutes)
     with contextlib.closing(_store(request)()) as conn:
@@ -69,8 +73,29 @@ def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180)
             start=start,
             end=now,
         )
+        unverified = _unverified(conn, result.machines, start, now)
     contact = _contact(request, result.machines)
-    return to_json(result, cursor=cursor) | {"now": now.isoformat(), "contact": contact}
+    extra = {"now": now.isoformat(), "contact": contact, "unverified": unverified}
+    return to_json(result, cursor=cursor) | extra
+
+
+def _unverified(
+    conn: sqlite3.Connection, machines: Sequence[str], start: datetime, end: datetime
+) -> dict[str, list[str]]:
+    """The harnesses of each of `machines` with an unverified version from `start` to `end`. A
+    harness with no declared range is not marked."""
+    rows = conn.execute(
+        "SELECT DISTINCT machine, harness, harness_version FROM events "
+        "WHERE observed_at BETWEEN ? AND ? AND harness = ? AND harness_version IS NOT NULL "
+        # A drift event is about files read, which may be old ones.
+        "AND name != 'adapter.drift'",
+        (to_db(start), to_db(end), HARNESS),
+    )
+    found: dict[str, set[str]] = {}
+    for machine, harness, version in rows:
+        if machine in machines and not is_verified(version):
+            found.setdefault(machine, set()).add(harness)
+    return {machine: sorted(harnesses) for machine, harnesses in found.items()}
 
 
 def _contact(request: Request, machines: Sequence[str]) -> dict[str, dict[str, Any]]:

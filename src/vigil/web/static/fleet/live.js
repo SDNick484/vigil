@@ -81,7 +81,8 @@ function read(raw) {
       const name = String(key);
       const contact = Object.hasOwn(raw.contact ?? {}, name) ? raw.contact[name] : {};
       const heard = Date.parse(contact.at ?? "");
-      return { key: name, name: clean(name), lanes: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
+      const unverified = Object.hasOwn(raw.unverified ?? {}, name) ? raw.unverified[name].map(clean) : [];
+      return { key: name, name: clean(name), lanes: [], unverified, silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
     }),
   };
   if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
@@ -231,6 +232,13 @@ const RECENT = 30 * MIN;
 // When each branch was first seen, so that it is drawn in only once.
 let branches = null;
 
+// Small text, with no color, for a harness in a version that vigil was not verified with. Returns
+// the width it takes.
+function markUnverified(art, { unverified }, x, y, room) {
+  if (!unverified.length || room <= 0) return 0;
+  return fit(art, { class: "t11 quiet over", x, y }, `${unverified.join(", ")}: unverified version`, room);
+}
+
 function draw(data) {
   const panel = byId("panel");
   const art = byId("art");
@@ -309,8 +317,11 @@ function draw(data) {
     if (index) svg(art, "path", { class: "border", d: path`M0 ${machine.top}H${width}` });
     const line = machine.top + size.machine / 2 + 6;
     const took = fit(art, { class: "t16 over", x: size.left, y: line }, machine.name, (plot - size.left) * (machine.silent ? 0.4 : 1));
+    const gap = phone ? 8 : 14;
+    let x = size.left + took + gap;
+    const marked = markUnverified(art, machine, x, line, plot - 4 - x);
+    if (marked) x += marked + gap;
     if (!machine.silent) return;
-    const x = size.left + took + (phone ? 8 : 14);
     const last = machine.heard === null ? "not heard from" : `last heard ${when(machine.heard, data.now)}`;
     fit(art, { class: `${phone ? "t11" : "t13"} quiet over`, x, y: line }, last, plot - 4 - x);
     if (machine.until === null) return;
@@ -445,7 +456,7 @@ function write(data) {
   const silent = new Map(data.machines.filter((machine) => machine.silent)
     .map((machine) => [machine, machine.heard === null ? ", not heard from" : `, last heard ${when(machine.heard, data.now)}`]));
   const cells = data.lanes.map((lane) => [
-    aside(lane.machine.name) + (silent.get(lane.machine) ?? ""),
+    aside(lane.machine.name) + (silent.get(lane.machine) ?? "") + (lane.machine.unverified.length ? ", unverified version" : ""),
     `${aside(lane.label)} ${lane.id}`,
     lane.parent ? `${aside(lane.parent.label)} ${lane.parent.id}` : "",
     lane.state.words[0] + (lane.more ? `, ${lane.more} more finished` : ""),

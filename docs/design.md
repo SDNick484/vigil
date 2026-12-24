@@ -167,7 +167,7 @@ call seen in two files is one event (spike A).
 | `handoff.changed` | `vigil.handoff.id`, `vigil.handoff.state`, `gen_ai.transfer.target.name`, `vigil.handoff.kind`, `vigil.policy.hash` |
 | `audit.recorded` | `vigil.audit.action`, `vigil.audit.actor`, `vigil.audit.outcome`, `vigil.audit.hash`, `vigil.policy.hash` |
 | `machine.resumed` | `vigil.suspended_ms` |
-| `adapter.drift` | `vigil.drift.kind` (`unknown_record`, `unknown_field`, `missing_field`), `vigil.drift.name`, `vigil.drift.count` |
+| `adapter.drift` | `vigil.drift.counts` (`name=count`, joined by `,`, at most 20 names); `vigil.drift.kind` (`unknown_record`, `unknown_field`, `missing_field`), `vigil.drift.name`, `vigil.drift.count` are allowed and not sent |
 
 `vigil.handoff.state` is one of `offered`, `running`, `waiting`, `finished`, `failed`, `cancelled`,
 `timed_out`, `taken`, `discarded`, or `expired`.

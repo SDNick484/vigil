@@ -1,11 +1,12 @@
 import json
 import os
+import shutil
 import stat
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import VigilEnv
+from tests.conftest import HANDMADE_PROJECT_DIR, VigilEnv
 from vigil import cli, setup
 from vigil.commands import doctor
 from vigil.setup import Health
@@ -36,6 +37,8 @@ class Doctor:
         monkeypatch.setenv("DISPLAY", ":0")
         env.bin.install("claude", stdout=CLAUDE_OUT)
         env.bin.install("xterm")
+        # Broken on purpose, so it has format drift.
+        shutil.rmtree(env.claude_home / "projects" / HANDMADE_PROJECT_DIR)
         self.port(UP)
         self.installed()
 
@@ -93,6 +96,7 @@ def test_json_has_every_check_as_data(healthy: Doctor) -> None:
         "vigil",
         "claude",
         "claude_home",
+        "drift",
         "index",
         "config",
         "display",

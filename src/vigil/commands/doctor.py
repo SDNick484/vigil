@@ -1,7 +1,8 @@
 """`vigil doctor [--json]`: check that vigil can work here and say how to fix what cannot.
 
-Read-only: it looks at files, runs `claude --version` and `--help`, and asks 127.0.0.1 for
-`/api/v1/health`. It changes nothing. Exit status 0 when no check is a problem, else 1.
+Read-only: it looks at files, parses the recently changed transcripts for what the adapter does
+not understand, runs `claude --version` and `--help`, and asks 127.0.0.1 for `/api/v1/health`.
+It changes nothing. Exit status 0 when no check is a problem, else 1.
 """
 
 import argparse
@@ -11,6 +12,8 @@ import re
 import shlex
 import shutil
 import sys
+import time
+from collections import Counter
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -18,6 +21,7 @@ from typing import Literal
 
 from vigil import claude_cli, paths, setup
 from vigil.config import Config, ConfigError, load_config
+from vigil.harness.claude import events as claude_events
 from vigil.paths import config_home
 from vigil.terminal import is_wsl, terminal_argv
 
@@ -25,6 +29,10 @@ Status = Literal["ok", "warning", "problem"]
 _MARK: dict[Status, str] = {"ok": "ok     ", "warning": "warning", "problem": "PROBLEM"}
 _MIN_PYTHON = (3, 14)
 _FALLBACK_NOTE = " (using the defaults: the config did not load)"
+DRIFT_DAYS = 7
+"""How old a transcript may be, by its last change, to be read for drift."""
+DRIFT_BYTES = 100_000_000
+"""The most that is read for drift, newest files first; the newest is read whatever its size."""
 
 
 @dataclass(frozen=True)
@@ -133,6 +141,64 @@ def _claude_home(config: Config) -> Check:
             f"Give your user read access: chmod u+rx {shlex.quote(str(home))}",
         )
     return Check("claude_home", "ok", f"Claude home {home} is readable")
+
+
+def _recent_drift(claude_home: Path) -> tuple[Counter[str], int, int]:
+    """What the adapter does not understand in the transcripts changed in the last `DRIFT_DAYS`
+    days, by name; how many files were read; and how many more there were than `DRIFT_BYTES`
+    allows. A file that cannot be read is passed over."""
+    since = time.time() - DRIFT_DAYS * 86_400
+    recent = []
+    for source in claude_events.discover(claude_home):
+        try:
+            status = source.path.stat()
+        except OSError:
+            continue
+        if status.st_mtime >= since:
+            recent.append((status.st_mtime, status.st_size, source))
+    drift: Counter[str] = Counter()
+    read = total = 0
+    for _, size, source in sorted(recent, key=lambda item: item[0], reverse=True):
+        if read and total + size > DRIFT_BYTES:
+            break
+        try:
+            drift += claude_events.parse_source(source, 0, machine="doctor").drift
+        except Exception:  # noqa: S112 - one bad file must not hide the ones after it
+            continue
+        read += 1
+        total += size
+    return drift, read, len(recent) - read
+
+
+def _drift(claude_home: Path, env: Mapping[str, str]) -> Check:
+    folder = setup.claude_folder(env)
+    version = None
+    if folder is not None:
+        version = claude_cli.capabilities(os.path.join(folder, "claude")).version
+    try:
+        drift, read, left = _recent_drift(claude_home)
+    except OSError as error:
+        return Check("drift", "warning", f"transcripts could not be listed: {error.strerror}")
+    oldest, newest = claude_events.VERIFIED
+    unverified = version is not None and not claude_events.is_verified(version)
+    installed = f"installed {version}" if version else "installed version not known"
+    if unverified:
+        installed += " (unverified version)"
+    counts = ", ".join(f"{name}={count}" for name, count in sorted(drift.items())) or "none"
+    skipped = f" ({left} older ones not read)" if left else ""
+    message = (
+        f"{claude_events.HARNESS}: {installed}, verified {oldest} to {newest}; drift in {read} "
+        f"transcripts of the last {DRIFT_DAYS} days{skipped}: {counts}"
+    )
+    if not (unverified or drift):
+        return Check("drift", "ok", message)
+    return Check(
+        "drift",
+        "warning",
+        message,
+        "vigil still works, and may miss what this version writes differently. Report the names "
+        "above, or record a fixture for this version (see Format drift in the README).",
+    )
 
 
 def _writable_target(path: Path) -> Path:
@@ -336,6 +402,9 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     settings = config if config is not None else Config()
     checks = [_python(), _location(env), *_claude(env)]
     checks.append(_claude_home(settings) if config is not None else _not_checked("claude_home"))
+    checks.append(
+        _drift(settings.claude_home, env) if config is not None else _not_checked("drift")
+    )
     checks.append(_index())
     checks.append(config_check)
     checks += _display_and_terminal(settings, env, note)

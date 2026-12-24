@@ -49,6 +49,7 @@ _NAME = re.compile(r"[a-z]+(\.[a-z_]+)+")
 _ID = re.compile(r"[0-9a-f]{32}")
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@\[\]-]*(/[A-Za-z0-9_.:@\[\]-]+)?")
+_DIGITS = re.compile(r"[0-9]{1,16}")
 VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
 """What a `harness_version` may be."""
 
@@ -128,6 +129,29 @@ class Count:
         return type(value) is int and 0 <= value <= _MAX_COUNT
 
 
+MAX_DRIFT_NAMES = 20
+"""The most names one `adapter.drift` event holds, `other` among them."""
+
+
+@dataclass(frozen=True, slots=True)
+class Counts:
+    """Counts by name, as `name=count` joined by `,`: at most `MAX_DRIFT_NAMES` names, each an
+    identifier and there once. No attribute value is an object, hence the string."""
+
+    def accepts(self, value: object) -> bool:
+        if not isinstance(value, str) or len(value) > MAX_DRIFT_NAMES * 140:
+            return False
+        names: set[str] = set()
+        for part in value.split(","):
+            name, _, count = part.partition("=")
+            if name in names or not Ident().accepts(name) or not _DIGITS.fullmatch(count):
+                return False
+            if int(count) > _MAX_COUNT:
+                return False
+            names.add(name)
+        return len(names) <= MAX_DRIFT_NAMES
+
+
 @dataclass(frozen=True, slots=True)
 class Flag:
     """True or false."""
@@ -146,7 +170,7 @@ class Choice:
         return isinstance(value, str) and value in self.values
 
 
-type AttrKind = Name | Ident | Model | Count | Flag | Choice
+type AttrKind = Name | Ident | Model | Count | Counts | Flag | Choice
 
 
 def _choice(*values: str) -> Choice:
@@ -204,6 +228,7 @@ ATTRS: Mapping[str, AttrKind] = {
     "vigil.drift.kind": _choice("unknown_record", "missing_field"),
     "vigil.drift.name": Name(),
     "vigil.drift.count": Count(),
+    "vigil.drift.counts": Counts(),
 }
 """Every attribute an event may carry, and what its value may be."""
 

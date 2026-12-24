@@ -17,20 +17,25 @@ import hashlib
 import json
 import os
 import re
-import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
-from vigil.fleet.events import REFUSED_CATEGORIES, VERSION, Event, Ident, clean_attrs, event_id
+from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
 
 HARNESS = "claude-code"
 HEAD = 200
 """Lines of a main transcript searched for a `cwd`: it opens with state records that have none."""
+VERIFIED = ("2.1.312", "2.1.325")
+"""The oldest and newest Claude Code versions the fixtures cover (`tests/fixtures/transcripts/`).
+The adapter runs on any version; outside this range it says so."""
+OTHER = "other"
+"""What drift is counted under when the name it has may not be sent."""
+_RELEASE = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 
 # The record types counted by name in transcripts of Claude Code 2.1.304 to 2.1.355.
 _KNOWN_TYPES = frozenset(
@@ -88,6 +93,8 @@ _SLUG_LEN = 40
 _NOT_SLUG = re.compile(r"[^A-Za-z0-9]+")
 _AGENT_FILES = (("agent-*.jsonl", "subagent"), ("workflows/wf_*/agent-*.jsonl", "workflow"))
 _IDENT = Ident()
+_TYPE_NAME = Ident(100)
+"""A record type that drift may name: with its prefix it is still an identifier."""
 
 type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
@@ -126,7 +133,10 @@ class Parsed:
     offset: int
     """Where the next read starts: the end of the last complete line."""
     drift: Counter[str]
-    """What this version of the adapter did not understand, by name only."""
+    """What this version of the adapter did not understand, by name only: `unknown_record:<type>`,
+    `missing_field:<record>.<field>`, `bad_line`, or `bad_id`."""
+    versioned: Counter[tuple[str | None, str]] = field(default_factory=Counter)
+    """The same counts by the Claude Code version that wrote the record, and name."""
 
 
 def _utf8(text: str) -> str:
@@ -135,12 +145,54 @@ def _utf8(text: str) -> str:
 
 
 def _drift_name(value: object) -> str:
-    """A record type as drift names it: short, and with no character an event refuses."""
-    if not isinstance(value, str):
-        return "?"
-    return "".join(
-        "?" if unicodedata.category(char) in REFUSED_CATEGORIES else char for char in value[:120]
-    )
+    """A record type as drift names it: as it is when it is a short identifier, else `OTHER`."""
+    return value if isinstance(value, str) and _TYPE_NAME.accepts(value) else OTHER
+
+
+def _release(version: str) -> tuple[int, ...] | None:
+    match = _RELEASE.fullmatch(version)
+    return None if match is None else tuple(int(part) for part in match.groups())
+
+
+def is_verified(version: str) -> bool:
+    """True when `version` is in the `VERIFIED` range. One that is not `x.y.z` never is."""
+    release = _release(version)
+    oldest, newest = (_release(end) for end in VERIFIED)
+    assert oldest is not None and newest is not None
+    return release is not None and oldest <= release <= newest
+
+
+def _missing_fields(record: _Record) -> Iterator[str]:
+    """The fields this adapter reads that every such record of a verified version has, and that
+    `record` lacks, as `<record>.<field>`."""
+    kind = record.get("type")
+    if kind == "system" and record.get("subtype") == "turn_duration":
+        if record.get("durationMs") is None:
+            yield "turn_duration.durationMs"
+        return
+    if kind not in ("user", "assistant"):
+        return
+    for name in ("timestamp", "version"):
+        if record.get(name) is None:
+            yield f"{kind}.{name}"
+    message = record.get("message")
+    if not isinstance(message, dict):
+        yield f"{kind}.message"
+        return
+    if kind != "assistant":
+        return
+    # A reply of the API has an id, and what it used.
+    replied = message.get("id") is not None and message.get("model") != "<synthetic>"
+    if replied and not isinstance(message.get("usage"), dict):
+        yield "assistant.usage"
+    for block in _blocks(message, "tool_use"):
+        if block.get("name") is None:
+            yield "tool_use.name"
+
+
+def _record_version(record: _Record) -> str | None:
+    version = record.get("version")
+    return version if isinstance(version, str) and VERSION.fullmatch(version) else None
 
 
 def _id(value: object) -> str | None:
@@ -477,14 +529,13 @@ def _record_event(
     """The event for `fact`, found in the transcript `record` at byte `start`."""
     name, key, attrs = fact
     uuid = record.get("uuid")
-    version = record.get("version")
     return _event(
         source,
         machine=machine,
         name=name,
         record_key=key or (uuid if isinstance(uuid, str) else f"@{start}"),
         at=at,
-        version=version if isinstance(version, str) and VERSION.fullmatch(version) else None,
+        version=_record_version(record),
         origin="transcript",
         attrs=attrs,
     )
@@ -499,6 +550,8 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
     first record."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
+    versioned: Counter[tuple[str | None, str]] = Counter()
+    version: str | None = None  # of the last record that says one: state records say none
     counted: set[str] = set()
     last: datetime | None = None
     end = offset
@@ -516,10 +569,13 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
             end = line_end
             if record is None:
                 drift["bad_line"] += 1
+                versioned[version, "bad_line"] += 1
                 continue
+            version = _record_version(record) or version
+            found: Counter[str] = Counter()
             kind = record.get("type")
             if not isinstance(kind, str) or kind not in _KNOWN_TYPES:
-                drift[f"unknown_record:{_drift_name(kind)}"] += 1
+                found[f"unknown_record:{_drift_name(kind)}"] += 1
             at = _time(record.get("timestamp"))
             last = at or last
             facts: list[_Fact] = []
@@ -529,7 +585,11 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
             elif opening is not None and start == opening[0]:
                 facts.append(_session_fact(*opening[1:]))
             if not _is_copy(source, record):
-                facts += _record_facts(record, counted, drift)
+                facts += _record_facts(record, counted, found)
+                found.update(f"missing_field:{name}" for name in _missing_fields(record))
+            drift.update(found)
+            for name, count in found.items():
+                versioned[version, name] += count
             events += [
                 _record_event(
                     source,
@@ -541,7 +601,11 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
                 )
                 for fact in facts
             ]
-    return Parsed(events, end, drift)
+    # What came before the first record that says a version is taken to be of that one.
+    first = next((key for key, _ in versioned if key is not None), None)
+    for unnamed in [key for key in versioned if key[0] is None]:
+        versioned[first, unnamed[1]] += versioned.pop(unnamed)
+    return Parsed(events, end, drift, versioned)
 
 
 def is_finished(source: SourceFile) -> bool:

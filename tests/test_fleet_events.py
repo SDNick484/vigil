@@ -39,7 +39,7 @@ def test_event_id_is_stable_and_depends_on_every_part() -> None:
 def test_the_names_and_attribute_keys_of_the_design() -> None:
     assert len(EVENT_NAMES) == 16
     assert {"session.started", "usage.recorded", "adapter.drift"} <= EVENT_NAMES
-    assert len(ATTRS) == 39
+    assert len(ATTRS) == 40
     assert ATTRS["vigil.run.kind"] == Choice(frozenset({"main", "subagent", "workflow", "worker"}))
     assert ATTRS["vigil.pending_background"] == Count()
     assert ATTRS["vigil.project"] == Name()
