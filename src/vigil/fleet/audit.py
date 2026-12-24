@@ -43,6 +43,9 @@ log = logging.getLogger(__name__)
 EVENT = "audit.recorded"
 NO_SESSION = "audit"
 """What stands for the session in the event of an action that names none."""
+NO_RUN = "audit"
+"""The run of every event of the log. An action is no part of the run it was taken on: with that
+run's id, one taken after the run ended would look like the run going on."""
 MAX_ACTOR = 120
 
 ActionName = Literal["resume", "restart-remote", "start", "review", "apply", "always-use"]
@@ -231,7 +234,7 @@ class AuditLog:
             harness=HARNESS,
             harness_version=None,
             session=session,
-            run=session,
+            run=NO_RUN,
             parent_run=None,
             source="runner",
             attrs=clean_attrs(attrs),

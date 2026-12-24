@@ -84,7 +84,8 @@ NOT_OF_A_RUN = frozenset(
     }
 )
 """The events that are not about a run: `adapter.drift` is about an adapter, and `audit.recorded`
-about what vigil did. Both are stored and draw no run."""
+about what vigil did. Both are stored and draw no run. Such an event must carry a run of its own,
+never a real run's id, because the queries by run read every event of it."""
 
 _opening = threading.Lock()
 """Held while a store is created (`open_store`)."""

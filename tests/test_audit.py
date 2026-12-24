@@ -6,9 +6,12 @@ import hashlib
 import json
 import sqlite3
 import threading
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -23,14 +26,27 @@ from tests.conftest import (
     LOOPBACK_URL,
     PUSH_DESK,
     PUSH_LAPTOP,
+    T0,
     AccessKeys,
     CertsServer,
     HubEnv,
     VigilEnv,
     make_assertion,
+    state_event,
 )
 from tests.test_api import LINK, background_live, claude_calls, install_claude, start_in
 from tests.test_commands import run
+from tests.test_fleet_ends import draw, lanes_of
+from tests.test_fleet_retention import (
+    MINUTE,
+    ago,
+    ended,
+    left,
+    rolled,
+    sweep_collector,
+    sweep_hub,
+    tool,
+)
 from tests.test_observe_scope import add_token
 from tests.test_review_runner import ANSWER, claude_result
 from tests.test_review_web import (
@@ -47,9 +63,18 @@ from tests.test_review_web import (
 from vigil.config import Config, ResumeConfig, load_config
 from vigil.fleet import audit
 from vigil.fleet.audit import AuditError, AuditLog, clean_actor, policy_hash, verify
+from vigil.fleet.collector import DriftTotals
 from vigil.fleet.events import event_id, to_wire
 from vigil.fleet.outbox import EventSender
-from vigil.fleet.store import batch_after, epoch, open_store
+from vigil.fleet.store import (
+    NOT_OF_A_RUN,
+    append,
+    batch_after,
+    epoch,
+    gaps,
+    open_store,
+    runs_between,
+)
 from vigil.index.db import connect
 from vigil.paths import config_path, fleet_path
 from vigil.web.app import create_app
@@ -536,3 +561,87 @@ def test_the_event_id_is_the_rows(chain: AuditLog) -> None:
     assert ids == [
         event_id("desk", "claude-code", "audit", row["hash"], "audit.recorded") for row in rows()
     ]
+
+
+# An action is no part of the run it was taken on.
+
+
+type ActAt = Callable[[datetime], None]
+
+
+@pytest.fixture
+def act_at(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ActAt:
+    """Records an action on session `s1` at a time, in the store that `fleet_db` has open."""
+    log = AuditLog(lambda: open_store(tmp_path / "fleet.db"), "desk", emit=True)
+
+    def record(at: datetime) -> None:
+        monkeypatch.setattr(audit, "datetime", SimpleNamespace(now=lambda _: at))
+        add(log, "s1")
+
+    return record
+
+
+def pauses(conn: sqlite3.Connection) -> list[tuple[datetime, datetime]]:
+    start, end = T0, T0 + timedelta(hours=2)
+    return [(gap.start, gap.end) for gap in gaps(conn, runs_between(conn, start, end), start, end)]
+
+
+def test_an_action_on_an_ended_session_does_not_reopen_it(
+    fleet_db: sqlite3.Connection, act_at: ActAt
+) -> None:
+    end = T0 + 5 * MINUTE
+    append(fleet_db, [state_event("s1", T0, "running"), tool(T0), ended(end)])
+    before = rolled(fleet_db), draw(fleet_db)
+    act_at(T0 + 30 * MINUTE)
+    assert pauses(fleet_db) == []
+    assert (rolled(fleet_db), draw(fleet_db)) == before
+    # Real work does, and the pause is up to it, not to the action.
+    append(fleet_db, [tool(T0 + 60 * MINUTE), ended(T0 + 61 * MINUTE)])
+    assert pauses(fleet_db) == [(end, T0 + 60 * MINUTE)]
+    assert rolled(fleet_db)["states"] == {"running": 360.0}
+
+
+def test_actions_on_one_session_are_events_of_their_own_and_draw_nothing(
+    fleet_db: sqlite3.Connection, act_at: ActAt
+) -> None:
+    act_at(T0)
+    act_at(T0)  # even at the same time
+    events = [event for _, event in batch_after(fleet_db, 0)]
+    assert [(event.session, event.run) for event in events] == [("s1", audit.NO_RUN)] * 2
+    assert len({event.id for event in events}) == 2
+    assert lanes_of(draw(fleet_db)) == {}
+    for table in ("runs", "rollups"):
+        assert fleet_db.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("sweep", [sweep_hub, sweep_collector])
+def test_retention_keeps_every_audit_event(
+    fleet_db: sqlite3.Connection, act_at: ActAt, sweep: Callable[..., int]
+) -> None:
+    append(fleet_db, [tool(ago(400)), ended(ago(399))])
+    act_at(ago(399.5))
+    act_at(ago(398))
+    if sweep is sweep_collector:
+        assert sweep(fleet_db, sends=False) == 1
+    else:
+        assert sweep(fleet_db) == 1
+    assert [name for name, _ in left(fleet_db)] == ["session.ended"]
+    assert [at for _, at in left(fleet_db, audit.NO_RUN)] == [ago(399.5), ago(398)]
+
+
+def test_an_event_that_is_not_of_a_run_never_has_the_id_of_one(
+    fleet_db: sqlite3.Connection, act_at: ActAt, tmp_path: Path
+) -> None:
+    append(fleet_db, [tool(T0)])
+    act_at(T0)
+    log = AuditLog(lambda: open_store(tmp_path / "fleet.db"), "desk", emit=True)
+    log.record("start", "refused", actor="phone", policy="p", targets={"project": "work"})
+    totals = DriftTotals("desk", lambda: T0)
+    totals.add(Counter({("2.1.312", "bad_line"): 1}))
+    totals.flush(fleet_db, everything=True)
+    stored = [event for _, event in batch_after(fleet_db, 0) if event.name in NOT_OF_A_RUN]
+    # Both producers are here. A name added to NOT_OF_A_RUN needs its own here too.
+    assert {event.name for event in stored} == NOT_OF_A_RUN
+    real = {row["run"] for row in fleet_db.execute("SELECT run FROM runs")}
+    assert real == {"s1"}
+    assert not real & {event.run for event in stored}
