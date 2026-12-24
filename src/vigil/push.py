@@ -29,7 +29,8 @@ import logging
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
@@ -97,6 +98,8 @@ CONNECT_TIMEOUT = 3.0
 TOTAL_TIMEOUT = 10.0
 """Seconds a request may spend waiting on each step of the exchange with the hub (connecting
 apart): getting a connection, sending the body, receiving the answer."""
+ANSWER_MAX_BYTES = 4096
+"""Most bytes of an answer's body that are read (`HubPusher.exchange_json`)."""
 
 
 class PushError(Exception):
@@ -278,18 +281,55 @@ class HubPusher:
         2xx, or one in `also_ok`. Raises PushError for anything else, a redirect included, and
         when the request cannot be sent or answered in time."""
         credentials = self._credentials()
-        try:
+        with _as_push_error(credentials):
             return self._exchange(method, what, body, credentials, also_ok)
-        except PushError as error:
-            raise PushError(_scrub(str(error), credentials)) from None
-        except httpx.TimeoutException:
-            raise PushError(
-                f"timed out (connect {CONNECT_TIMEOUT:g} s, then {TOTAL_TIMEOUT:g} s)"
-            ) from None
-        except httpx.HTTPError as error:
-            raise PushError(_scrub(f"cannot reach the hub: {error}", credentials)) from None
-        except Exception as error:  # e.g. a header httpx cannot encode: say what, never the value
-            raise PushError(f"the request could not be sent ({type(error).__name__})") from None
+
+    def exchange_json(self, method: str, what: str, body: bytes) -> tuple[int, dict[str, Any]]:
+        """Send `body` as `_send` does and return the answer's status, whatever it is, and its
+        body: the JSON object in its first `ANSWER_MAX_BYTES` bytes, or `{}` when they are not
+        one. Raises PushError only when the request cannot be sent or answered in time."""
+        credentials = self._credentials()
+        with _as_push_error(credentials), self._client() as client:
+            request = self._request(client, method, what, body, credentials)
+            # A compressed body could unpack to far more than is read of it.
+            request.headers["Accept-Encoding"] = "identity"
+            response = client.send(request, stream=True)
+            try:
+                return response.status_code, _json_object(response)
+            finally:
+                response.close()
+
+    def _client(self) -> httpx.Client:
+        return _client(httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT), self._transport)
+
+    def _request(
+        self,
+        client: httpx.Client,
+        method: str,
+        what: str,
+        body: bytes,
+        credentials: Mapping[str, str],
+    ) -> httpx.Request:
+        """The request for `/ingest/{machine}/{what}`. Raises PushError when its URL is not on the
+        hub's own origin."""
+        request = client.build_request(
+            method,
+            self.config.url + f"/ingest/{quote(self.machine, safe='')}/{what}",
+            content=body,
+            headers={
+                **credentials,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        url = request.url
+        if (url.scheme, url.host, url.port) != (
+            self._origin.scheme,
+            self._origin.host,
+            self._origin.port,
+        ):
+            raise PushError("refusing to send the hub's credential to another host")
+        return request
 
     def _exchange(
         self,
@@ -299,26 +339,8 @@ class HubPusher:
         credentials: Mapping[str, str],
         also_ok: tuple[int, ...],
     ) -> int:
-        path = f"/ingest/{quote(self.machine, safe='')}/{what}"
-        timeout = httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT)
-        with _client(timeout, self._transport) as client:
-            request = client.build_request(
-                method,
-                self.config.url + path,
-                content=body,
-                headers={
-                    **credentials,
-                    "Content-Type": "application/json",
-                    "Accept": "application/json",
-                },
-            )
-            url = request.url
-            if (url.scheme, url.host, url.port) != (
-                self._origin.scheme,
-                self._origin.host,
-                self._origin.port,
-            ):
-                raise PushError("refusing to send the hub's credential to another host")
+        with self._client() as client:
+            request = self._request(client, method, what, body, credentials)
             response = client.send(request, stream=True)
             response.close()  # the answer's status is all that is used
         code = response.status_code
@@ -332,6 +354,46 @@ class HubPusher:
                 f"hub lists this machine ({self.machine!r})"
             )
         raise PushError(f"the hub answered HTTP {code}")
+
+
+def _timed_out() -> PushError:
+    return PushError(f"timed out (connect {CONNECT_TIMEOUT:g} s, then {TOTAL_TIMEOUT:g} s)")
+
+
+@contextmanager
+def _as_push_error(credentials: Mapping[str, str]) -> Iterator[None]:
+    """Raise whatever goes wrong with a request as a PushError without `credentials` in it."""
+    try:
+        yield
+    except PushError as error:
+        raise PushError(_scrub(str(error), credentials)) from None
+    except httpx.TimeoutException:
+        raise _timed_out() from None
+    except httpx.HTTPError as error:
+        raise PushError(_scrub(f"cannot reach the hub: {error}", credentials)) from None
+    except Exception as error:  # e.g. a header httpx cannot encode: say what, never the value
+        raise PushError(f"the request could not be sent ({type(error).__name__})") from None
+
+
+def _json_object(response: httpx.Response) -> dict[str, Any]:
+    """The JSON object in the first `ANSWER_MAX_BYTES` bytes of a streamed answer, or `{}`. Raises
+    PushError when they take more than `TOTAL_TIMEOUT` seconds together: the transport's own
+    timeout starts again with every byte."""
+    if "content-encoding" in response.headers:
+        return {}
+    deadline = time.monotonic() + TOTAL_TIMEOUT
+    content = bytearray()
+    for chunk in response.iter_bytes():
+        content += chunk
+        if len(content) >= ANSWER_MAX_BYTES:
+            break
+        if time.monotonic() > deadline:
+            raise _timed_out()
+    try:
+        data = json.loads(content[:ANSWER_MAX_BYTES])
+    except RecursionError, ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _scrub(message: str, credentials: Mapping[str, str]) -> str:

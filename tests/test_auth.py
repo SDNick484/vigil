@@ -686,6 +686,7 @@ def test_scope_matrix(scoped_app: FastAPI, hub_app: FastAPI) -> None:
         if route.path is not None and route.path.startswith("/ingest/")
     ]
     assert sorted(path for path, _ in ingest) == [
+        "/ingest/{name}/events",
         "/ingest/{name}/heartbeat",
         "/ingest/{name}/sessions",
     ]

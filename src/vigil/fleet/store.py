@@ -232,15 +232,18 @@ def ingest(
     events: Sequence[Event],
     *,
     received_at: datetime,
+    count: int | None = None,
 ) -> int:
     """A hub's side of a batch: store `events`, which `machine` numbers from `first_seq` in its
     store `epoch`, and return the cursor. It moves only when the batch leaves no gap after it, so
-    the machine sends again from there; events past a gap are kept all the same."""
+    the machine sends again from there; events past a gap are kept all the same. `count` is how
+    many numbers the batch covers, when that is more than `events` holds: the caller dropped some,
+    and the machine is not to send them again."""
     append(conn, events, received_at=received_at)
     acked = get_cursor(conn, machine, epoch)
     if first_seq > acked + 1:
         return acked
-    cursor = max(acked, first_seq + len(events) - 1)
+    cursor = max(acked, first_seq + (len(events) if count is None else count) - 1)
     set_cursor(conn, machine, epoch, cursor)
     return cursor
 

@@ -644,3 +644,56 @@ def fleet_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
     conn = open_store(tmp_path / "fleet.db")
     yield conn
     conn.close()
+
+
+# Fleet outbox and event ingest (fleet walking skeleton, Task 6).
+from vigil.config import HubClientConfig  # noqa: E402
+from vigil.fleet.events import to_wire  # noqa: E402
+from vigil.fleet.outbox import EventSender  # noqa: E402
+from vigil.push import HubPusher  # noqa: E402
+
+
+def batch(
+    first_seq: int = 1, count: int = 1, epoch: str = "e" * 16, at: datetime | None = None
+) -> dict[str, Any]:
+    """The body machine `desk` sends to `POST /ingest/desk/events`: `count` placeholder events
+    numbered from `first_seq`, each a record of its own, at `at` (default: now)."""
+    at = at or datetime.now(UTC)
+    return {
+        "format": 1,
+        "epoch": epoch,
+        "first_seq": first_seq,
+        "events": [
+            to_wire(make_event(record=str(seq), at=at))
+            for seq in range(first_seq, first_seq + count)
+        ],
+    }
+
+
+@pytest.fixture
+def sender_to_hub(tmp_path: Path, hub_transport: HubRelay) -> EventSender:
+    """An `EventSender` for machine `desk` that reaches `hub_app` through `hub_transport`."""
+    token_file = _hub_token(tmp_path, "desk-push-token", PUSH_DESK)
+    config = HubClientConfig(url=HUB_URL, token_file=token_file)
+    return EventSender(HubPusher(config, "desk", transport=hub_transport))
+
+
+class _TokenPusher(HubPusher):
+    """A pusher for `desk` whose credential needs no file."""
+
+    def _credentials(self) -> dict[str, str]:
+        return {"Authorization": f"Bearer {PUSH_DESK}"}
+
+
+def pusher_over(transport: httpx.BaseTransport) -> HubPusher:
+    """A `HubPusher` for machine `desk` over `transport`, with no token file."""
+    return _TokenPusher(HubClientConfig(url=HUB_URL), "desk", transport=transport)
+
+
+def pusher_answering(
+    status: int, content: bytes = b"{}", headers: dict[str, str] | None = None
+) -> HubPusher:
+    """A `HubPusher` for machine `desk` whose hub gives every request this answer."""
+    return pusher_over(
+        httpx.MockTransport(lambda _: httpx.Response(status, content=content, headers=headers))
+    )

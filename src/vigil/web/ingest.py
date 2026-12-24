@@ -1,26 +1,36 @@
-"""A hub's ingest endpoints (`router`): machines push their sessions here.
+"""A hub's ingest endpoints (`router`): machines push their sessions and events here.
 
 - `PUT /ingest/{name}/sessions`: the machine's whole snapshot (`vigil.hub.parse_snapshot`),
   which replaces the one stored for it.
 - `POST /ingest/{name}/heartbeat`: `{"generated_at", "digest"}`; the machine is seen when the
   stored snapshot has that digest, else it is asked for the snapshot (409).
+- `POST /ingest/{name}/events`: a batch of the machine's fleet events (`vigil.fleet.events`), which
+  the hub keeps in its fleet store. The answer names the hub's cursor, which decides what the
+  machine sends next.
 
 The guard lets only a `push` credential bound to `{name}` this far (`vigil.web.security`), with
 no `Origin` needed: these are not browser requests. `{name}` must also be one of the hub's
-`[[machines]]` (403 otherwise). The body is read up to `MAX_SNAPSHOT_BYTES` and no further
-(413), whatever `Content-Length` says. On a vigil that is not a hub both answer 404.
+`[[machines]]` (403 otherwise). The body is read up to the endpoint's limit and no further
+(413), whatever `Content-Length` says. On a vigil that is not a hub all of them answer 404.
 """
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
-from datetime import datetime
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
+from vigil.fleet.events import Event, EventError, parse_event
+from vigil.fleet.store import ingest as store_batch
+from vigil.fleet.store import last_seq
 from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore, SnapshotError, parse_snapshot
 from vigil.index.db import to_db
 from vigil.web import hub_only, state
@@ -30,6 +40,14 @@ router = APIRouter(tags=["ingest"], dependencies=[Depends(hub_only)])
 HEARTBEAT_MAX_BYTES = 4096
 """Most a heartbeat's body may hold."""
 
+EVENTS_FORMAT = 1
+"""The `format` of a batch of events this hub takes."""
+EVENTS_MAX_BYTES = 524_288
+"""Most a batch's body may hold."""
+MAX_BATCH_EVENTS = 500
+"""Most events in one batch."""
+
+_EPOCH = re.compile(r"[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
 _log = logging.getLogger(__name__)
@@ -98,15 +116,20 @@ async def put_sessions(request: Request, name: str) -> JSONResponse:
     return _answer(200, ok=True, received_at=to_db(received_at))
 
 
-def _heartbeat_digest(body: bytes) -> str:
-    """The digest of a heartbeat body. Raises SnapshotError naming the problem."""
+def _json_object(body: bytes) -> dict[str, Any]:
+    """The JSON object in `body`. Raises SnapshotError when it is not one."""
     try:
         data = json.loads(body)
     except RecursionError, ValueError:
         raise SnapshotError("not JSON") from None
     if not isinstance(data, dict):
         raise SnapshotError("the body must be a JSON object")
-    heartbeat = cast(dict[str, Any], data)
+    return cast(dict[str, Any], data)
+
+
+def _heartbeat_digest(body: bytes) -> str:
+    """The digest of a heartbeat body. Raises SnapshotError naming the problem."""
+    heartbeat = _json_object(body)
     generated_at = heartbeat.get("generated_at")
     try:
         datetime.fromisoformat(generated_at if isinstance(generated_at, str) else "")
@@ -140,3 +163,101 @@ async def heartbeat(request: Request, name: str) -> JSONResponse:
     if await asyncio.to_thread(store.heartbeat, name, digest):
         return _answer(200, ok=True)
     return _answer(409, ok=False, need_snapshot=True)
+
+
+@dataclass(frozen=True, slots=True)
+class _Batch:
+    """A batch whose envelope is well formed."""
+
+    epoch: str
+    first_seq: int
+    events: list[Event]
+    """Those that `parse_event` took."""
+    count: int
+    """How many events were sent, dropped ones included."""
+    problem: str | None
+    """What was wrong with the first event dropped, naming a field and never what it held."""
+
+
+def _parse_batch(body: bytes, name: str) -> _Batch:
+    """The batch machine `name` sent. Raises SnapshotError naming the problem when its envelope is
+    malformed, or when one of its events says it is another machine's. An event that is itself
+    malformed is only left out: this hub's rules can be stricter than those of an older machine,
+    whose outbox would otherwise never get past it."""
+    data = _json_object(body)
+    version, epoch = data.get("format"), data.get("epoch")
+    first_seq, sent = data.get("first_seq"), data.get("events")
+    if type(version) is not int or version != EVENTS_FORMAT:
+        raise SnapshotError(f"format: must be {EVENTS_FORMAT}")
+    if not isinstance(epoch, str) or not _EPOCH.fullmatch(epoch):
+        raise SnapshotError("epoch: must be 16 lowercase hex digits")
+    if type(first_seq) is not int or first_seq < 1:
+        raise SnapshotError("first_seq: must be an integer of at least 1")
+    if not isinstance(sent, list):
+        raise SnapshotError("events: must be a list")
+    if len(sent) > MAX_BATCH_EVENTS:
+        raise SnapshotError(f"events: at most {MAX_BATCH_EVENTS}")
+    events: list[Event] = []
+    problem: str | None = None
+    for item in sent:
+        try:
+            event = parse_event(item, name)
+        except EventError as error:
+            problem = problem or str(error)
+            continue
+        # The wire format has no machine, and `parse_event` puts in the one from the URL.
+        if item.get("machine", name) != name:
+            raise SnapshotError("machine")
+        events.append(event)
+    return _Batch(epoch, first_seq, events, len(sent), problem)
+
+
+def _take_batch(
+    fleet: Callable[[], sqlite3.Connection], name: str, body: bytes
+) -> tuple[_Batch, int, int]:
+    """Parse and store a batch from machine `name`. Returns it with the hub's cursor into that
+    machine's events and the store's last `seq`. Opens a connection and closes it, so it runs in
+    one thread."""
+    batch = _parse_batch(body, name)
+    with contextlib.closing(fleet()) as conn:
+        acked = store_batch(
+            conn,
+            name,
+            batch.epoch,
+            batch.first_seq,
+            batch.events,
+            received_at=datetime.now(UTC),
+            count=batch.count,
+        )
+        return batch, acked, last_seq(conn)
+
+
+@router.post("/ingest/{name}/events", responses={**_REFUSALS, 500: {}})
+async def post_events(request: Request, name: str) -> JSONResponse:
+    """Store a batch of machine `name`'s events: `{"format": 1, "epoch": "<16 hex digits>",
+    "first_seq": <int>, "events": [...]}`, at most 500, none to only ask for the cursor. Answers
+    `{"ok": true, "acked": <int>, "dropped": <int>}`: the last event the hub holds without a gap
+    before it, and how many of these it left out as malformed (`acked` counts those too).
+    Otherwise `{"ok": false, "reason": "..."}` with 403, 413, 422 (nothing was stored) or 500."""
+    store = _store(request, name)
+    if isinstance(store, JSONResponse):
+        return store
+    body = await read_capped(request, EVENTS_MAX_BYTES)
+    if body is None:
+        return _refused(413, f"batch larger than {EVENTS_MAX_BYTES} bytes")
+    web = state(request)
+    assert web.fleet is not None  # a hub always has one (`create_app`)
+    try:
+        batch, acked, last = await asyncio.to_thread(_take_batch, web.fleet, name, body)
+    except SnapshotError as error:
+        return _refused(422, str(error))
+    except (OSError, sqlite3.Error) as error:
+        _log.error("hub: could not store the events of %s: %s", name, type(error).__name__)
+        return _refused(500, "could not store the events")
+    web.feed.publish(last)
+    dropped = batch.count - len(batch.events)
+    if dropped:
+        _log.warning(
+            "hub: dropped %d of %d events from %s: %s", dropped, batch.count, name, batch.problem
+        )
+    return _answer(200, ok=True, acked=acked, dropped=dropped)

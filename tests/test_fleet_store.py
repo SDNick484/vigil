@@ -179,6 +179,17 @@ def test_ingest_cursor_rules(fleet_db: sqlite3.Connection) -> None:
     assert last_seq(fleet_db) == 5  # nothing stored twice
 
 
+def test_ingest_counts_the_events_that_were_left_out(fleet_db: sqlite3.Connection) -> None:
+    """`count` is how many numbers the batch covers, when some of its events were dropped."""
+    events = [make_event(record=str(i)) for i in range(3)]
+    assert ingest(fleet_db, "desk", "e1", 1, events[:2], received_at=T0, count=3) == 3
+    assert last_seq(fleet_db) == 2
+    assert ingest(fleet_db, "desk", "e1", 4, [], received_at=T0, count=2) == 5  # all dropped
+    assert ingest(fleet_db, "desk", "e1", 9, events[2:], received_at=T0, count=4) == 5  # a gap
+    assert ingest(fleet_db, "desk", "e1", 6, [], received_at=T0, count=0) == 5
+    assert get_cursor(fleet_db, "desk", "e1") == 5
+
+
 def test_cursors_are_kept_per_machine_and_epoch(fleet_db: sqlite3.Connection) -> None:
     assert get_cursor(fleet_db, "desk", "e1") == 0
     set_cursor(fleet_db, "desk", "e1", 4)
