@@ -725,3 +725,16 @@ def fresh_capabilities() -> None:
     """Forget what an earlier test's fake `claude` could do: every fake says the same version, by
     which it is remembered."""
     claude_cli.clear_cache()
+
+
+# The whole fleet, wired (fleet walking skeleton, Task 9).
+@pytest.fixture
+def vigil_env_with_fleet(vigil_env: VigilEnv) -> VigilEnv:
+    """`vigil_env` with `[fleet] enabled = true` in its config. The XDG folders in the environment
+    are those of whichever was set up last, so a test that also has a hub asks for the hub first."""
+    with config_path().open("a") as handle:
+        handle.write("\n[fleet]\nenabled = true\n")
+    return vigil_env
+
+
+from vigil.paths import config_path  # noqa: E402

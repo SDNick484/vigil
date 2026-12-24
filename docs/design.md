@@ -265,7 +265,9 @@ Decision: ADR 0005.
 - The hub inserts with "ignore if the id exists". It keeps, per machine and epoch, the highest `seq`
   it has **received**, in its own row and not derived from the event rows, and answers with it. The
   collector moves its cursor to that number, **in either direction**. After a hub rollback the hub
-  answers with a lower number, and the collector resends from there.
+  answers with a lower number, and the collector resends from there. An answer above the last `seq`
+  sent is clamped to that `seq`, and a cursor that did not move after a non-empty batch is a
+  failure, which backs off.
 - `epoch` is a random id made when `fleet.db` is created. If the owner deletes it, a new epoch
   starts at `seq` 1. Events read again from transcripts get the same ids and are ignored by the
   hub. Runner and audit records from the old epoch are gone from the machine and survive only at
@@ -292,6 +294,8 @@ shown as "this machine was not looking", which is true in both cases.
 
 Decision: ADR 0006. Size figures come from one machine's real history (`07-session-profile.md`).
 
+- The hub drops an event that fails the attribute allow-list or the shape rules, stores the rest of
+  the batch, and says how many it dropped, so one bad event never holds up the ones after it.
 - One SQLite file in WAL mode in the existing data directory, with the page cache capped at 8 MiB.
   It has the same schema and the same name, `fleet.db`, as the collector's: one module serves both.
 - Tables: `events`, `runs` (current state of every run, updated at ingest), `rollups` (one row per
@@ -331,6 +335,10 @@ Decision: ADR 0007.
   the tunnel and access proxy unbuffered is UNVERIFIED. The fallback is polling the same cursor
   every 5 seconds, built from the start.
 - The same endpoints exist on the collector, so the local page works with no hub.
+- An agent that reports no state of its own is drawn as "probably running" until 120 seconds after
+  its last event, and as unknown after that.
+- On a hub, the lanes answer has a `contact` key that says when each machine was last heard from
+  and whether it is silent, and the page draws a silent machine's runs as stale from that moment.
 
 ### Stack
 
@@ -906,6 +914,9 @@ Still UNVERIFIED:
 12. Antigravity transcripts at a second chunk, after compaction, with several tool calls in one
     response, and with nested subagents.
 13. The result envelope resists a planted instruction. Two trials are an anecdote.
+14. What the collector costs with the Claude home on a Windows drive under WSL2.
+15. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
+16. How the collector, the sender, and the live page behave across a real sleep and wake.
 
 ## 20. Left to the builder
 

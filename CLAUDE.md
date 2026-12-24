@@ -15,7 +15,7 @@ CI runs exactly this; run it before every commit:
 - Distribution name `vigil-sessions`; import package `vigil`; console script `vigil`. src layout (`src/vigil/`).
 - License MIT.
 - Linux only. WSL2 counts as Linux.
-- vigil never writes, renames or deletes anything under the Claude home (`~/.claude` or the configured `claude_home`). Tests assert this with a read-only fixture tree.
+- vigil never writes, renames or deletes anything under the Claude home (`~/.claude` or the configured `claude_home`), or under the home of any other agent harness it reads. Tests assert this with a read-only fixture tree.
 - vigil may write only `CLAUDE.md` and `.claude/settings.json` in a project folder, only on a confirmed Apply, and its own config file (`resume.default_flags`, only on "Always use").
 - No code or concepts specific to any private tool; other tools integrate through the public API.
 - Binds to `127.0.0.1` unless remote access is configured (`server.token_file`, `[[server.tokens]]` or `[server.access]`).
@@ -37,6 +37,11 @@ CI runs exactly this; run it before every commit:
 - Ingest (`/ingest/*`) accepts only `push` credentials, each bound to one machine name.
 - Analysis (`vigil.analysis`) reports names, ids, counts, sizes, timings, line numbers and validated GitHub pull request links only, never transcript content; every string goes through its cleaner. Its cache holds the same and nothing more.
 - vigil ships the `session-retro` skill as package data and prints it on request; it never installs it. Analysis is local and peer-forwarded; a hub neither computes nor stores it.
+- A hub never runs any agent binary, and has no route that starts, answers, or messages an agent.
+- Ingest also accepts `POST /ingest/{name}/events`, a batch of fleet events, under the same `push` rule. The hub drops an event that fails the allow-list or the shape rules and stores the rest of the batch; it refuses a batch only for a malformed envelope or an event that names another machine.
+- Fleet events (`vigil.fleet`) carry names, ids, counts, kinds, and times only: attribute keys come from one allow-list (`vigil.fleet.events.ATTRS`), and anything else is dropped on the machine and again on the hub.
+- The fleet collector and the event sender run only with `[fleet] enabled = true`, and never on a hub. With it off, a local vigil starts neither and creates no `fleet.db`.
+- The live page (`GET /live`) is served under the strict content security policy `vigil.web.fleet.LIVE_CSP`, with no inline script or style.
 
 ## Append points
 
