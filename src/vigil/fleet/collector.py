@@ -50,6 +50,9 @@ DISCOVER_EVERY = 30.0
 """The most seconds a live session's files are taken from memory before they are listed again."""
 CHANGED_EVERY = 1.0
 """The least time (s) between two such listings made because one of the files changed."""
+LAST_LOOK = 5.0
+"""Seconds after a live session's last change when its files are listed once more: an agent may
+start to write only after its parent's last line."""
 FINISHED_EVERY = 5.0
 """The least time (s) between two looks at whether a live session's finished agents run again."""
 FOLDERS_EVERY = 5.0
@@ -285,6 +288,13 @@ class _Tracked:
     leave them alone until one changes: a finished agent runs again when it is sent a message."""
     changed: bool = False
     """Whether something new was read: a new agent is announced by a line of its parent."""
+    last_look: float | None = None
+    """When to list the files once more after the last change; None when that was done."""
+
+    def note_change(self, now: float) -> None:
+        """Something new was read at `now`."""
+        self.changed = True
+        self.last_look = now + LAST_LOOK
 
 
 @dataclass
@@ -345,15 +355,22 @@ class _Passes:
         tracked = self.tracked.get(session)
         if tracked is not None and tracked.folder != folder:
             tracked = None
-        if tracked is None or now >= tracked.listed_at + (
-            CHANGED_EVERY if tracked.changed else DISCOVER_EVERY
+        last_look = None if tracked is None else tracked.last_look
+        is_last = last_look is not None and now >= last_look
+        if (
+            tracked is None
+            or is_last
+            or now >= tracked.listed_at + (CHANGED_EVERY if tracked.changed else DISCOVER_EVERY)
         ):
-            settled, settled_at = ({}, now) if tracked is None else self._settled(conn, tracked)
+            settled, settled_at = (
+                ({}, now) if tracked is None else self._settled(conn, tracked, at_once=is_last)
+            )
             sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
             if folder is None or missing:
                 self._forget(session)
                 return False
             tracked = _Tracked(folder, sources, now, settled_at, settled)
+            tracked.last_look = None if is_last else last_look
             self.tracked[session] = tracked
         for source in tracked.sources:
             if source.key in tracked.settled:
@@ -364,25 +381,25 @@ class _Passes:
                 if source.kind == "main":  # it moved, as when a session enters a worktree
                     self._forget(session)
                     return False
-                tracked.changed = True
+                tracked.note_change(now)
             except sqlite3.Error as error:
                 self.failures.report("a live pass failed", error)
             except Exception as error:
                 self.failures.report(f"cannot read {source.key}", error)
             else:
                 if stats.files_read:
-                    tracked.changed = True
+                    tracked.note_change(now)
                 elif source.finished:
                     tracked.settled[source.key] = source.path
         return True
 
     def _settled(
-        self, conn: sqlite3.Connection, tracked: _Tracked
+        self, conn: sqlite3.Connection, tracked: _Tracked, *, at_once: bool
     ) -> tuple[dict[str, Path], float]:
         """The agents of `tracked` that are still settled, and when that was checked: one `stat`
-        each, at most once in `FINISHED_EVERY` seconds."""
+        each, at most once in `FINISHED_EVERY` seconds unless `at_once`."""
         now = self.clock()
-        if now < tracked.settled_at + FINISHED_EVERY:
+        if not at_once and now < tracked.settled_at + FINISHED_EVERY:
             return tracked.settled, tracked.settled_at
         settled: dict[str, Path] = {}
         for key, path in tracked.settled.items():
@@ -452,7 +469,8 @@ class _Passes:
                 )
                 tracked = self.tracked.get(source.session)
                 if stats.files_read and tracked is not None:
-                    tracked.changed = True  # the next live pass will not see that change
+                    # The next live pass will not see that change.
+                    tracked.note_change(self.clock())
                     tracked.settled.pop(source.key, None)  # a finished agent that ran again
             return last_seq(conn)
 

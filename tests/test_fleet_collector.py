@@ -788,12 +788,34 @@ def test_an_agent_nothing_announced_is_found_within_thirty_seconds(
 ) -> None:
     main = install_one_transcript(claude_home, lines=2)
     write_registry(claude_home, SESSION)
-    stepped.until(3)
+    stepped.until(6)  # the last look after the first read, at 1
     install_agents(main, 1)
-    stepped.until(31)
+    stepped.until(35)
     assert stepped.count("agent.started") == 0
-    stepped.until(33)
+    stepped.until(36)
     assert stepped.count("agent.started") == 1
+
+
+def test_a_finished_agent_that_runs_again_while_its_parent_waits_is_read(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    agent = install_agents(main, 300)[7]
+    write_registry(claude_home, SESSION)
+    stepped.until(20, step=0.5)
+    append_tool_call(main, "parent", "Agent")  # and nothing more
+    stepped.until(22, step=0.5)
+    append_tool_call(agent, "again", "Read")
+    before = stepped.count("tool.started")
+    stepped.until(26, step=0.5)
+    assert stepped.count("tool.started") == before + 1
+    # That was a change too, so there is one more look. Then nothing, until 30 seconds are up.
+    stepped.until(32, step=0.5)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(60, step=0.5)
+    assert not [path for path in calls.stats if "agent-done" in path]
+    assert not [path for path in calls.listings if "projects" in path]
 
 
 def test_a_finished_agent_that_runs_again_is_read(stepped: Stepped, claude_home: Path) -> None:
