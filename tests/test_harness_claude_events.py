@@ -203,6 +203,10 @@ def test_reading_in_two_parts_gives_the_same_events(claude_home: Path) -> None:
     assert {e.id for e in first + second} == {e.id for e in whole.events}
 
 
+def cut_after(source: SourceFile, lines: int) -> int:
+    return len(b"".join(source.path.read_bytes().splitlines(keepends=True)[:lines]))
+
+
 @pytest.mark.parametrize("cut_after_lines", [1, 2])
 def test_a_session_starts_once_wherever_the_first_read_ends(
     tmp_path: Path, cut_after_lines: int
@@ -213,9 +217,38 @@ def test_a_session_starts_once_wherever_the_first_read_ends(
         record("user", "u2", message={"content": "again"}),
     ]
     source = handmade_source(tmp_path, lines=lines)
-    cut = len(b"".join(source.path.read_bytes().splitlines(keepends=True)[:cut_after_lines]))
-    first, second = read_in_two_parts(source, cut, machine="desk")
-    assert [e.name for e in first + second] == ["session.started"]
+    (whole,) = parse(source, "session.started")
+    assert whole.attrs["vigil.project"] == "app"
+    first, second = read_in_two_parts(source, cut_after(source, cut_after_lines), machine="desk")
+    (started,) = first + second
+    assert started.id == whole.id
+
+
+@pytest.mark.parametrize("cut_after_lines", [0, 1, 2])
+def test_a_session_with_no_cwd_starts_once_from_its_first_record(
+    tmp_path: Path, cut_after_lines: int
+) -> None:
+    lines: list[dict[str, Any]] = [
+        {"type": "mode", "sessionId": "s1", "timestamp": "2026-11-20T09:00:00.000Z"},
+        {"type": "custom-title", "sessionId": "s1"},
+        {"type": "user", "uuid": "u1", "timestamp": AT, "message": {"content": "hi"}},
+    ]
+    source = handmade_source(tmp_path, lines=lines)
+    (whole,) = parse_source(source, 0, machine="desk").events
+    assert whole.name == "session.started"
+    assert whole.observed_at == datetime(2026, 11, 20, 9, 0, tzinfo=UTC)
+    assert whole.attrs == {"vigil.session.origin": "new", "vigil.run.kind": "main"}
+    first, second = read_in_two_parts(source, cut_after(source, cut_after_lines), machine="desk")
+    assert first + second == [whole]
+
+
+def test_the_real_fixtures_hold_no_unknown_record_types(claude_home: Path) -> None:
+    project = install_fixture_transcripts(claude_home) / FIXTURE_PROJECT_DIR
+    drift: Counter[str] = Counter()
+    for source in discover(claude_home):
+        if source.path.is_relative_to(project):
+            drift += parse_source(source, 0, machine="desk").drift
+    assert drift == Counter()
 
 
 def test_a_partial_last_line_is_left_and_a_huge_line_is_read(tmp_path: Path) -> None:

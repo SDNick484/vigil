@@ -24,20 +24,39 @@ from vigil.fleet.events import Event, clean_attrs, event_id
 
 HARNESS = "claude-code"
 
+# The record types counted by name in transcripts of Claude Code 2.1.304 to 2.1.355.
 _KNOWN_TYPES = frozenset(
     {
         "user",
         "assistant",
         "system",
-        "custom-title",
         "attachment",
-        "permission-mode",
-        "pr-link",
-        "cost-state",
-        "summary",
+        "api-request",
+        "api-request-blob",
+        "api-request-route",
+        "api-request-shape",
         "queue-operation",
+        "last-prompt",
+        "atis-latch",
+        "session-owner",
+        "mode",
+        "permission-mode",
+        "ai-title",
+        "bridge-session",
+        "data-flow-records",
+        "pr-link",
+        "tools-used",
         "file-history-snapshot",
+        "file-history-delta",
+        "call-started",
+        "relocated",
+        "worktree-state",
+        "cost-state",
+        "custom-title",
+        "agent-name",
+        "derived-from",
         "declined-call",
+        "summary",
     }
 )
 _TOOL_KINDS = {
@@ -220,34 +239,35 @@ def _is_copy(source: SourceFile, record: _Record) -> bool:
     )
 
 
-def _starts_run(source: SourceFile, record: _Record) -> bool:
-    """True when `record` can be the one a run's start is taken from. A main transcript opens
-    with state records that have no `cwd`, so its start is the first record that has one."""
-    if source.kind != "main":
-        return True
-    return isinstance(record.get("cwd"), str) and not _is_copy(source, record)
+def _project_cwd(source: SourceFile, record: _Record) -> str | None:
+    """The `cwd` a main transcript's start can be taken from: a fork's copies do not count."""
+    cwd = record.get("cwd")
+    return cwd if isinstance(cwd, str) and not _is_copy(source, record) else None
 
 
-def _started_before(source: SourceFile, handle: IO[bytes], offset: int) -> bool:
-    """True when an earlier read, up to `offset`, already held the run's start."""
+def _started_before(handle: IO[bytes], offset: int) -> bool:
+    """True when an earlier read, up to `offset`, held a record, so it emitted the run's start."""
     for start, _, record in _lines(handle, 0):
         if start >= offset:
             break
-        if record is not None and _starts_run(source, record):
+        if record is not None:
             return True
     return False
 
 
-def _start_fact(source: SourceFile, record: _Record) -> _Fact:
-    if source.kind == "main":
-        cwd = record["cwd"]
-        attrs: dict[str, object] = {
-            "vigil.project": PurePosixPath(cwd).name or None,
-            "vigil.session.origin": "new",
-            "vigil.run.kind": "main",
-        }
-        return "session.started", None, attrs
-    attrs = {
+def _session_fact(cwd: str | None) -> _Fact:
+    """`session.started`. Its record key is fixed, so its id does not depend on which record it
+    was taken from."""
+    attrs: dict[str, object] = {
+        "vigil.project": PurePosixPath(cwd or "").name or None,
+        "vigil.session.origin": "new",
+        "vigil.run.kind": "main",
+    }
+    return "session.started", "started", attrs
+
+
+def _agent_fact(source: SourceFile) -> _Fact:
+    attrs: dict[str, object] = {
         "gen_ai.agent.name": source.label,
         "gen_ai.request.model": source.model,
         "vigil.agent.depth": source.depth,
@@ -357,16 +377,46 @@ def _event(
     )
 
 
+def _record_event(
+    source: SourceFile,
+    fact: _Fact,
+    record: _Record,
+    *,
+    machine: str,
+    start: int,
+    at: datetime,
+) -> Event:
+    """The event for `fact`, found in the transcript `record` at byte `start`."""
+    name, key, attrs = fact
+    uuid = record.get("uuid")
+    version = record.get("version")
+    return _event(
+        source,
+        machine=machine,
+        name=name,
+        record_key=key or (uuid if isinstance(uuid, str) else f"@{start}"),
+        at=at,
+        version=_field(version) if isinstance(version, str) else None,
+        origin="transcript",
+        attrs=attrs,
+    )
+
+
 def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
-    """The events in the complete lines of `source` from byte `offset`."""
+    """The events in the complete lines of `source` from byte `offset`.
+
+    The read that holds a file's first record emits the run's start. A main transcript opens with
+    state records that have no `cwd`, so its `session.started` is taken from the first record of
+    that read that has one, else from the first record, with no project."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
     counted: set[str] = set()
     last: datetime | None = None
+    opening: Event | None = None  # a session.started with no project, until a `cwd` is seen
     end = offset
     with source.path.open("rb") as handle:
         modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC)
-        started = offset > 0 and _started_before(source, handle, offset)
+        started = offset > 0 and _started_before(handle, offset)
         for start, line_end, record in _lines(handle, offset):
             end = line_end
             if record is None:
@@ -379,26 +429,37 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
             at = _time(record.get("timestamp"))
             last = at or last
             facts: list[_Fact] = []
-            if not started and _starts_run(source, record):
-                started = True
-                facts.append(_start_fact(source, record))
+            if not started:
+                if source.kind != "main":
+                    facts.append(_agent_fact(source))
+                    started = True
+                elif (cwd := _project_cwd(source, record)) is not None:
+                    facts.append(_session_fact(cwd))
+                    started = True
+                elif opening is None:
+                    opening = _record_event(
+                        source,
+                        _session_fact(None),
+                        record,
+                        machine=machine,
+                        start=start,
+                        at=at or modified,
+                    )
             if not _is_copy(source, record):
                 facts += _record_facts(record, counted)
-            uuid = record.get("uuid")
-            version = record.get("version")
             events += [
-                _event(
+                _record_event(
                     source,
+                    fact,
+                    record,
                     machine=machine,
-                    name=name,
-                    record_key=key or (uuid if isinstance(uuid, str) else f"@{start}"),
+                    start=start,
                     at=at or last or modified,
-                    version=_field(version) if isinstance(version, str) else None,
-                    origin="transcript",
-                    attrs=attrs,
                 )
-                for name, key, attrs in facts
+                for fact in facts
             ]
+    if not started and opening is not None:
+        events.insert(0, opening)
     return Parsed(events, end, drift)
 
 
