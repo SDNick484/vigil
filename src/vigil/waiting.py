@@ -15,11 +15,17 @@ Main-chain records are `user` and `assistant` records that are neither sidechain
 assistant message is the run of assistant records after the last `user` one, which must all carry
 the same `message.id`.
 
-The live session has the last word, as Claude Code itself knows what it shows. From 2.1.325 it
-reports `status: "waiting"` while a dialog such as a permission prompt or a question is open
-(`LiveSession.waiting`), and `busy` while a tool runs. So `permission` and `question` need the
-session to be waiting, and `reply` needs it not to be: a pending tool call in a session that says
-it is idle is not taken for a prompt. A busy session never has a label.
+Claude Code's registry file for the process (`vigil.harness.claude.live`) says what a waiting
+session waits for (`waitingFor`), and it has the first word (`with_registry`): a permission prompt
+or a question is one, whatever the transcript shows, and anything else (`dialog open`, a menu the
+owner opened) is no wait on a person. A registry status of `shell` (the turn is over and a
+background shell still runs) counts as idle.
+
+Without that, the live session has the last word, as Claude Code itself knows what it shows. From
+2.1.325 it reports `status: "waiting"` while a dialog such as a permission prompt or a question is
+open (`LiveSession.waiting`), and `busy` while a tool runs. So `permission` and `question` need
+the session to be waiting, and `reply` needs it not to be: a pending tool call in a session that
+says it is idle is not taken for a prompt. A busy session never has a label.
 
 When in doubt the answer is None: the session is busy or not live, the last main-chain record is
 the user's (a tool result too), the last line has no newline yet (Claude Code may be writing it),
@@ -32,10 +38,13 @@ import json
 import os
 import stat
 import threading
+from collections.abc import Mapping
+from dataclasses import replace
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from vigil.claude_cli import LiveSession
+from vigil.harness.claude.live import LiveRun, read_registry
 from vigil.index.queries import WaitingOn
 
 TAIL_BYTES = 128 * 1024
@@ -65,11 +74,37 @@ def needs_you(label: WaitingOn | None) -> bool:
     return label in NEEDS_YOU
 
 
+def with_registry(
+    claude_home: Path,
+    live: dict[str, LiveSession],
+    previous: Mapping[str, LiveRun] | None = None,
+) -> tuple[dict[str, LiveSession], Mapping[str, LiveRun] | None]:
+    """`live` with `waiting_for` set from the registry files under `claude_home`, and the runs
+    read, to pass as `previous` the next time: a file that is being written then keeps its last
+    good value (`vigil.harness.claude.live.read_registry`). When the registry cannot be listed,
+    `live` and `previous` as given."""
+    if not live:
+        return live, previous
+    runs = read_registry(claude_home, previous=previous)
+    if runs is None:
+        return live, previous
+    found = {
+        session_id: replace(session, waiting_for=run.waiting_on)
+        if (run := runs.get(session_id)) is not None
+        else session
+        for session_id, session in live.items()
+    }
+    return found, runs
+
+
 def waiting_on(path: Path, live: LiveSession | None) -> WaitingOn | None:
     """What the live session `live`, whose transcript is `path`, waits for from a person; None
     when it is not live, busy, or that cannot be told (see the module's docstring)."""
     if live is None or live.busy:
         return None
+    if live.waiting_for is not None:
+        said = cast(WaitingOn, live.waiting_for)
+        return said if said in NEEDS_YOU else None
     found = transcript_end(path)
     if found in NEEDS_YOU:
         return found if live.waiting else None

@@ -110,6 +110,7 @@ form.meta label:has(input[type="checkbox"]) { display: block; }
 .dot-running { background: var(--ok); border-color: var(--ok); }
 .dot-background { border-color: var(--ok); }
 .dot-idle { background: var(--muted); border-color: var(--muted); }
+.dot-unknown { border-color: var(--muted); }
 .dot-needs { background: var(--bad); border-color: var(--bad); }
 .section-label {
   margin: 1.25rem 0 0.5rem;

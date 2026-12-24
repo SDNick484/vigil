@@ -119,7 +119,7 @@ def test_search_filters_rows(web_client: TestClient) -> None:
     assert response.status_code == 200
     assert "<html" not in response.text  # just the results, for htmx to swap in
     assert row_ids(response.text) == [NAMED]
-    assert "across 1 project" in response.text and "<strong>1</strong> idle" in response.text
+    assert "across 1 project" in response.text and "<strong>1</strong> unknown" in response.text
 
     nothing = web_client.get("/", params={"q": "nothing-matches"}, headers=HX)
     assert row_ids(nothing.text) == []
@@ -309,7 +309,7 @@ def test_count_statuses() -> None:
         make_row("c", "idle", "c1"),
         make_row("c", "unknown", "c2"),
     ]
-    assert count_statuses(rows) == StatusCounts(2, 1, 4, 3)
+    assert count_statuses(rows) == StatusCounts(2, 1, 3, 3, unknown=1)
 
 
 def test_sessions_page_active_open_quiet_closed(

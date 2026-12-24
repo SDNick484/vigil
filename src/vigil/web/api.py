@@ -501,11 +501,13 @@ def _start(
     conn: sqlite3.Connection,
     row: SessionRow,
     caps: Capabilities,
-    live: dict[str, LiveSession],
+    live: dict[str, LiveSession] | None,
     extra_flags: Sequence[str] = (),
 ) -> _Started:
     """Plan the resume of `row` against `live` (with `extra_flags` if it is started) and carry it
-    out. Raises ResumeRefused."""
+    out. Sessions that could not be listed (`live` is None) are planned for as not live. Raises
+    ResumeRefused."""
+    live = live or {}
     plan = plan_resume(row, caps, live, web.config.resume, os.environ, extra_flags)
     if not TERMINAL_ALLOWED.get() and plan.start is None:
         # Live with a link (plan_resume refuses it without one): start nothing.
@@ -581,7 +583,8 @@ def restart_remote(
         if row is None:
             return _refusal(404, _no_session(session_id))
         with session_lock(row.session_id):
-            caps, live = web.live.get(fresh=True)
+            caps, listed = web.live.get(fresh=True)
+            live = listed or {}
             running = live.get(row.session_id)
             link = joinable_link(row, live) if running is not None else None
             if link is not None:
@@ -599,9 +602,9 @@ def restart_remote(
                 stop_session(row.session_id, web.live.probe)
             except ResumeRefused as refused:
                 return _refusal(409, refused.reason, restartable=False)
-            caps, live = web.live.get(fresh=True)
+            caps, listed = web.live.get(fresh=True)
             try:
-                started = _start(web, conn, row, caps, live)
+                started = _start(web, conn, row, caps, listed)
             except ResumeRefused as refused:
                 reason = f"stopped, but could not start it again: {refused.reason}"
                 return _refusal(409, reason, restartable=False)

@@ -2,6 +2,7 @@
 placeholder content."""
 
 import json
+import os
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import pytest
 from tests.conftest import freeze_tree
 from vigil import waiting
 from vigil.claude_cli import LiveSession, parse_live_sessions
-from vigil.waiting import TAIL_BYTES, classify_tail, transcript_end, waiting_on
+from vigil.waiting import TAIL_BYTES, classify_tail, transcript_end, waiting_on, with_registry
 
 SESSION = "22222222-2222-4222-8222-222222222222"
 IDLE = LiveSession(SESSION, "interactive", None, None)
@@ -248,3 +249,79 @@ def test_live_status_waiting_is_read() -> None:
     assert (live["b"].waiting, live["b"].busy) == (False, True)
     assert (live["i"].waiting, live["i"].busy) == (False, False)
     assert (live["n"].waiting, live["n"].busy) == (False, False)
+
+
+# What the registry file says a live session waits for (`waitingFor`).
+
+SESSION = "11111111-2222-4333-8444-555555555555"
+
+
+def registry_file(home: Path, **fields: object) -> Path:
+    """A registry file for this process, so it reads as alive."""
+    folder = home / "sessions"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"{os.getpid()}.json"
+    path.write_text(json.dumps({"sessionId": SESSION, "version": "2.1.355", **fields}))
+    return path
+
+
+def listed(*, waiting: bool = True) -> dict[str, LiveSession]:
+    return {SESSION: LiveSession(SESSION, "interactive", None, None, waiting=waiting)}
+
+
+def pending_tool(tmp_path: Path) -> Path:
+    """A transcript that ends at a tool call with no result."""
+    path = tmp_path / "t.jsonl"
+    record = {
+        "type": "assistant",
+        "message": {"id": "m1", "content": [{"type": "tool_use", "name": "Bash"}]},
+    }
+    path.write_text(json.dumps(record) + "\n")
+    return path
+
+
+def finished_turn(tmp_path: Path) -> Path:
+    path = tmp_path / "t.jsonl"
+    record = {"type": "assistant", "message": {"id": "m1", "content": "Done."}}
+    path.write_text(json.dumps(record) + "\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    ("said", "label"),
+    [("permission prompt", "permission"), ("input needed", "question"), ("dialog open", None)],
+)
+def test_waiting_for_of_the_registry_decides(tmp_path: Path, said: str, label: str | None) -> None:
+    registry_file(tmp_path, status="waiting", waitingFor=said)
+    live, _ = with_registry(tmp_path, listed())
+    # The transcript alone would say `permission` for all three.
+    assert waiting_on(pending_tool(tmp_path), live[SESSION]) == label
+
+
+def test_waiting_without_waiting_for_reads_the_transcript(tmp_path: Path) -> None:
+    registry_file(tmp_path, status="waiting")
+    live, _ = with_registry(tmp_path, listed())
+    assert waiting_on(pending_tool(tmp_path), live[SESSION]) == "permission"
+
+
+def test_shell_status_is_idle(tmp_path: Path) -> None:
+    registry_file(tmp_path, status="shell")
+    live, _ = with_registry(tmp_path, listed(waiting=False))
+    assert live[SESSION].waiting_for is None and not live[SESSION].busy
+    assert waiting_on(finished_turn(tmp_path), live[SESSION]) == "reply"
+
+
+def test_a_torn_registry_file_keeps_the_last_good_value(tmp_path: Path) -> None:
+    path = registry_file(tmp_path, status="waiting", waitingFor="input needed")
+    live, runs = with_registry(tmp_path, listed())
+    assert live[SESSION].waiting_for == "question"
+    path.write_text('{"sessionId": "11111111-')
+    live, runs = with_registry(tmp_path, listed(), runs)
+    assert live[SESSION].waiting_for == "question"
+    registry_file(tmp_path, status="busy")
+    live, _ = with_registry(tmp_path, listed(), runs)  # read again on the next pass
+    assert live[SESSION].waiting_for is None
+
+
+def test_without_a_registry_nothing_changes(tmp_path: Path) -> None:
+    assert with_registry(tmp_path, listed())[0] == listed()

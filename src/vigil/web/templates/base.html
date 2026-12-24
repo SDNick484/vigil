@@ -159,7 +159,7 @@
       if (!project) return;
       var open = project.classList.toggle("unfolded");
       button.setAttribute("aria-expanded", open ? "true" : "false");
-      button.textContent = open ? "Hide idle sessions" : button.dataset.label;
+      button.textContent = open ? button.dataset.hide : button.dataset.label;
     });
   </script>
 </body>

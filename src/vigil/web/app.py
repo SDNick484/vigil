@@ -25,6 +25,7 @@ from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
 from vigil.review.store import fail_if_running, fail_running
 from vigil.web import (
+    LiveStatus,
     WebState,
     analysis,
     analysis_pages,
@@ -105,7 +106,13 @@ def create_app(
     is_hub = config.mode == "hub"
     factory = conn_factory or (_no_index if is_hub else functools.partial(connect, index_path()))
     hub = PeerHub(config.peers, cache_dir=data_dir() / CACHE_DIR, transport=peer_transport)
-    web = WebState(config=config, conn_factory=factory, peers=hub, commit=running_commit())
+    web = WebState(
+        config=config,
+        conn_factory=factory,
+        live=LiveStatus(claude_home=config.claude_home),
+        peers=hub,
+        commit=running_commit(),
+    )
     if is_hub:
         web.hub = HubStore(data_dir() / HUB_DIR, config.machines, config.hub_mode.stale_after)
     if is_hub or config.fleet.enabled:

@@ -211,3 +211,11 @@ def test_hub_shows_what_sessions_wait_for(hub_app: FastAPI, hub_client_for: Clie
     listing = client.get("/").text
     assert 'class="waiting' not in listing and "needs you" not in listing
     assert all(s["waiting_on"] is None for s in client.get("/api/v1/sessions").json())
+
+
+def test_a_pushed_unknown_status_is_stored_and_shown(hub_client_for: ClientFor) -> None:
+    first = push(hub_client_for, "laptop", PUSH_LAPTOP, status="unknown")[0]
+    client = hub_client_for(FULL)
+    api = {s["id"]: s for s in client.get("/api/v1/sessions").json()}
+    assert api[first["id"]]["status"] == "unknown" and not api[first["id"]]["stale"]
+    assert 'class="status status-unknown"' in client.get("/").text

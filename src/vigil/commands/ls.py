@@ -5,12 +5,13 @@ import json
 import sys
 from datetime import datetime
 
-from vigil.claude_cli import capabilities, live_sessions
+from vigil.claude_cli import capabilities, live_sessions_or_none
 from vigil.commands import open_index
 from vigil.config import Config
 from vigil.index.queries import SessionRow, list_sessions
 from vigil.resume import short_id
 from vigil.serialize import apply_status, display_name, session_to_dict
+from vigil.waiting import with_registry
 
 _NAME_WIDTH = 48
 _HEADERS = ("NAME", "PROJECT", "BRANCH", "LAST ACTIVITY", "ID")
@@ -83,7 +84,10 @@ class LsCommand:
             conn.close()
         if args.json:
             caps = capabilities()
-            rows = apply_status(rows, caps, live_sessions(caps))
+            live = live_sessions_or_none(caps)
+            if live is not None:
+                live, _ = with_registry(config.claude_home, live)
+            rows = apply_status(rows, caps, live)
             print(json.dumps([session_to_dict(row) for row in rows], indent=2))
         elif rows:
             print(table(rows))

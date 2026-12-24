@@ -39,8 +39,9 @@
     {% endfor %}
   </ul>
   {% if group.active and not searching and group.idle_count %}
-  {% set label = "Show %d idle session%s"|format(group.idle_count, "" if group.idle_count == 1 else "s") %}
-  <button type="button" class="more" data-label="{{ label }}" aria-expanded="false">{{ label }}</button>
+  {% set kind = "other" if group.unknown_count else "idle" %}
+  {% set label = "Show %d %s session%s"|format(group.idle_count, kind, "" if group.idle_count == 1 else "s") %}
+  <button type="button" class="more" data-label="{{ label }}" data-hide="Hide {{ kind }} sessions" aria-expanded="false">{{ label }}</button>
   {% endif %}
 </details>
 {% endmacro %}
@@ -49,7 +50,8 @@
     {% endif %}<span class="dot dot-running" aria-hidden="true"></span><strong>{{ counts.running }}</strong> running
     <span class="dot dot-background" aria-hidden="true"></span><strong>{{ counts.background }}</strong> background
     <span class="dot dot-idle" aria-hidden="true"></span><strong>{{ counts.idle }}</strong> idle
-    <span class="muted">across {{ counts.projects }} project{{ "" if counts.projects == 1 else "s" }}
+    {% if counts.unknown %}<span class="dot dot-unknown" aria-hidden="true"></span><strong>{{ counts.unknown }}</strong> unknown
+    {% endif %}    <span class="muted">across {{ counts.projects }} project{{ "" if counts.projects == 1 else "s" }}
     {%- if project %} (<a href="/">show all</a>){% endif %}</span>
   </p>
   {% for name, fetched_at, error in offline %}
