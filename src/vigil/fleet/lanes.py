@@ -4,7 +4,6 @@ Pure: no I/O, no clock and no database. Every time in the result is clamped into
 machine whose clock is wrong cannot draw outside it."""
 
 import dataclasses
-import heapq
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -14,7 +13,8 @@ from typing import Any
 from vigil.fleet.store import RunRow, StateChange
 
 MAX_FINISHED_CHILDREN = 8
-"""How many of a parent's finished children get a lane; the newest ones."""
+"""How many of a parent's finished children get a lane, the newest ones, not counting those with a
+descendant still running."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,7 +156,8 @@ def _spans(
     stop = end if ended is None else ended
     if changes:
         untils = [change.at for change in changes[1:]] + [stop]
-        return [
+        first = min(max(changes[0].at, run.started_at), stop)
+        return [(run.started_at, first, "unknown", None, True)] + [
             (
                 max(change.at, run.started_at),
                 min(until, stop),
@@ -177,21 +178,35 @@ def _spans(
 
 def _ordered(runs: Sequence[RunRow]) -> list[tuple[RunRow, int]]:
     """One machine's runs in row order, each with the number of its children left out. Main runs
-    come first, then the children whose parent has no row; each is followed by its descendants.
-    Siblings and each of those two groups are in order of `started_at`."""
+    come first, then the children whose parent is not among `runs`; each is followed by its
+    descendants. Siblings and each of those two groups are in order of `started_at`. A child that
+    is left out takes all its descendants with it."""
     runs = sorted(runs, key=lambda run: (run.started_at, run.run))
-    present = {run.run for run in runs}
+    parents = {run.run: run.parent_run for run in runs}
     children: defaultdict[str, list[RunRow]] = defaultdict(list)
-    orphans: list[tuple[datetime, str, RunRow]] = []
     for run in runs:
-        if run.parent_run in present:
+        if run.parent_run in parents:
             children[run.parent_run].append(run)
-        elif run.parent_run is not None:
-            orphans.append((run.started_at, run.run, run))
-    heapq.heapify(orphans)
+
+    # The runs that have a descendant still running.
+    busy: set[str] = set()
+    for run in runs:
+        if run.ended_at is None:
+            above = run.parent_run
+            while above in parents and above not in busy:
+                busy.add(above)
+                above = parents[above]
 
     placed: dict[str, tuple[RunRow, int]] = {}
     hidden: set[str] = set()
+
+    def hide(top: RunRow) -> None:
+        stack = [top]
+        while stack:
+            run = stack.pop()
+            if run.run not in hidden and run.run not in placed:
+                hidden.add(run.run)
+                stack.extend(children.get(run.run, []))
 
     def place(top: RunRow) -> None:
         # A stack, not recursion: there is no limit to how deep a chain of agents goes.
@@ -201,20 +216,19 @@ def _ordered(runs: Sequence[RunRow]) -> list[tuple[RunRow, int]]:
             if run.run in placed:
                 continue
             own = children.get(run.run, [])
-            finished = [child for child in own if child.ended_at is not None]
+            finished = [c for c in own if c.ended_at is not None and c.run not in busy]
             left_out = finished[:-MAX_FINISHED_CHILDREN]
             placed[run.run] = (run, len(left_out))
             for child in left_out:
-                hidden.add(child.run)
-                for grandchild in children.get(child.run, []):
-                    heapq.heappush(orphans, (grandchild.started_at, grandchild.run, grandchild))
+                hide(child)
             stack.extend(child for child in reversed(own) if child.run not in hidden)
 
     for run in runs:
         if run.parent_run is None:
             place(run)
-    while orphans:
-        place(heapq.heappop(orphans)[2])
+    for run in runs:
+        if run.parent_run is not None and run.parent_run not in parents:
+            place(run)
     # What is left names itself as an ancestor, which only bad data does.
     for run in runs:
         if run.run not in placed and run.run not in hidden:

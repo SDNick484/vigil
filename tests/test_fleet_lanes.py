@@ -150,6 +150,14 @@ def test_state_changes_become_segments() -> None:
     assert lane.segments[2].end == W1
 
 
+def test_a_run_is_unknown_until_its_first_state_change() -> None:
+    (lane,) = layout([run_row("s1")], [change("s1", 10, "running")], start=W0, end=W1).lanes
+    assert lane.segments == (
+        Segment(W0, T0 + minute(10), "unknown", None, True),
+        Segment(T0 + minute(10), W1, "running", None, False),
+    )
+
+
 def test_state_changes_are_cut_to_the_runs_start_and_end() -> None:
     changes = [change("s1", 2, "idle"), change("s1", 5, "running"), change("s1", 50, "idle")]
     (lane,) = layout([run_row("s1", at=10, ended=40)], changes, start=W0, end=W1).lanes
@@ -165,13 +173,27 @@ def test_forty_eight_finished_children_collapse() -> None:
     assert [link.child for link in result.links] == [f"a{i}" for i in range(40, 48)]
 
 
-def test_a_running_child_of_a_hidden_run_is_kept_without_a_link() -> None:
+def test_a_collapsed_child_takes_its_subtree_with_it() -> None:
     runs = [run_row("s1")]
-    runs += [run_row(f"a{i}", parent="s1", at=i, ended=i + 1) for i in range(9)]
-    runs += [run_row("b1", parent="a0", at=1)]
+    runs += [run_row(f"a{i}", parent="s1", at=i, ended=i + 1) for i in range(10)]
+    runs += [run_row(f"b{i}", parent=f"a{i}", at=i, ended=i + 1) for i in range(10)]
     result = layout(runs, [], start=W0, end=W1)
-    assert result.lanes[-1].run == "b1" and "a0" not in {lane.run for lane in result.lanes}
-    assert "b1" not in {link.child for link in result.links}
+    expected = ["s1"] + [name for i in range(2, 10) for name in (f"a{i}", f"b{i}")]
+    assert [lane.run for lane in result.lanes] == expected
+    assert [link.child for link in result.links] == expected[1:]
+    assert [lane.hidden_children for lane in result.lanes] == [2] + [0] * 16
+
+
+def test_a_finished_child_with_a_running_descendant_is_always_kept() -> None:
+    runs = [run_row("s1")]
+    runs += [run_row(f"a{i}", parent="s1", at=i, ended=i + 1) for i in range(10)]
+    runs += [run_row("b0", parent="a0", at=0, ended=1), run_row("c0", parent="b0", at=0)]
+    result = layout(runs, [], start=W0, end=W1)
+    # a0 does not count toward the eight, so only a1 of the other nine is left out.
+    assert [lane.run for lane in result.lanes] == ["s1", "a0", "b0", "c0"] + [
+        f"a{i}" for i in range(2, 10)
+    ]
+    assert result.lanes[0].hidden_children == 1
 
 
 def test_eleven_live_children_are_all_kept() -> None:
