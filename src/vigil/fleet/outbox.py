@@ -34,6 +34,11 @@ BACKOFF_MAX = 300.0
 """Most seconds to wait between two tries."""
 HUB = "hub"
 """The machine name of the cursor row that says how far the hub has taken this store."""
+HUB_FULL = (
+    "the hub holds as many events of this machine as it allows (507): they stay here and are sent "
+    "again later; see `hub_mode.max_events_mb` on the hub"
+)
+"""What is said of a hub that refuses events because of its size limit for this machine."""
 ERRORS_KEPT = 32
 """How many different errors a sender remembers, so as to log each only once."""
 
@@ -111,6 +116,9 @@ class EventSender:
             "format": EVENTS_FORMAT,
             "epoch": store,
             "first_seq": batch[0][0],
+            # Retention leaves holes in the numbers, which the hub cannot tell from lost events.
+            "after": cursor,
+            "last_seq": batch[-1][0],
             "events": [to_wire(event) for _, event in batch],
         }
         status, answer = self._pusher.exchange_json("POST", "events", json.dumps(body).encode())
@@ -118,6 +126,8 @@ class EventSender:
             self._hub_says("the hub does not accept events yet")
             self._retry_at = self._clock() + BACKOFF_MAX
             return BACKOFF_MAX
+        if status == 507:
+            return self._failed(HUB_FULL)
         if status != 200:
             return self._failed(refusal(status, self._pusher.machine))
         acked = _count(answer, "acked")

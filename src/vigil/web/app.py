@@ -91,7 +91,8 @@ def create_app(
     raises RuntimeError), no watcher and no review, and nothing runs `claude`; `start_watcher`
     is ignored. The machines' snapshots (`vigil.hub.HubStore`, in the data dir's `hub/`) are
     read on startup, and when each was last seen is written on shutdown. The events they send go
-    into the fleet store (`vigil.fleet.store`), which the first batch creates.
+    into the fleet store (`vigil.fleet.store`), which the first batch creates; old ones are deleted
+    from it (`vigil.fleet.retention`).
 
     With `config.hub`, this machine's sessions are pushed to that hub while the service runs
     (`vigil.push.run_push_loop`, started after the watcher, whose scans it follows; stopped on
@@ -145,9 +146,12 @@ def create_app(
         if web.hub is not None:
             store = web.hub
             await asyncio.to_thread(store.load)
+            assert web.fleet is not None  # set above
+            retaining = fleet_service.start_hub(web.fleet, fleet_path())
             try:
                 yield
             finally:
+                await fleet_service.end(retaining)
                 await asyncio.to_thread(store.flush, force=True)
             return
         # A review still marked running was cut off when the service last stopped.

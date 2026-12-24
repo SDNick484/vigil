@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
+from vigil.fleet.rollups import Rollup
 from vigil.fleet.store import LASTING, MAX_DEPTH, Gap, RunRow, StateChange
 
 MAX_FINISHED_CHILDREN = 8
@@ -32,6 +33,17 @@ class Segment:
 
 
 @dataclass(frozen=True, slots=True)
+class Summary:
+    """What is left of a run whose detail has expired in the window. Its times are not clamped."""
+
+    start: datetime
+    end: datetime
+    """The end that `states` counts to: a run that was reopened since has gone on after it."""
+    states: Mapping[str, float]
+    """Seconds per state, over the whole run."""
+
+
+@dataclass(frozen=True, slots=True)
 class Lane:
     """One run's row."""
 
@@ -48,6 +60,8 @@ class Lane:
     """None while the run has not ended."""
     segments: tuple[Segment, ...]
     hidden_children: int
+    summary: Summary | None = None
+    """Set when the run is summarized: its segments then start where its detail does, if at all."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -75,6 +89,7 @@ def layout(
     runs: Sequence[RunRow],
     changes: Sequence[StateChange],
     gaps: Sequence[Gap] = (),
+    rollups: Sequence[Rollup] = (),
     *,
     start: datetime,
     end: datetime,
@@ -82,7 +97,8 @@ def layout(
     """Lay out the runs that belong to the window from `start` to `end` (as
     `vigil.fleet.store.runs_between` picks them): a block of rows for each machine, each child
     below its parent. A run that ended and went on is one lane, with a segment in the state "ended"
-    for each of its `gaps`."""
+    for each of its `gaps`. One of `rollups` stands in for the detail of its run that has expired,
+    when any of the window is from before that."""
 
     def clamp(at: datetime) -> datetime:
         return min(max(at, start), end)
@@ -93,6 +109,9 @@ def layout(
     closed: defaultdict[tuple[str, str], list[Gap]] = defaultdict(list)
     for gap in sorted(gaps, key=lambda gap: gap.start):
         closed[gap.machine, gap.run].append(gap)
+    summaries = {
+        (rollup.machine, rollup.run): rollup for rollup in rollups if rollup.folded_to > start
+    }
     machines: defaultdict[str, list[RunRow]] = defaultdict(list)
     parents: defaultdict[str, dict[str, str | None]] = defaultdict(dict)
     for run in runs:
@@ -106,9 +125,12 @@ def layout(
             ended = _ended_at(run)
             segments = []
             key = (machine, run.run)
+            rollup = summaries.get(key)
             for first, last, state, waiting_on, inferred in _spans(
                 run, history.get(key, []), closed.get(key, []), end
             ):
+                if rollup is not None:
+                    first = max(first, rollup.folded_to)
                 first, last = clamp(first), clamp(last)
                 if first < last:
                     segments.append(Segment(first, last, state, waiting_on, inferred))
@@ -126,6 +148,9 @@ def layout(
                     end=None if ended is None else clamp(ended),
                     segments=tuple(segments),
                     hidden_children=hidden,
+                    summary=None
+                    if rollup is None
+                    else Summary(rollup.started_at, rollup.ended_at, rollup.states),
                 )
             )
 

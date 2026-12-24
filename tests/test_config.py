@@ -513,3 +513,12 @@ def test_fleet_is_off_by_default(tmp_path: Path) -> None:
 def test_unknown_fleet_key_raises(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="unknown config key: fleet.enable"):
         load_config(write(tmp_path, "[fleet]\nenable = true\n"))
+
+
+def test_the_event_limit_of_a_hub(tmp_path: Path) -> None:
+    assert HubModeConfig().max_events_mb == 100
+    text = 'mode = "hub"\n[hub_mode]\nmax_events_mb = {}\n[[machines]]\nname = "desk"\n'
+    assert load_config(write(tmp_path, text.format(250))).hub_mode.max_events_mb == 250
+    for value in ("0", "10001", "true", "1.5", '"100"'):
+        with pytest.raises(ConfigError, match="max_events_mb"):
+            load_config(write(tmp_path, text.format(value)))

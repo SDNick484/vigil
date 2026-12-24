@@ -1,6 +1,7 @@
 """The live view: which agent runs are running, waiting, or idle, on which machine.
 
-- `GET /api/v1/lanes`: the runs of the last `minutes`, laid out to be drawn (`vigil.fleet.lanes`).
+- `GET /api/v1/lanes`: the runs of the last `minutes`, or of an earlier window, laid out to be
+  drawn (`vigil.fleet.lanes`).
 - `GET /api/v1/stream`: server-sent events, one each time the fleet store has something new.
 - `GET /api/v1/fleet/cursor`: the same cursor, for a page the stream does not reach.
 - `GET /live`: the page that draws them (`static/fleet/live.js`).
@@ -18,9 +19,11 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
+from pydantic import AwareDatetime
 
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.lanes import layout, to_json
+from vigil.fleet.rollups import folded_rollups
 from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
 from vigil.harness.claude.events import HARNESS, is_verified
 from vigil.index.db import to_db
@@ -33,6 +36,8 @@ LIVE_CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
     "img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+_EARLIEST = datetime(2000, 1, 1, tzinfo=UTC)
+"""The earliest window end that is taken."""
 _CURSOR = re.compile(r"[0-9]{1,18}")
 
 router = APIRouter(tags=["fleet"])
@@ -51,29 +56,41 @@ def _store(request: Request) -> Callable[[], sqlite3.Connection]:
 
 
 @router.get("/api/v1/lanes")
-def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180) -> dict[str, Any]:
-    """The runs of the last `minutes` as lanes, segments, and links, with the `cursor` they were
-    read at. A run with no end is among them while it has events in that time, and for as long as
-    it was last reported running or waiting on a person; one that has been idle or unknown for
-    longer is not. `now` is this service's clock, and the end of the window. On a hub, `contact`
-    says of each machine when it was last heard from, and whether it has been silent for too long
-    to say that its runs still are as drawn. Elsewhere it is empty: the machine is this one.
-    `unverified` names, for each machine, the harnesses that wrote events in the window with a
-    version their adapter was not verified with."""
+def lanes(
+    request: Request,
+    minutes: Annotated[int, Query(ge=1, le=1440)] = 180,
+    end: Annotated[AwareDatetime | None, Query(ge=_EARLIEST)] = None,
+) -> dict[str, Any]:
+    """The runs of the last `minutes`, or of the `minutes` up to `end`, a time with a zone, as
+    lanes, segments, and links, with the `cursor` they were read at. A run with no end is among
+    them while it has events in that time, and for as long as it was last reported running or
+    waiting on a person; one that has been idle or unknown for longer is not. `now` is this
+    service's clock, and the end of the window when `end` is not given or is later.
+
+    A run whose events in the window have expired (`vigil.fleet.retention`) is summarized: its lane
+    has a `summary`, with its `start`, its `end`, and its seconds per state in `states`, and
+    segments only for what is still known in detail.
+
+    On a hub, `contact` says of each machine when it was last heard from, and whether it has been
+    silent for too long to say that its runs still are as drawn. Elsewhere it is empty: the machine
+    is this one. `unverified` names, for each machine, the harnesses that wrote events in the window
+    with a version their adapter was not verified with."""
     now = datetime.now(UTC)
-    start = now - timedelta(minutes=minutes)
+    end = now if end is None else min(end.astimezone(UTC), now)
+    start = end - timedelta(minutes=minutes)
     with contextlib.closing(_store(request)()) as conn:
         # Read first: what arrives after it is told by the stream.
         cursor = last_seq(conn)
-        runs = runs_between(conn, start, now)
+        runs = runs_between(conn, start, end)
         result = layout(
             runs,
-            state_changes(conn, runs, start, now),
-            gaps(conn, runs, start, now),
+            state_changes(conn, runs, start, end),
+            gaps(conn, runs, start, end),
+            folded_rollups(conn, [(run.machine, run.run) for run in runs]),
             start=start,
-            end=now,
+            end=end,
         )
-        unverified = _unverified(conn, result.machines, start, now)
+        unverified = _unverified(conn, result.machines, start, end)
     contact = _contact(request, result.machines)
     extra = {"now": now.isoformat(), "contact": contact, "unverified": unverified}
     return to_json(result, cursor=cursor) | extra

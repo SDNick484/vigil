@@ -248,7 +248,8 @@ Start with `vigil doctor`. It checks, without changing anything, your Python ver
 `vigil` and `claude` are and whether their folders are on `PATH`, that vigil can read the Claude
 home and write its index, that the config loads, whether a display and a terminal for Resume are
 available, whether the port is free or already answered by vigil, and whether an autostart entry
-or user service is installed and points at a file that exists. It prints one line per check
+or user service is installed and points at a file that exists. With a fleet store, it also checks
+[its size](#what-is-kept-and-for-how-long) and what waits to be sent. It prints one line per check
 (`ok`, `warning` or `PROBLEM`), says how to fix each problem, and exits 1 if there is one;
 `vigil doctor --json` prints the same as data. The list below covers the same ground by hand.
 
@@ -310,6 +311,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `mode` | `"local"` | `"hub"` makes this vigil a hub: it indexes nothing, never runs `claude`, needs no Claude home, and keeps the sessions the machines in `machines` push to it (`PUT /ingest/{name}/sessions`, see [API](#api)). Not allowed together with `peers`. |
 | `hub_mode.public_url` | unset | Only with `mode = "hub"`: the hub's public address, `https://host[:port]` with no path, e.g. `"https://hub.example.com"`; used to build links to the hub's pages. |
 | `hub_mode.stale_after` | `180` | Only with `mode = "hub"`: seconds, 30 to 3600, after which a machine that has neither pushed nor sent a heartbeat is shown as stale. |
+| `hub_mode.max_events_mb` | `100` | Only with `mode = "hub"`: megabytes, 1 to 10000, that the stored [live view](#live-view-experimental) events of one machine may take. More are refused (507) until old ones expire; the machine keeps them and sends them later. |
 | `machines` | `[]` | Only with `mode = "hub"`: the machines allowed to push to this hub, as `[[machines]]` tables. A push for any other name is refused. |
 | `machines[].name` | required | The name the machine pushes as: 1 to 63 letters, digits, `-` and `_`, unique. A `push` token for it names the same machine. |
 | `machines[].url` | unset | The machine's own vigil, `http(s)://host[:port]` with no path, e.g. `"http://laptop.example-tailnet.ts.net:7787"`; used for links only, the hub never connects to it. |
@@ -365,7 +367,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
-| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, and seconds per state in `states`), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
@@ -817,6 +819,29 @@ prompt, reply, tool input and result, path, branch, and id removed or replaced, 
 when `scripts/privacy_check.py` finds something in it. **Read the file before you commit it.** Then
 widen `VERIFIED` in `src/vigil/harness/claude/events.py` to the new version, and run the tests: the
 drift over each version's fixtures must be zero, so teach the adapter any new name first.
+
+### What is kept, and for how long
+
+`fleet.db` keeps the detail of what happened for a while, and a small summary of each finished run
+for good. Old events are deleted when vigil starts and then once a day.
+
+| | On a hub | On a machine |
+| --- | --- | --- |
+| Tool, token, and state events | 30 days | 45 days |
+| Other events, such as the end of each turn | Kept | 45 days |
+| Starts and ends of runs, hand-offs, and the audit log | Kept | Kept |
+| A summary of each finished run: start, end, model, tool calls per kind, tokens, hand-off outcome, and time per state | Kept | Kept |
+
+An event is never deleted while its run has no end, before the run's summary is written, or, on a
+machine with `[hub]`, before the hub has it. A session that vigil never saw running has no end, so
+its events stay.
+
+A busy month of one machine takes about 42 MB. A hub takes no more than `hub_mode.max_events_mb` of
+events from one machine: after that it refuses them, and the machine keeps them, says so in
+`fleet.last_error` in `GET /api/v1/health`, and tries again at least every 5 minutes. `vigil doctor` warns
+when `fleet.db` is over 250 MB, when events have waited more than 14 days to be sent, and, on a hub,
+when a machine is at its limit. The file does not shrink when events are deleted: their space is
+used again. To shrink it, stop vigil and run `sqlite3 ~/.local/share/vigil/fleet.db VACUUM`.
 
 ## Remote access
 

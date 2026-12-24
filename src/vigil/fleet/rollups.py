@@ -1,0 +1,239 @@
+"""The rollup of a finished run: when it started and ended, its tool calls per kind, its tokens, the
+outcome of its hand-off, and its seconds per state. It stays when the run's events expire
+(`vigil.fleet.retention`).
+
+`vigil.fleet.store.append` writes a rollup when a run ends, and again whenever an ended run gets
+another event. A run that is reopened keeps the one it has until it ends again.
+
+Before events are deleted, `fold` moves the run's `folded_to` past them and keeps what they add to
+the totals in `folded`. From then on an event from before `folded_to` counts as already counted,
+whether it is still stored or arrives once more. So a rollup can be written again at any time, and
+nothing in it is lost or counted twice."""
+
+import json
+import sqlite3
+from collections import Counter
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import Any
+
+from vigil.index.db import from_db, to_db
+
+ENDS = ("session.ended", "agent.finished")
+"""The events that end a run."""
+
+IN_TIME = "(received_at IS NULL OR julianday(observed_at) <= julianday(received_at) + 1) "
+"""SQL: whether an event may change its run (`vigil.fleet.store.MAX_AHEAD`)."""
+
+_TOKENS = {
+    "gen_ai.usage.input_tokens": "input_tokens",
+    "gen_ai.usage.output_tokens": "output_tokens",
+    "gen_ai.usage.cache_read.input_tokens": "cache_read_tokens",
+    "gen_ai.usage.cache_write.input_tokens": "cache_write_tokens",
+}
+_MAX_INTEGER = 2**63 - 1
+"""The largest integer SQLite holds: a machine can send counts that add up to more."""
+
+
+@dataclass(frozen=True, slots=True)
+class Rollup:
+    """What the lanes need of a run whose detail has expired, at least in part."""
+
+    machine: str
+    run: str
+    started_at: datetime
+    ended_at: datetime
+    """The run's last end so far: one that was reopened since has gone on after it."""
+    states: dict[str, float]
+    """Seconds per state."""
+    folded_to: datetime
+    """The run's detail is complete from here on, and not before."""
+
+
+@dataclass(slots=True)
+class _Totals:
+    tools: Counter[str] = field(default_factory=Counter)
+    tokens: Counter[str] = field(default_factory=Counter)
+    states: dict[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def load(cls, text: str | None) -> _Totals:
+        data: dict[str, Any] = json.loads(text) if text else {}
+        return cls(
+            Counter(data.get("tools", {})), Counter(data.get("tokens", {})), data.get("states", {})
+        )
+
+    def dump(self) -> str:
+        return json.dumps({"tools": self.tools, "tokens": self.tokens, "states": self.states})
+
+    def plus(self, other: _Totals) -> _Totals:
+        states = dict(self.states)
+        for state, seconds in other.states.items():
+            states[state] = round(states.get(state, 0.0) + seconds, 3)
+        return _Totals(self.tools + other.tools, self.tokens + other.tokens, states)
+
+
+@dataclass(slots=True)
+class _Measured:
+    totals: _Totals
+    model: str | None = None
+    handoff: str | None = None
+
+
+type _Change = tuple[datetime, str, str]
+"""When a state was entered, the state, and the event's source."""
+
+
+def _spans(
+    changes: list[_Change], begin: datetime, end: datetime, *, reopened: bool
+) -> list[tuple[datetime, datetime, str]]:
+    """The states of one stretch of a run, from `begin` to its `end`, as the live page draws them
+    (`vigil.fleet.lanes`)."""
+    if not changes:
+        return [(begin, end, "running")]
+    worked = reopened or changes[0][1:] == ("idle", "inferred")
+    untils = [at for at, _, _ in changes[1:]] + [end]
+    return [(begin, min(changes[0][0], end), "running" if worked else "unknown")] + [
+        (max(at, begin), min(until, end), state)
+        for (at, state, _), until in zip(changes, untils, strict=True)
+    ]
+
+
+def _measure(
+    conn: sqlite3.Connection, run: sqlite3.Row, since: datetime | None, until: datetime | None
+) -> _Measured:
+    """What the stored events of an ended `run` (its row in `runs`) say: the totals of the time
+    from `since` up to and without `until`, and the model and hand-off of the whole run."""
+    found = _Measured(_Totals(), model=run["model"])
+    totals = found.totals
+    spans: list[tuple[datetime, datetime, str]] = []
+    changes: list[_Change] = []
+    begin = datetime.fromisoformat(run["started_at"])
+    ended: datetime | None = None
+    reopened = False
+    rows = conn.execute(
+        "SELECT observed_at, name, source, attrs FROM events INDEXED BY events_run "
+        f"WHERE machine = ? AND run = ? AND {IN_TIME}ORDER BY observed_at, seq",
+        (run["machine"], run["run"]),
+    )
+    for row in rows:
+        at, name = datetime.fromisoformat(row["observed_at"]), row["name"]
+        if name in ENDS:
+            ended = at
+            continue
+        if ended is not None and at > ended:
+            spans += _spans(changes, begin, ended, reopened=reopened)
+            begin, ended, reopened, changes = at, None, True, []
+        attrs = json.loads(row["attrs"])
+        found.model = attrs.get("gen_ai.response.model", found.model)
+        if name == "session.state_changed":
+            changes.append((at, attrs.get("vigil.state", "unknown"), row["source"]))
+        elif name == "handoff.changed":
+            found.handoff = attrs.get("vigil.handoff.state", found.handoff)
+        if (since is not None and at < since) or (until is not None and at >= until):
+            continue
+        if name == "tool.started":
+            totals.tools[attrs.get("vigil.tool.kind", "other")] += 1
+        elif name == "usage.recorded":
+            for key, column in _TOKENS.items():
+                totals.tokens[column] += attrs.get(key, 0)
+    spans += _spans(changes, begin, datetime.fromisoformat(run["ended_at"]), reopened=reopened)
+    for first, last, state in spans:
+        first = first if since is None else max(first, since)
+        last = last if until is None else min(last, until)
+        if first < last:
+            seconds = totals.states.get(state, 0.0) + (last - first).total_seconds()
+            totals.states[state] = round(seconds, 3)
+    return found
+
+
+def _rows(
+    conn: sqlite3.Connection, machine: str, run: str
+) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
+    """The run's row in `runs`, None unless it has ended, and its rollup."""
+    key = (machine, run)
+    return (
+        conn.execute(
+            "SELECT * FROM runs WHERE machine = ? AND run = ? AND ended_at IS NOT NULL", key
+        ).fetchone(),
+        conn.execute("SELECT * FROM rollups WHERE machine = ? AND run = ?", key).fetchone(),
+    )
+
+
+def refresh(conn: sqlite3.Connection, machine: str, run: str) -> None:
+    """Write the rollup of `run`, or write it again, from its events and from what was folded. Does
+    nothing while the run has not ended. The caller commits."""
+    row, old = _rows(conn, machine, run)
+    if row is None:
+        return
+    folded_to = None if old is None else from_db(old["folded_to"])
+    found = _measure(conn, row, folded_to, None)
+    totals = _Totals.load(None if old is None else old["folded"]).plus(found.totals)
+    model = found.model or (None if old is None else old["model"])
+    conn.execute(
+        "INSERT INTO rollups (machine, run, harness, model, started_at, ended_at, tools, "
+        "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, handoff, states) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (machine, run) DO UPDATE SET "
+        "harness = excluded.harness, model = excluded.model, started_at = excluded.started_at, "
+        "ended_at = excluded.ended_at, tools = excluded.tools, "
+        "input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, "
+        "cache_read_tokens = excluded.cache_read_tokens, "
+        "cache_write_tokens = excluded.cache_write_tokens, handoff = excluded.handoff, "
+        "states = excluded.states",
+        (
+            machine,
+            run,
+            row["harness"],
+            model,
+            row["started_at"],
+            row["ended_at"],
+            json.dumps(totals.tools),
+            *(min(totals.tokens[column], _MAX_INTEGER) for column in _TOKENS.values()),
+            found.handoff,
+            json.dumps(totals.states),
+        ),
+    )
+
+
+def fold(conn: sqlite3.Connection, machine: str, run: str, cutoff: datetime) -> datetime | None:
+    """Make the rollup of `run` independent of its events from before `cutoff`, and return the time
+    up to which it now is: that of its end, when the whole run is older. None, with nothing
+    changed, unless the run has ended and its rollup is that of its last end. The caller holds the
+    write lock from before this until it commits."""
+    row, old = _rows(conn, machine, run)
+    if row is None or old is None or old["ended_at"] != row["ended_at"]:
+        return None
+    ended = datetime.fromisoformat(row["ended_at"])
+    # The end itself is folded too: what reopens a run is always later than its end.
+    until = min(cutoff, ended + timedelta(microseconds=1))
+    since = from_db(old["folded_to"])
+    if since is not None and since >= until:
+        return since
+    folded = _Totals.load(old["folded"]).plus(_measure(conn, row, since, until).totals)
+    conn.execute(
+        "UPDATE rollups SET folded_to = ?, folded = ? WHERE machine = ? AND run = ?",
+        (to_db(until), folded.dump(), machine, run),
+    )
+    return until
+
+
+def folded_rollups(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]]) -> list[Rollup]:
+    """The rollups of those of the runs `keys` (machine and run) that have expired detail."""
+    found = []
+    for key in keys:
+        row = conn.execute(
+            "SELECT * FROM rollups WHERE machine = ? AND run = ? AND folded_to IS NOT NULL", key
+        ).fetchone()
+        if row is not None:
+            found.append(
+                Rollup(
+                    machine=row["machine"],
+                    run=row["run"],
+                    started_at=datetime.fromisoformat(row["started_at"]),
+                    ended_at=datetime.fromisoformat(row["ended_at"]),
+                    states=json.loads(row["states"]),
+                    folded_to=datetime.fromisoformat(row["folded_to"]),
+                )
+            )
+    return found

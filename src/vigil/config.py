@@ -139,6 +139,8 @@ class HubModeConfig:
     stale_after: int = 180
     """Seconds, 30 to 3600, after which a machine that has not pushed or sent a heartbeat is
     stale."""
+    max_events_mb: int = 100
+    """Megabytes, 1 to 10000, that the stored events of one machine may take: more are refused."""
 
 
 @dataclass(frozen=True)
@@ -621,7 +623,7 @@ def _public_url(value: Any) -> str:
 
 def _parse_hub_mode(raw: dict[str, Any]) -> HubModeConfig:
     table = _table(raw, "hub_mode")
-    _check_keys(table, {"public_url", "stale_after"}, "hub_mode")
+    _check_keys(table, {"public_url", "stale_after", "max_events_mb"}, "hub_mode")
     defaults = HubModeConfig()
     public_url = defaults.public_url
     if "public_url" in table:
@@ -632,7 +634,15 @@ def _parse_hub_mode(raw: dict[str, Any]) -> HubModeConfig:
         if isinstance(value, bool) or not isinstance(value, int) or not 30 <= value <= 3600:
             raise ConfigError("`hub_mode.stale_after` must be an integer from 30 to 3600")
         stale_after = value
-    return HubModeConfig(public_url=public_url, stale_after=stale_after)
+    max_events_mb = defaults.max_events_mb
+    if "max_events_mb" in table:
+        value = table["max_events_mb"]
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= 10_000:
+            raise ConfigError("`hub_mode.max_events_mb` must be an integer from 1 to 10000")
+        max_events_mb = value
+    return HubModeConfig(
+        public_url=public_url, stale_after=stale_after, max_events_mb=max_events_mb
+    )
 
 
 def _parse_machines(raw: dict[str, Any]) -> tuple[HubMachine, ...]:

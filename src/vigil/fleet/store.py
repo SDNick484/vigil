@@ -7,7 +7,8 @@ two states with the same time it keeps the last to arrive. Every function that w
 before it returns.
 
 A run has ended when nothing of it is later than its last end event (`ENDS`). Any other event after
-that reopens it: `ended_at` is cleared, and the time between the two is a `Gap`."""
+that reopens it: `ended_at` is cleared, and the time between the two is a `Gap`. A run that has
+ended has a rollup (`vigil.fleet.rollups`), which outlives its events (`vigil.fleet.retention`)."""
 
 import json
 import secrets
@@ -18,6 +19,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from vigil.fleet import rollups
 from vigil.fleet.events import SEMCONV, Event, to_wire
 from vigil.index.db import connect, from_db, to_db
 
@@ -67,7 +69,7 @@ class Gap:
     end: datetime
 
 
-ENDS = ("session.ended", "agent.finished")
+ENDS = rollups.ENDS
 """The events that end a run."""
 
 MAX_AHEAD = timedelta(days=1)
@@ -131,9 +133,11 @@ def epoch(conn: sqlite3.Connection) -> str:
 def append(
     conn: sqlite3.Connection, events: Iterable[Event], *, received_at: datetime | None = None
 ) -> int:
-    """Store the events not already stored and bring their runs up to date, in one transaction.
+    """Store the events not already stored and bring their runs, and the rollups of those that have
+    ended, up to date, in one transaction.
     Returns how many were new. A hub passes `received_at`."""
     added = 0
+    changed: dict[tuple[str, str], None] = {}
     with conn:
         for event in events:
             cursor = conn.execute(
@@ -165,7 +169,10 @@ def append(
                 in_time = received_at is None or event.observed_at <= received_at + MAX_AHEAD
                 if event.name not in NOT_OF_A_RUN and in_time:
                     _update_run(conn, event)
+                    changed[event.machine, event.run] = None
                 added += 1
+        for machine, run in changed:
+            rollups.refresh(conn, machine, run)
     return added
 
 
@@ -273,8 +280,10 @@ def batch_after(
 
 
 def last_seq(conn: sqlite3.Connection) -> int:
-    """The `seq` of the newest event, or 0 when there is none."""
-    return int(conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0])
+    """The `seq` of the newest event ever stored, or 0 when there was none. It never goes back, also
+    when that event has since been deleted."""
+    row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'events'").fetchone()
+    return 0 if row is None else int(row[0])
 
 
 def get_cursor(conn: sqlite3.Connection, machine: str, epoch: str) -> int:
@@ -285,13 +294,39 @@ def get_cursor(conn: sqlite3.Connection, machine: str, epoch: str) -> int:
     return 0 if row is None else int(row["seq"])
 
 
-def set_cursor(conn: sqlite3.Connection, machine: str, epoch: str, seq: int) -> None:
-    """Record `seq` as the last one taken from `machine`'s store `epoch`."""
+MAX_CURSORS = 8
+"""How many cursors are kept for one machine, the newest: it makes a new epoch when its store is
+made anew, and could make up any number of them."""
+
+
+def set_cursor(
+    conn: sqlite3.Connection, machine: str, epoch: str, seq: int, *, at: datetime | None = None
+) -> None:
+    """Record `seq` as the last one taken from `machine`'s store `epoch`, `at` a time (default:
+    now), and forget the machine's oldest cursors beyond `MAX_CURSORS`."""
     with conn:
+        # A row that is replaced gets a new rowid, which decides between two of the same time.
         conn.execute(
             "INSERT OR REPLACE INTO cursors (machine, epoch, seq, updated_at) VALUES (?, ?, ?, ?)",
-            (machine, epoch, seq, to_db(datetime.now(UTC))),
+            (machine, epoch, seq, to_db(at or datetime.now(UTC))),
         )
+        prune_cursors(conn)
+
+
+def prune_cursors(conn: sqlite3.Connection) -> None:
+    """Delete all but the newest `MAX_CURSORS` cursors of each machine. The caller commits."""
+    conn.execute(
+        "DELETE FROM cursors WHERE rowid IN (SELECT id FROM (SELECT rowid AS id, row_number() "
+        "OVER (PARTITION BY machine ORDER BY updated_at DESC, rowid DESC) AS place FROM cursors) "
+        "WHERE place > ?)",
+        (MAX_CURSORS,),
+    )
+
+
+def event_bytes(conn: sqlite3.Connection, machine: str) -> int:
+    """About how many bytes of the store the events of `machine` take."""
+    row = conn.execute("SELECT bytes FROM event_sizes WHERE machine = ?", (machine,)).fetchone()
+    return 0 if row is None else int(row[0])
 
 
 def ingest(
@@ -303,19 +338,27 @@ def ingest(
     *,
     received_at: datetime,
     count: int | None = None,
+    after: int | None = None,
+    last: int | None = None,
 ) -> int:
     """A hub's side of a batch: store `events`, which `machine` numbers from `first_seq` in its
     store `epoch`, and return the cursor. It moves only when the batch leaves no gap after it, so
     the machine sends again from there; events past a gap are kept all the same. `count` is how
     many numbers the batch covers, when that is more than `events` holds: the caller dropped some,
-    and the machine is not to send them again."""
+    and the machine is not to send them again.
+
+    A machine deletes old events, which leaves holes in its numbers. `after` is the number it goes
+    on from: it holds nothing between that and `first_seq`. `last` is the number of the last event
+    sent. Without them the numbers are taken to have no holes."""
     append(conn, events, received_at=received_at)
     acked = get_cursor(conn, machine, epoch)
-    if first_seq > acked + 1:
+    if (first_seq - 1 if after is None else after) > acked:
         return acked
-    cursor = max(acked, first_seq + (len(events) if count is None else count) - 1)
+    if last is None:
+        last = first_seq + (len(events) if count is None else count) - 1
+    cursor = max(acked, last)
     if cursor != acked:  # or an empty batch with an invented epoch would leave a row
-        set_cursor(conn, machine, epoch, cursor)
+        set_cursor(conn, machine, epoch, cursor, at=received_at)
     return cursor
 
 
@@ -415,10 +458,12 @@ _MAIN_OPEN = (
 
 def idle_sessions(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
     """The main runs that are idle, have no end, and were once listed as a running session. One
-    that is only guessed to be idle, since it was never seen running, is left out."""
+    that is only guessed to be idle, since it was never seen running, is left out. The
+    run's own row is asked too: the events that say so may have expired."""
     rows = conn.execute(
-        _MAIN_OPEN + "AND EXISTS (SELECT 1 FROM events WHERE name = 'session.state_changed' "
-        "AND events.machine = runs.machine AND events.run = runs.run AND source = 'registry')",
+        _MAIN_OPEN + "AND (state_source = 'registry' "
+        "OR EXISTS (SELECT 1 FROM events WHERE name = 'session.state_changed' "
+        "AND events.machine = runs.machine AND events.run = runs.run AND source = 'registry'))",
         ("idle", machine, harness),
     )
     return [_run_row(row) for row in rows]
@@ -443,7 +488,7 @@ def orphans(conn: sqlite3.Connection, machine: str, harness: str) -> list[tuple[
 
 
 # What `MAX_AHEAD` lets set nothing is not drawn either once its time has come.
-_IN_TIME = "(received_at IS NULL OR julianday(observed_at) <= julianday(received_at) + 1) "
+_IN_TIME = rollups.IN_TIME
 # Both indexes are named, or the planner takes `events_run` and reads every event of the run.
 _STATE_COLUMNS = "SELECT seq, observed_at, source, attrs FROM events INDEXED BY events_state "
 _STATE_OF_RUN = (
