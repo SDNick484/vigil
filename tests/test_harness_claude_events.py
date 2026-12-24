@@ -6,6 +6,7 @@ import os
 import re
 from collections import Counter
 from collections.abc import Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -570,12 +571,95 @@ def test_near_misses_of_an_mcp_name_are_hashed(tmp_path: Path, name: str) -> Non
     )
 
 
-@pytest.mark.parametrize("name", ["/home/user/secret.txt", "rm -rf /home/user", "", None])
-def test_a_tool_name_that_is_not_an_id_is_dropped(tmp_path: Path, name: str | None) -> None:
+@pytest.mark.parametrize("name", ["", None])
+def test_a_tool_call_without_a_name_has_no_label(tmp_path: Path, name: str | None) -> None:
     line = assistant_record(uuid="u1", tool_use=("t1", "Read"))
     line["message"]["content"][-1]["name"] = name
     (tool,) = parse(handmade_source(tmp_path, lines=[line]), "tool.started")
     assert tool.attrs == {"gen_ai.tool.call.id": "t1", "vigil.tool.kind": "other"}
+
+
+def custom(name: str) -> str:
+    return "custom-" + hashlib.sha256(name.encode()).hexdigest()[:8]
+
+
+@pytest.mark.parametrize(
+    ("name", "label"),
+    [
+        ("Explore", "Explore"),
+        ("plugin:code_reviewer.v2", "plugin:code_reviewer.v2"),
+        ("Code Reviewer", "Code-Reviewer"),
+        ("  (Code)  _ Reviewer!  ", "Code-Reviewer"),
+        ("R\u00e9viseur", "R-viseur"),
+        ("Code\u202eReviewer", "Code-Reviewer"),
+        ("a" * 39 + " bc", "a" * 39),
+        ("b" * 121, "b" * 40),
+        ("\u30ec\u30d3\u30e5\u30fc", custom("\u30ec\u30d3\u30e5\u30fc")),
+        ("?! ...", custom("?! ...")),
+        ("..", custom("..")),
+        ("/home/user/secret.txt", custom("/home/user/secret.txt")),
+        ("rm -rf /home/user", custom("rm -rf /home/user")),
+        ("C:\\Users\\person", custom("C:\\Users\\person")),
+    ],
+)
+def test_an_agent_type_becomes_a_safe_label(tmp_path: Path, name: str, label: str) -> None:
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1")])
+    agent_source = replace(source, kind="subagent", run="ab12", label=name)
+    (agent,) = parse(agent_source, "agent.started")
+    assert agent.attrs["gen_ai.agent.name"] == label
+    assert parse_event(to_wire(agent), "desk") == agent
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Code Reviewer",
+        "run the deploy script now",
+        "R\u00e9viseur",
+        "\u30ec\u30d3\u30e5\u30fc",
+        "?! ...",
+        "..",
+        "b" * 121,
+        "/home/user/secret.txt",
+        "rm -rf /home/user",
+        "C:\\Users\\person",
+    ],
+)
+def test_a_tool_name_that_is_not_an_id_is_hashed(tmp_path: Path, name: str) -> None:
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
+    events = parse_source(source, 0, machine="desk").events
+    (tool,) = [e for e in events if e.name == "tool.started"]
+    assert tool.attrs["gen_ai.tool.name"] == custom(name)
+    assert parse_event(to_wire(tool), "desk") == tool
+    if name == "run the deploy script now":
+        for event in events:
+            # Whole words: every event's source is "transcript".
+            assert not re.search(r"\b(deploy|script)\b", json.dumps(to_wire(event)))
+
+
+@pytest.mark.parametrize("name", ["\u200bmcp__{}__do_thing", "(mcp__{}__do_thing)", "x mcp__{}"])
+def test_a_name_that_holds_an_mcp_name_is_hashed_not_slugged(tmp_path: Path, name: str) -> None:
+    marker = "MARKER-7f3a"
+    name = name.format(marker)
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
+    (tool,) = parse(source, "tool.started")
+    assert re.fullmatch(r"mcp__[0-9a-f]{8}", str(tool.attrs["gen_ai.tool.name"]))
+    assert marker not in json.dumps(to_wire(tool))
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/home/user/{}", "~/{}/notes.txt", "C:\\Users\\{}\\app", "do the {} thing in src/app"],
+)
+def test_a_name_that_is_a_path_labels_nothing_of_it(tmp_path: Path, path: str) -> None:
+    marker = "MARKER-7f3a"
+    name = path.format(marker)
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
+    agent_source = replace(source, kind="subagent", run="ab12", label=name)
+    events = [e for s in (source, agent_source) for e in parse_source(s, 0, machine="desk").events]
+    assert {"tool.started", "agent.started"} <= {e.name for e in events}
+    for event in events:
+        assert marker not in json.dumps(to_wire(event))
 
 
 @pytest.mark.parametrize("bad", ["", "/home/user/secret", "a b", None, 7])
