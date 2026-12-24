@@ -24,6 +24,11 @@ const at = (time) => clock.format(time);
 const when = (time, now) => (now - time > 12 * 60 * MIN ? dated : clock).format(time);
 const keyOf = (machine, run) => JSON.stringify([machine, run]);
 
+// A name from a machine, without the characters that turn the direction of the text around them.
+const clean = (name) => String(name).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
+// A name inside a sentence: its own direction, left or right, stays inside.
+const aside = (name) => `\u2068${name}\u2069`;
+
 function lasted(ms) {
   if (ms < MIN) return `${Math.max(0, Math.floor(ms / 1000))} s`;
   return ms < 90 * MIN ? `${Math.floor(ms / MIN)} min` : `${(ms / 60 / MIN).toFixed(1)} h`;
@@ -68,14 +73,15 @@ function lastKnown(segments, heard) {
 function read(raw) {
   const data = {
     cursor: Number(raw.cursor), start: Date.parse(raw.start), now: Date.parse(raw.now),
-    machines: raw.machines.map((name) => {
+    machines: raw.machines.map((key) => {
+      const name = String(key);
       const contact = Object.hasOwn(raw.contact ?? {}, name) ? raw.contact[name] : {};
       const heard = Date.parse(contact.at ?? "");
-      return { name: String(name), lanes: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
+      return { key: name, name: clean(name), lanes: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
     }),
   };
   if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
-  const machines = new Map(data.machines.map((machine) => [machine.name, machine]));
+  const machines = new Map(data.machines.map((machine) => [machine.key, machine]));
   const lanes = new Map();
   for (const lane of raw.lanes) {
     const segments = lane.segments.map(readSegment)
@@ -88,8 +94,8 @@ function read(raw) {
     const known = machine.silent && end === null ? lastKnown(segments, machine.heard)
       : { segments, state: present(segments, end) };
     const entry = {
-      key: keyOf(lane.machine, lane.run), machine: lane.machine, label: String(lane.label),
-      id: String(lane.run).slice(0, 8), child: lane.depth > 0 || lane.parent !== null, parent: null,
+      key: keyOf(lane.machine, lane.run), machine, label: clean(lane.label),
+      id: clean(lane.run).slice(0, 8), child: lane.depth > 0 || lane.parent !== null, parent: null,
       start, end, more: Number(lane.hidden_children) || 0, ...known,
     };
     lanes.set(entry.key, entry);
@@ -131,10 +137,17 @@ function summary(data) {
   }).filter(Boolean).join(", ");
   const silent = data.machines
     .filter((machine) => machine.silent && machine.lanes.some((lane) => lane.end === null))
-    .map(({ name, heard: last }) => `${name} has not been heard from${last === null ? "" : ` since ${when(last, data.now)}`}`);
+    .map(({ name, heard: last }) => ({ name, since: last === null ? "" : when(last, data.now) }));
+  return headline(needed.map(({ label, machine }) => ({ label, machine: machine.name })), counts, silent);
+}
+
+// The page's first line: who needs a person, then how many are in each state, then the machines
+// that are not heard from.
+function headline(needed, counts, silent) {
   const who = needed.length === 0 ? "" : needed.length === 1
-    ? `${needed[0].label} on ${needed[0].machine} needs you` : `${needed.length} agents need you`;
-  return [who, counts, ...silent].filter(Boolean).join(". ") || "Nothing is running";
+    ? `${aside(needed[0].label)} on ${aside(needed[0].machine)} needs you` : `${needed.length} agents need you`;
+  const quiet = silent.map(({ name, since }) => `${aside(name)} has not been heard from${since && ` since ${since}`}`);
+  return [who, counts, ...quiet].filter(Boolean).join(". ") || "Nothing is running";
 }
 
 const needsYou = (data) => data.machines.some((machine) => !machine.silent && machine.lanes.some((lane) => lane.state.kind === "stop"));
@@ -308,18 +321,20 @@ function draw(data) {
   const marks = svg(art, "g", {});
 
   // Branches: down from the parent's line at the time the child started, with cut corners.
-  const c = size.corner;
+  const full = size.corner;
   const heads = new Map(); // where each lane's own line starts
   const risers = new Map(); // the last branch off each lane
   const seen = branches ?? new Map();
   for (const lane of [...rows.keys()].sort((a, b) => a.start - b.start || rows.get(a).order - rows.get(b).order)) {
     const row = rows.get(lane);
     const up = lane.parent && rows.get(lane.parent);
-    if (!up || up.order >= row.order) { heads.set(lane, X(lane.start)); continue; }
-    let x = Math.max(X(lane.start) - c, (heads.get(lane.parent) ?? 0) + 3);
+    if (!up || up.order >= row.order) { heads.set(lane, Math.min(X(lane.start), plot - 4)); continue; }
+    // Never past the present, however lately the parent started.
+    let x = Math.min(Math.max(X(lane.start) - full, (heads.get(lane.parent) ?? 0) + 3), plot - 4);
     // Branches within a few pixels of each other share one.
     if (x - (risers.get(lane.parent) ?? -Infinity) < 7) x = risers.get(lane.parent);
     risers.set(lane.parent, x);
+    const c = Math.min(full, (plot - x) / 2);
     const head = Math.max(X(lane.start), x + 2 * c);
     heads.set(lane, head);
     if (!seen.has(lane.key)) seen.set(lane.key, branches ? performance.now() : -Infinity);
@@ -418,11 +433,11 @@ let written = "";
 
 function write(data) {
   const silent = new Map(data.machines.filter((machine) => machine.silent)
-    .map(({ name, heard }) => [name, heard === null ? ", not heard from" : `, last heard ${when(heard, data.now)}`]));
+    .map((machine) => [machine, machine.heard === null ? ", not heard from" : `, last heard ${when(machine.heard, data.now)}`]));
   const cells = data.lanes.map((lane) => [
-    lane.machine + (silent.get(lane.machine) ?? ""),
-    `${lane.label} ${lane.id}`,
-    lane.parent ? `${lane.parent.label} ${lane.parent.id}` : "",
+    aside(lane.machine.name) + (silent.get(lane.machine) ?? ""),
+    `${aside(lane.label)} ${lane.id}`,
+    lane.parent ? `${aside(lane.parent.label)} ${lane.parent.id}` : "",
     lane.state.words[0] + (lane.more ? `, ${lane.more} more finished` : ""),
     lane.state.from === null ? "" : (lane.state.kind !== "closed" && lane.state.from <= data.start ? "before " : "") + at(Math.max(lane.state.from, data.start)),
     lane.segments.slice(0, lane.state.past ?? lane.state.lit).map((segment) => `${segment.words[0]} from ${at(segment.from)}`).join(", "),
@@ -447,22 +462,66 @@ const GAP = 250; // the least time between two reads of the lanes
 const IDLE = 30_000; // read them this often with no news, so that the time axis moves on
 const RETRY = 5_000;
 const OFF = 60_000;
-const OPEN_WITHIN = 10_000;
-const MAX_ERRORS = 3;
 const POLL = 5_000;
+
+// The stream can fail without a word: a proxy may hold back all it sends, or all but its start.
+const MAX_ERRORS = 3;
+const OPEN_WITHIN = 10_000;
+const TOLD_WITHIN = 5_000;
+const STREAM_AGAIN = 5 * MIN;
+
+// Whether a read of the lanes found news that the stream has not told of.
+const isBehind = (told, found) => found > told;
+
+// Whether to give up on the stream and poll: it is closed for good, it keeps failing, it has been
+// `opening` for too long, or it is open and has been `behind` for too long. Both are times in
+// milliseconds, and null when it is not so.
+const givesUp = ({ closed, errors, opening, behind }) => closed || errors >= MAX_ERRORS
+  || (opening !== null && opening >= OPEN_WITHIN) || (behind !== null && behind >= TOLD_WITHIN);
+
+// Whether a page that polls should try the stream again, `since` milliseconds after it gave up.
+const triesAgain = (since) => since >= STREAM_AGAIN;
+
+// Where that try starts: one before the last news, so that a stream that works tells it at once.
+const tryFrom = (cursor) => Math.max(0, cursor - 1);
 
 let data = null;
 
-function show(title, notice, state) {
+function tell(title, notice, state) {
   if (byId("summary").textContent !== title) byId("summary").textContent = title;
   if (byId("notice").textContent !== notice) byId("notice").textContent = notice;
   byId("summary").classList.toggle("needed", state === "live" && needsYou(data));
   byId("panel").classList.toggle("stale", state === "stale");
   byId("panel").hidden = byId("key").hidden = data === null;
-  if (data !== null) {
-    draw(data);
-    write(data);
-  }
+}
+
+function show(title, notice, state) {
+  tell(title, notice, state);
+  if (data === null) return;
+  write(data);
+  draw(data);
+}
+
+function notDrawn(error) {
+  console.warn("vigil: could not show the lanes:", error);
+  tell(byId("summary").textContent, "Something went wrong while drawing, so this may be old or incomplete. Trying again every few seconds. If this goes on, reload the page.", "stale");
+}
+
+function redraw() {
+  if (data === null) return;
+  try { draw(data); } catch (error) { notDrawn(error); }
+}
+
+// There are no lanes here. Everything stops but a read once a minute, which starts it again.
+function off() {
+  stopStream();
+  stopPolling();
+  data = null;
+  written = "";
+  byId("rows").replaceChildren();
+  show("The live view is off", "To turn it on, set enabled = true under [fleet] in vigil's config file (config.toml), then restart vigil.", "off");
+  due = Infinity;
+  loadIn(OFF);
 }
 
 // Reads the lanes and shows them. Returns how long to wait before the next time.
@@ -476,15 +535,13 @@ async function load() {
     answer = null;
   }
   if (answer?.ok) {
+    if (!source && !polls) listen(data.cursor);
+    compare();
     show(summary(data), "", "live");
-    listen(data.cursor);
     return IDLE;
   }
   if (answer?.status === 404) {
-    data = null;
-    byId("rows").replaceChildren();
-    written = "";
-    show("The live view is off", "To turn it on, set enabled = true under [fleet] in vigil's config file (config.toml), then restart vigil.", "off");
+    off();
     return OFF;
   }
   const last = data ? ` This is what it last said, at ${at(data.now)}.` : "";
@@ -512,54 +569,91 @@ async function reload() {
   if (loading) { again = true; return; }
   loading = true;
   again = false;
-  const next = await load();
-  loading = false;
-  loadIn(again ? GAP : next);
+  let next = RETRY;
+  try {
+    next = await load();
+  } catch (error) {
+    notDrawn(error);
+  } finally {
+    loading = false;
+    loadIn(again ? GAP : next);
+  }
 }
 
 let source = null;
-let opening = 0;
-let errors = 0;
-let polling = false;
+let stream = null; // of `source`: the last cursor it told, its errors, and since when it is opening or behind
+let polls = 0;
+let gaveUp = 0;
 
 function listen(after) {
-  if (source || polling) return;
   source = new EventSource(`/api/v1/stream?after=${after}`);
-  opening = setTimeout(poll, OPEN_WITHIN);
-  source.onopen = () => clearTimeout(opening);
-  source.onmessage = () => { errors = 0; loadIn(GAP); };
+  stream = { told: after, errors: 0, opening: performance.now(), behind: null };
+  source.onopen = () => { stream.opening = null; compare(); };
+  source.onmessage = (event) => {
+    stream.told = Number(event.lastEventId);
+    stream.errors = 0;
+    compare();
+    stopPolling(); // It delivers, so nothing else is needed.
+    loadIn(GAP);
+  };
   source.onerror = () => {
-    errors += 1;
-    clearTimeout(opening);
-    // A closed source does not try again by itself.
-    if (errors >= MAX_ERRORS || source.readyState === EventSource.CLOSED) poll();
-    else opening = setTimeout(poll, OPEN_WITHIN);
+    stream.errors += 1;
+    stream.opening ??= performance.now();
+    stream.behind = null;
+    watch();
   };
 }
 
+// Notes since when the stream is behind, once it is open.
+function compare() {
+  if (!source || !data) return;
+  const behind = stream.opening === null && isBehind(stream.told, data.cursor);
+  stream.behind = behind ? stream.behind ?? performance.now() : null;
+}
+
+function watch() {
+  const now = performance.now();
+  const since = (time) => (time === null ? null : now - time);
+  if (source) {
+    const closed = source.readyState === EventSource.CLOSED;
+    if (!givesUp({ closed, errors: stream.errors, opening: since(stream.opening), behind: since(stream.behind) })) return;
+    stopStream();
+    gaveUp = now;
+    polls ||= setInterval(poll, POLL);
+  } else if (polls && data && triesAgain(now - gaveUp)) {
+    listen(tryFrom(data.cursor));
+  }
+}
+
+function stopStream() {
+  source?.close();
+  source = null;
+}
+
+function stopPolling() {
+  clearInterval(polls);
+  polls = 0;
+}
+
 // The stream does not reach this page, so ask for the cursor instead.
-function poll() {
-  if (polling) return;
-  polling = true;
-  clearTimeout(opening);
-  source.close();
-  setInterval(async () => {
-    try {
-      const answer = await fetch("/api/v1/fleet/cursor", { cache: "no-store", signal: AbortSignal.timeout(POLL) });
-      if (answer.ok && (await answer.json()).cursor !== data?.cursor) loadIn(GAP);
-    } catch {
-      loadIn(GAP); // which says what is wrong
-    }
-  }, POLL);
+async function poll() {
+  try {
+    const answer = await fetch("/api/v1/fleet/cursor", { cache: "no-store", signal: AbortSignal.timeout(POLL) });
+    if (answer.status === 404) off();
+    else if (answer.ok && (await answer.json()).cursor !== data?.cursor) loadIn(GAP);
+  } catch {
+    loadIn(GAP); // which says what is wrong
+  }
 }
 
 drawKey();
 reload();
+setInterval(watch, 1_000);
 let width = 0;
 new ResizeObserver(() => {
-  if (data === null || width === window.innerWidth) return;
+  if (width === window.innerWidth) return;
   width = window.innerWidth;
-  draw(data);
+  redraw();
 }).observe(document.body);
-document.fonts.load('14px "B612"').then(() => { if (data !== null) draw(data); });
+document.fonts.load('14px "B612"').then(redraw);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) loadIn(0); });

@@ -53,10 +53,18 @@ VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
 """What a `harness_version` may be."""
 
 
+REFUSED_CATEGORIES = frozenset({"Cc", "Cf", "Cn", "Co", "Cs", "Zl", "Zp"})
+"""Unicode categories no string may have a character of: controls, format characters (among them
+those that turn the reading direction, which could reorder the text around a label), characters
+that are unassigned or private, lone surrogates (which SQLite and UTF-8 cannot hold), and the line
+and paragraph separators."""
+
+
 def _is_printable(value: str) -> bool:
-    """True when `value` has no control character and no lone surrogate (which SQLite and UTF-8
-    cannot hold)."""
-    return not any(unicodedata.category(char) in ("Cc", "Cs") for char in value)
+    """True when `value` has no character of a category in `REFUSED_CATEGORIES`. Letters of any
+    script pass, those written from right to left too. A name with a refused character is not
+    cleaned: a collector drops the attribute, and a hub drops the event."""
+    return not any(unicodedata.category(char) in REFUSED_CATEGORIES for char in value)
 
 
 @dataclass(frozen=True, slots=True)

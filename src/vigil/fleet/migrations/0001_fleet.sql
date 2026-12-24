@@ -25,6 +25,8 @@ CREATE TABLE events (
 );
 
 CREATE INDEX events_observed ON events (observed_at);
+CREATE INDEX events_state ON events (machine, run, observed_at)
+    WHERE name = 'session.state_changed';
 
 -- One row per agent run, derived from its events.
 CREATE TABLE runs (
@@ -46,6 +48,11 @@ CREATE TABLE runs (
     state_at      TEXT NOT NULL,   -- '' until a state event arrives, so that any time is newer
     PRIMARY KEY (machine, run)
 );
+
+-- For the runs of a window: of those with no end, the ones heard from in it, and the ones in a
+-- state that lasts. Either serves those that ended in it.
+CREATE INDEX runs_ended ON runs (ended_at, last_event_at);
+CREATE INDEX runs_state ON runs (ended_at, state);
 
 -- How far a hub has taken each machine's events, per store of that machine (its epoch).
 CREATE TABLE cursors (

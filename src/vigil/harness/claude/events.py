@@ -25,7 +25,7 @@ from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
-from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
+from vigil.fleet.events import REFUSED_CATEGORIES, VERSION, Event, Ident, clean_attrs, event_id
 
 HARNESS = "claude-code"
 HEAD = 200
@@ -132,11 +132,11 @@ def _utf8(text: str) -> str:
 
 
 def _drift_name(value: object) -> str:
-    """A record type as drift names it: short, and with no control character or surrogate."""
+    """A record type as drift names it: short, and with no character an event refuses."""
     if not isinstance(value, str):
         return "?"
     return "".join(
-        "?" if unicodedata.category(char) in ("Cc", "Cs") else char for char in value[:120]
+        "?" if unicodedata.category(char) in REFUSED_CATEGORIES else char for char in value[:120]
     )
 
 

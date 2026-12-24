@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from tests.conftest import T0
 from vigil.fleet.lanes import (
+    MAX_DEPTH,
     MAX_FINISHED_CHILDREN,
     WORKING_FOR,
     Layout,
@@ -115,6 +116,26 @@ def test_a_main_run_with_no_state_gets_no_such_grace() -> None:
     run = last_heard(run_row("s1", at=10), timedelta(seconds=10))
     (lane,) = layout([run], [], start=W0, end=W1).lanes
     assert lane.segments[-1] == Segment(W1 - timedelta(seconds=10), W1, "unknown", None, True)
+
+
+def test_a_run_with_no_end_leaves_once_it_is_quiet_and_not_in_a_lasting_state() -> None:
+    old = [run_row(name, at=-300) for name in ("idle", "unknown", "running", "requires_action")]
+    runs = [replace(run, state=run.run) for run in old]
+    heard = replace(run_row("heard", at=-300), last_event_at=W0, state="idle")
+    changed = replace(run_row("changed", at=-300), state_at=W0, state="idle")
+    result = layout([*runs, heard, changed], [], start=W0, end=W1)
+    assert {lane.run for lane in result.lanes} == {
+        "running",
+        "requires_action",
+        "heard",
+        "changed",
+    }
+
+
+def test_depth_is_limited() -> None:
+    runs = [replace(run_row("a1", parent="s1"), depth=depth) for depth in (3, 2**53)]
+    depths = [layout([run], [], start=W0, end=W1).lanes[0].depth for run in runs]
+    assert depths == [3, MAX_DEPTH]
 
 
 def test_an_ended_run_with_no_state_was_running_to_its_end() -> None:

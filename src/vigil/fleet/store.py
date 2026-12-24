@@ -265,13 +265,26 @@ def set_source(conn: sqlite3.Connection, key: str, size: int, mtime_ns: int, off
         )
 
 
+LASTING = frozenset({"running", "requires_action"})
+"""The states that a run stays in however long ago it entered them. One that has been idle, or
+unknown, for longer than the window is not in it."""
+
+_RUNS_BETWEEN = """
+SELECT * FROM runs WHERE started_at <= :end AND (
+    ended_at >= :start
+    OR (ended_at IS NULL AND last_event_at >= :start)
+    OR (ended_at IS NULL AND state IN ('running', 'requires_action'))
+) ORDER BY started_at, machine, run
+"""
+
+
 def runs_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[RunRow]:
-    """The runs that overlap the window from `start` to `end`, oldest first."""
-    rows = conn.execute(
-        "SELECT * FROM runs WHERE started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) "
-        "ORDER BY started_at, machine, run",
-        (to_db(end), to_db(start)),
-    )
+    """The runs that belong to the window from `start` to `end`, oldest first: those that overlap
+    it and ended, and of those with no end, the ones with an event in or after it, and the ones
+    last reported in one of the `LASTING` states, at any age."""
+    # A state change is an event, so `state_at` is never after `last_event_at`. A run with no
+    # state event has the state `unknown`.
+    rows = conn.execute(_RUNS_BETWEEN, {"start": to_db(start), "end": to_db(end)})
     return [_run_row(row) for row in rows]
 
 
@@ -296,28 +309,34 @@ def run_state(conn: sqlite3.Connection, machine: str, harness: str, session: str
     return None if row is None else _run_row(row)
 
 
-def state_changes(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[StateChange]:
-    """The state changes in the window from `start` to `end`, after the last one before `start` of
-    each run (the state it entered the window in), ordered by time and then by arrival."""
-    rows = conn.execute(
-        "SELECT seq, machine, run, observed_at, source, attrs FROM ("
-        "SELECT *, row_number() OVER ("
-        "PARTITION BY machine, run ORDER BY observed_at DESC, seq DESC) AS newest "
-        "FROM events WHERE name = 'session.state_changed' AND observed_at < :start"
-        ") WHERE newest = 1 "
-        "UNION ALL "
-        "SELECT seq, machine, run, observed_at, source, attrs FROM events "
-        "WHERE name = 'session.state_changed' AND observed_at BETWEEN :start AND :end "
-        "ORDER BY observed_at, seq",
-        {"start": to_db(start), "end": to_db(end)},
-    )
+_STATE_COLUMNS = "SELECT seq, observed_at, source, attrs FROM events "
+_STATE_OF_RUN = "WHERE name = 'session.state_changed' AND machine = :machine AND run = :run "
+_STATES_BETWEEN = (
+    f"SELECT * FROM ({_STATE_COLUMNS}{_STATE_OF_RUN}"
+    "AND observed_at < :start ORDER BY observed_at DESC, seq DESC LIMIT 1) "
+    f"UNION ALL {_STATE_COLUMNS}{_STATE_OF_RUN}AND observed_at BETWEEN :start AND :end"
+)
+
+
+def state_changes(
+    conn: sqlite3.Connection, runs: Iterable[RunRow], start: datetime, end: datetime
+) -> list[StateChange]:
+    """The state changes of `runs` in the window from `start` to `end`, after the last one before
+    `start` of each (the state it entered the window in), ordered by time and then by arrival."""
+    window = {"start": to_db(start), "end": to_db(end)}
+    found = [
+        (row["observed_at"], row["seq"], run, row)
+        for run in runs
+        for row in conn.execute(_STATES_BETWEEN, {"machine": run.machine, "run": run.run, **window})
+    ]
+    found.sort(key=lambda item: item[:2])
     changes = []
-    for row in rows:
+    for _, _, run, row in found:
         attrs = json.loads(row["attrs"])
         changes.append(
             StateChange(
-                machine=row["machine"],
-                run=row["run"],
+                machine=run.machine,
+                run=run.run,
                 at=_time(row["observed_at"]),
                 state=attrs.get("vigil.state", "unknown"),
                 waiting_on=attrs.get("vigil.waiting_on"),

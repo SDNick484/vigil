@@ -1,6 +1,7 @@
 """The fleet store (`vigil.fleet.store`): events, derived runs, cursors and source offsets."""
 
 import json
+import re
 import sqlite3
 from datetime import timedelta
 from pathlib import Path
@@ -8,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import T0, make_event, state_event
+from vigil.fleet import store
 from vigil.fleet.events import to_wire
 from vigil.fleet.store import (
     RunRow,
@@ -166,7 +168,75 @@ def test_runs_between_returns_the_runs_that_overlap(fleet_db: sqlite3.Connection
             ended = make_event(name="session.ended", run=run, session=run, at=T0 + minutes(end))
             append(fleet_db, [ended])
     found = runs_between(fleet_db, T0 + minutes(10), T0 + minutes(30))
-    assert sorted(row.run for row in found) == ["across", "open"]
+    assert sorted(row.run for row in found) == ["across"]
+    found = runs_between(fleet_db, T0, T0 + minutes(30))
+    assert sorted(row.run for row in found) == ["across", "before", "open"]
+
+
+def test_a_run_with_no_end_belongs_while_it_is_heard_from_or_in_a_lasting_state(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    old = T0 - 5 * HOUR
+    append(
+        fleet_db,
+        [
+            state_event("waits", old, "requires_action", waiting_on="permission"),
+            state_event("runs", old, "running"),
+            state_event("idle", old, "idle"),
+            state_event("unknown", old, "unknown", source="inferred"),
+            make_event(run="no state", session="no state", at=old),
+            state_event("idle but heard from", old, "idle"),
+            make_event(run="idle but heard from", session="idle but heard from", at=T0),
+            state_event("was running", old, "running"),
+            state_event("was running", T0 - 4 * HOUR, "idle"),
+            state_event("idle since", old, "running"),
+            state_event("idle since", T0 + minutes(5), "idle"),
+        ],
+    )
+    found = runs_between(fleet_db, T0, T0 + HOUR)
+    assert {row.run for row in found} == {"waits", "runs", "idle but heard from", "idle since"}
+
+
+def test_a_window_costs_what_is_in_it(fleet_db: sqlite3.Connection) -> None:
+    now, start = T0, T0 - 3 * HOUR
+    events = []
+    for n in range(2000):
+        at = now - 48 * HOUR - minutes(n)
+        run = f"ended{n}"
+        events.append(state_event(run, at, "running"))
+        events.append(make_event(name="session.ended", run=run, session=run, at=at + minutes(1)))
+    events += [state_event(f"idle{n}", now - 24 * HOUR - minutes(n), "idle") for n in range(200)]
+    events += [
+        state_event("live", now - 5 * HOUR, "idle"),
+        state_event("live", now - minutes(9), "running"),
+        state_event("waits", now - 30 * HOUR, "requires_action", waiting_on="question"),
+    ]
+    append(fleet_db, events)
+    runs = runs_between(fleet_db, start, now)
+    assert [row.run for row in runs] == ["waits", "live"]
+    assert [(c.run, c.state) for c in state_changes(fleet_db, runs, start, now)] == [
+        ("waits", "requires_action"),
+        ("live", "idle"),
+        ("live", "running"),
+    ]
+
+    def plan(query: str) -> list[str]:
+        values = {"start": "", "end": "", "machine": "", "run": ""}
+        return [row["detail"] for row in fleet_db.execute("EXPLAIN QUERY PLAN " + query, values)]
+
+    of_events = [step for step in plan(store._STATES_BETWEEN) if "events" in step]
+    assert len(of_events) == 2
+    for step in of_events:
+        assert step.startswith("SEARCH events USING INDEX events_state (machine=? AND run=? AND ")
+    of_runs = [step for step in plan(store._RUNS_BETWEEN) if "runs" in step]
+    assert len(of_runs) == 3
+    assert "SEARCH runs USING INDEX runs_ended (ended_at=? AND last_event_at>?)" in of_runs
+    assert "SEARCH runs USING INDEX runs_state (ended_at=? AND state=?)" in of_runs
+    assert all(step.startswith("SEARCH ") for step in of_runs)
+
+
+def test_the_query_names_the_lasting_states() -> None:
+    assert re.findall(r"'(\w+)'", store._RUNS_BETWEEN) == sorted(store.LASTING, reverse=True)
 
 
 def test_ingest_cursor_rules(fleet_db: sqlite3.Connection) -> None:
@@ -235,7 +305,8 @@ def test_state_changes_include_the_last_one_before_the_window(
             state_event("s1", T0 + minutes(90), "idle"),
         ],
     )
-    changes = state_changes(fleet_db, T0 + minutes(10), T0 + HOUR)
+    runs = runs_between(fleet_db, T0 + minutes(10), T0 + HOUR)
+    changes = state_changes(fleet_db, runs, T0 + minutes(10), T0 + HOUR)
     assert [(c.state, c.waiting_on) for c in changes] == [
         ("running", None),
         ("requires_action", "permission"),

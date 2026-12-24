@@ -1,5 +1,6 @@
 """The fleet event type, its attribute allow-list and its wire format (`vigil.fleet.events`)."""
 
+import unicodedata
 from datetime import timedelta, timezone
 from typing import Any
 
@@ -55,6 +56,46 @@ def test_the_names_and_attribute_keys_of_the_design() -> None:
     }
     models = {key for key, kind in ATTRS.items() if kind == Model()}
     assert models == {"gen_ai.request.model", "gen_ai.response.model"}
+
+
+REFUSED_CHARACTERS = {
+    "Cc": "\x07",
+    "Cf": "\u202e",
+    "Cn": "\u0378",
+    "Co": "\ue000",
+    "Cs": "\ud800",
+    "Zl": "\u2028",
+    "Zp": "\u2029",
+}
+
+
+@pytest.mark.parametrize(("category", "char"), REFUSED_CHARACTERS.items())
+def test_a_name_with_an_invisible_character_is_dropped_and_refused(
+    category: str, char: str
+) -> None:
+    assert unicodedata.category(char) == category
+    attrs = {"vigil.project": f"tools{char}x", "vigil.run.kind": "main"}
+    assert clean_attrs(attrs) == {"vigil.run.kind": "main"}
+    sent = to_wire(make_event(name="session.started")) | {"attrs": attrs}
+    with pytest.raises(EventError, match="bad field: attrs"):
+        parse_event(sent, "desk")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "caf\u00e9",
+        "\u05db\u05dc\u05d9\u05dd",
+        "\u0623\u062f\u0648\u0627\u062a 2",
+        "\u5de5\u5177",
+        "a \U0001f527",
+    ],
+)
+def test_a_name_in_any_script_passes(name: str) -> None:
+    attrs = {"vigil.project": name}
+    assert clean_attrs(attrs) == attrs
+    sent = to_wire(make_event(name="session.started", attrs=attrs))
+    assert parse_event(sent, "desk").attrs == attrs
 
 
 def test_clean_attrs_keeps_only_listed_keys_with_valid_values() -> None:

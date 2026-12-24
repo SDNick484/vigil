@@ -6,11 +6,13 @@ import contextlib
 import dataclasses
 import gc
 import logging
+import re
 import sqlite3
 import threading
 import time
 import warnings
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +62,27 @@ def with_hub(config: Config, tmp_path: Path) -> Config:
     )
 
 
+def bring_up_to_date(claude_home: Path) -> None:
+    """Move the times in the fixture project's transcripts, all by as much, so that the last of them
+    is a minute ago. A run with no end is not drawn long after its last event."""
+    project = claude_home / "projects" / FIXTURE_PROJECT_DIR
+    stamp = re.compile(rb'(?<="timestamp":")[^"]+(?=")')
+    texts = {path: path.read_bytes() for path in project.rglob("*.jsonl")}
+    times = [
+        datetime.fromisoformat(found.decode())
+        for text in texts.values()
+        for found in stamp.findall(text)
+    ]
+    ahead = datetime.now(UTC) - timedelta(minutes=1) - max(times)
+
+    def moved(found: re.Match[bytes]) -> bytes:
+        time = datetime.fromisoformat(found[0].decode()) + ahead
+        return time.isoformat(timespec="milliseconds").replace("+00:00", "Z").encode()
+
+    for path, text in texts.items():
+        path.write_bytes(stamp.sub(moved, text))
+
+
 def fleet_tasks(client: TestClient) -> set[str]:
     """The names of the fleet's tasks in the running app's event loop."""
 
@@ -96,6 +119,7 @@ def test_with_fleet_off_nothing_starts(
 
 
 def test_without_a_hub_only_the_collector_starts(vigil_env_with_fleet: VigilEnv) -> None:
+    bring_up_to_date(vigil_env_with_fleet.claude_home)
     app = create_app(load_config())
     assert not fleet_path().exists()  # nothing is created before the service starts
     with local(app) as client:
@@ -303,6 +327,7 @@ def test_claude_activity_reaches_the_hubs_lanes(
     hub_client_for: ClientFor,
 ) -> None:
     """One collector pass, then as many outbox steps as it takes, one by one."""
+    bring_up_to_date(vigil_env_with_fleet.claude_home)
     stats = collect_files(fleet_db, vigil_env_with_fleet.claude_home, "desk")
     for _ in range(100):
         if get_cursor(fleet_db, HUB, epoch(fleet_db)) == last_seq(fleet_db):
@@ -325,6 +350,7 @@ def test_the_running_service_keeps_the_hub_up_to_date(
     """The walking skeleton: the service's own tasks, from a transcript to the hub's lanes."""
     hub_db = hub_env.data_dir / "fleet.db"
     assert fleet_path() != hub_db
+    bring_up_to_date(vigil_env_with_fleet.claude_home)
     project = vigil_env_with_fleet.claude_home / "projects" / FIXTURE_PROJECT_DIR
     write_registry(vigil_env_with_fleet.claude_home, NAMED)  # NAMED is open
     runs = {path.stem for path in project.glob("*.jsonl")}

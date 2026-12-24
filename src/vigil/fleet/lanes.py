@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from vigil.fleet.store import RunRow, StateChange
+from vigil.fleet.store import LASTING, RunRow, StateChange
 
 MAX_FINISHED_CHILDREN = 8
 """How many of a parent's finished children get a lane, the newest ones, not counting those with a
@@ -18,6 +18,8 @@ descendant still running."""
 WORKING_FOR = timedelta(seconds=120)
 """How long after its last event a subagent still counts as running: one long tool call, or a long
 reply, sends nothing until it is over."""
+MAX_DEPTH = 16
+"""The most a lane's `depth` says. It is a count that a machine sends, so it can be anything."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,8 +76,9 @@ class Layout:
 def layout(
     runs: Sequence[RunRow], changes: Sequence[StateChange], *, start: datetime, end: datetime
 ) -> Layout:
-    """Lay out the runs that overlap the window from `start` to `end`: a block of rows for each
-    machine, each child below its parent."""
+    """Lay out the runs that belong to the window from `start` to `end` (as
+    `vigil.fleet.store.runs_between` picks them): a block of rows for each machine, each child
+    below its parent."""
 
     def clamp(at: datetime) -> datetime:
         return min(max(at, start), end)
@@ -85,8 +88,7 @@ def layout(
         history[change.machine, change.run].append(change)
     machines: defaultdict[str, list[RunRow]] = defaultdict(list)
     for run in runs:
-        ended = _ended_at(run)
-        if run.started_at <= end and (ended is None or ended >= start):
+        if run.started_at <= end and _reaches(run, start):
             machines[run.machine].append(run)
 
     lanes: list[Lane] = []
@@ -108,7 +110,7 @@ def layout(
                     harness=run.harness,
                     label=run.label or run.kind,
                     kind=run.kind,
-                    depth=run.depth,
+                    depth=min(run.depth, MAX_DEPTH),
                     row=len(lanes),
                     start=clamp(run.started_at),
                     end=None if ended is None else clamp(ended),
@@ -148,6 +150,14 @@ def _plain(value: Any) -> Any:
 def _ended_at(run: RunRow) -> datetime | None:
     """When the run ended, never before it started."""
     return None if run.ended_at is None else max(run.ended_at, run.started_at)
+
+
+def _reaches(run: RunRow, start: datetime) -> bool:
+    """Whether a run is still part of what goes on at `start` or later."""
+    ended = _ended_at(run)
+    if ended is not None:
+        return ended >= start
+    return max(run.last_event_at, run.state_at) >= start or run.state in LASTING
 
 
 def _spans(

@@ -115,7 +115,8 @@ html { height: 100%; }
 }
 
 /* Drawing: type */
-.live text { fill: var(--ink); font-variant-numeric: tabular-nums; }
+/* Each text finds its own direction. Firefox takes neither dir="auto" nor isolate for that here. */
+.live text { fill: var(--ink); font-variant-numeric: tabular-nums; unicode-bidi: plaintext; }
 .live text.quiet { fill: var(--quiet); }
 .live text.over { stroke: var(--panel); stroke-width: 6; paint-order: stroke; }
 .t34 { font-size: 34px; }

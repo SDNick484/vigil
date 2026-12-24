@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import json
 import re
+import signal
 import socket
 import sqlite3
 import subprocess
@@ -207,6 +208,18 @@ def test_stream_yields_the_cursor_then_keepalives() -> None:
     assert first == b'id: 4\ndata: {"cursor": 4}\n\n' and second == b": keepalive\n\n"
 
 
+def test_a_stream_with_nothing_to_tell_still_sends_bytes_at_once() -> None:
+    async def first(cursor: int, after: int) -> bytes:
+        feed = FleetFeed()
+        feed.publish(cursor)
+        async with asyncio.timeout(1):
+            return await anext(stream_events(feed, after, keepalive=60))
+
+    # Firefox does not fire `open` before the first byte.
+    assert asyncio.run(first(6, 6)) == asyncio.run(first(0, 0)) == b": open\n\n"
+    assert asyncio.run(first(6, 5)) == message(6)
+
+
 def test_a_slow_reader_gets_only_the_newest_cursor() -> None:
     async def collect() -> list[bytes]:
         feed = FleetFeed()
@@ -228,6 +241,7 @@ def test_a_closed_stream_leaves_nothing_waiting() -> None:
     async def close() -> None:
         feed = FleetFeed()
         stream = cast(AsyncGenerator[bytes], stream_events(feed, 0))
+        await anext(stream)
         reading = asyncio.create_task(anext(stream))
         while not feed._waiters:
             await asyncio.sleep(0)
@@ -257,7 +271,7 @@ def test_closing_the_feed_ends_a_waiting_stream() -> None:
         assert not feed._waiters
         return chunks + await read()  # and one opened after it ends as well
 
-    assert asyncio.run(close()) == []
+    assert set(asyncio.run(close())) == {b": open\n\n"}
 
 
 def test_a_closed_feed_can_be_closed_again_and_published_to() -> None:
@@ -274,7 +288,12 @@ def test_a_closed_feed_can_be_closed_again_and_published_to() -> None:
     asyncio.run(main())
 
 
-def test_serve_stops_at_once_with_a_stream_open(hub_env: HubEnv) -> None:
+@pytest.mark.parametrize(
+    ("told", "status"), [(signal.SIGTERM, -signal.SIGTERM), (signal.SIGINT, 0)]
+)
+def test_serve_stops_at_once_with_a_stream_open(
+    hub_env: HubEnv, told: signal.Signals, status: int
+) -> None:
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     command = [sys.executable, "-m", "vigil", "serve", "--port", str(port)]
@@ -294,11 +313,12 @@ def test_serve_stops_at_once_with_a_stream_open(hub_env: HubEnv) -> None:
                 )
                 assert page.recv(4096).startswith(b"HTTP/1.1 200")
                 asked = time.monotonic()
-                serving.terminate()
+                serving.send_signal(told)
                 _, log = serving.communicate(timeout=10)
                 assert time.monotonic() - asked < STOP_WITHIN - 0.5  # not by the backstop
         finally:
             serving.kill()
+    assert serving.returncode == status
     assert b"Application shutdown complete" in log
     assert b"Traceback" not in log and b"Cancel" not in log
 
@@ -306,9 +326,9 @@ def test_serve_stops_at_once_with_a_stream_open(hub_env: HubEnv) -> None:
 def read_stream(
     app: FastAPI, *, headers: dict[str, str] | None = None, query: str = "", ingest_after: int = 0
 ) -> tuple[dict[str, str], bytes]:
-    """The headers and first message of `/api/v1/stream`, after which the client goes away. The
-    test client cannot read a response that does not end. With `ingest_after`, that cursor is
-    published once the stream waits for one."""
+    """The headers and first message of `/api/v1/stream` (not its opening comment), after which the
+    client goes away. The test client cannot read a response that does not end. With
+    `ingest_after`, that cursor is published once the stream waits for one."""
     feed: FleetFeed = app.state.vigil.feed
     sent = {"host": HUB_HOST, "authorization": f"Bearer {READ}", **(headers or {})}
     scope: dict[str, Any] = {
@@ -340,7 +360,7 @@ def read_stream(
             if message["type"] == "http.response.start":
                 assert message["status"] == 200
                 answered.update((k.decode(), v.decode()) for k, v in message["headers"])
-            elif message.get("body"):
+            elif message.get("body", b"").startswith(b"id: "):
                 body.extend(message["body"])
                 gone.set()
 

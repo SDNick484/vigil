@@ -51,17 +51,18 @@ def _store(request: Request) -> Callable[[], sqlite3.Connection]:
 @router.get("/api/v1/lanes")
 def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180) -> dict[str, Any]:
     """The runs of the last `minutes` as lanes, segments, and links, with the `cursor` they were
-    read at. `now` is this service's clock, and the end of the window. On a hub, `contact` says of
-    each machine when it was last heard from, and whether it has been silent for too long to say
-    that its runs still are as drawn. Elsewhere it is empty: the machine is this one."""
+    read at. A run with no end is among them while it has events in that time, and for as long as
+    it was last reported running or waiting on a person; one that has been idle or unknown for
+    longer is not. `now` is this service's clock, and the end of the window. On a hub, `contact`
+    says of each machine when it was last heard from, and whether it has been silent for too long
+    to say that its runs still are as drawn. Elsewhere it is empty: the machine is this one."""
     now = datetime.now(UTC)
     start = now - timedelta(minutes=minutes)
     with contextlib.closing(_store(request)()) as conn:
         # Read first: what arrives after it is told by the stream.
         cursor = last_seq(conn)
-        result = layout(
-            runs_between(conn, start, now), state_changes(conn, start, now), start=start, end=now
-        )
+        runs = runs_between(conn, start, now)
+        result = layout(runs, state_changes(conn, runs, start, now), start=start, end=now)
     contact = _contact(request, result.machines)
     return to_json(result, cursor=cursor) | {"now": now.isoformat(), "contact": contact}
 
@@ -95,7 +96,10 @@ async def stream_events(
 ) -> AsyncIterator[bytes]:
     """A message each time `feed` passes `after` and then the last cursor sent, and a comment when
     `keepalive` seconds pass without one. Nothing is queued: a slow reader gets the newest. It
-    ends when `feed` is closed."""
+    ends when `feed` is closed. The first bytes come at once: Firefox does not say that a stream
+    is open until it has some."""
+    if feed.cursor <= after:
+        yield b": open\n\n"
     while not feed.closed:
         cursor = await feed.wait(after, keepalive)
         if feed.closed:

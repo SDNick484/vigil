@@ -1,4 +1,5 @@
 import asyncio
+import socket
 import sqlite3
 from collections.abc import MutableMapping
 from pathlib import Path
@@ -290,6 +291,30 @@ def test_serve_binds_loopback_on_the_configured_port(
     assert cli.main(["serve", "--port", "9000"]) == 0
     expected = [("127.0.0.1", 7787), ("127.0.0.1", 9000)]
     assert [(server.config.host, server.config.port) for server in served] == expected
+
+
+def test_serve_ends_with_status_3_when_it_could_not_start(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as taken:
+        port = taken.getsockname()[1]
+        with pytest.raises(SystemExit) as ended:  # by uvicorn, as with `uvicorn.run`
+            cli.main(["serve", "--port", str(port)])
+    assert ended.value.code == 3
+    # And when the server gives up without a word.
+    monkeypatch.setattr(uvicorn.Server, "run", lambda self: None)
+    assert cli.main(["serve"]) == 3
+
+
+def test_ctrl_c_ends_serve_with_status_0(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def run(self: uvicorn.Server) -> None:
+        self.started = True
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    assert cli.main(["serve"]) == 0
 
 
 def test_serve_limits_how_long_it_waits_for_open_requests(
