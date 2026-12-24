@@ -41,7 +41,8 @@ from vigil.push import HubPusher, PushError
 from vigil.web.app import create_app
 
 REFUSED = (
-    "the hub refused the request ({}): check [hub]'s credential and that the hub lists this machine"
+    "the hub refused the request ({}): check [hub]'s credential and that the hub lists this "
+    "machine ('desk')"
 )
 
 
@@ -345,6 +346,25 @@ def test_dropped_events_that_will_be_sent_again_are_not_counted_yet(
     assert sender.last_error == "the hub dropped 1 of the 2 events in the last batch"
 
 
+def test_a_hub_that_keeps_dropping_is_one_warning(
+    fleet_db: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.read())
+        acked = body["first_seq"] + len(body["events"]) - 1
+        return httpx.Response(200, json={"acked": acked, "dropped": 1})
+
+    sender = EventSender(pusher_over(httpx.MockTransport(answer)))
+    for size in range(1, 61):
+        add(fleet_db, *range(size * 100, size * 100 + size))
+        sender.step(fleet_db)
+        assert sender.last_error == f"the hub dropped 1 of the {size} events in the last batch"
+    assert sender.dropped_total == 60
+    assert [record.getMessage() for record in caplog.records] == [
+        "fleet: the hub drops events that this version sends: see dropped_total in /api/v1/health"
+    ]
+
+
 def test_a_hub_from_before_the_dropped_count(fleet_db: sqlite3.Connection) -> None:
     sender = EventSender(pusher_answering(200, b'{"ok": true, "acked": 1}'))
     add(fleet_db, 0)
@@ -370,6 +390,40 @@ def test_a_store_that_fails_raises_nothing(
     fleet_db.close()
     assert sender.step(fleet_db) == BACKOFF_START * 2
     assert sender.last_error == "the fleet store failed (ProgrammingError)"
+
+
+def test_a_store_error_that_is_over_is_cleared_with_nothing_to_send(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    sender = EventSender(pusher_answering(500))
+    sender.store_failed(sqlite3.OperationalError("placeholder"))
+    assert sender.last_error == "the fleet store failed (OperationalError)"
+    assert sender.step(fleet_db) == SEND_EVERY
+    assert sender.last_error is None and sender.retry_in == 0
+    # And the next failure backs off from the start again.
+    assert sender.store_failed(sqlite3.OperationalError("placeholder")) == BACKOFF_START
+
+
+@pytest.mark.parametrize("then_the_store", [False, True])
+def test_a_refusal_is_not_cleared_with_nothing_to_send(
+    fleet_db: sqlite3.Connection, then_the_store: bool
+) -> None:
+    answers = [403, 200]
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(answers.pop(0), json={"acked": 2, "dropped": 0})
+    )
+    sender = EventSender(pusher_over(transport))
+    add(fleet_db, 0)
+    sender.step(fleet_db)
+    if then_the_store:
+        sender.store_failed(sqlite3.OperationalError("placeholder"))
+    set_cursor(fleet_db, HUB, epoch(fleet_db), 1)  # nothing is left to send
+    assert sender.step(fleet_db) == SEND_EVERY
+    assert sender.last_error == REFUSED.format(403)
+    assert sender.retry_in > 0
+    add(fleet_db, 1)
+    sender.step(fleet_db)
+    assert sender.last_error is None and sender.retry_in == 0
 
 
 # `HubPusher.exchange_json`.

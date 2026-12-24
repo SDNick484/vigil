@@ -54,15 +54,22 @@ class EventSender:
         self._backoff = 0.0
         """The current back-off in seconds; 0 when the last batch was taken."""
         self._retry_at: float | None = None
-        self._last_error: str | None = None
+        self._store_error: str | None = None
+        """Why the store could not be used; None once it was read again."""
+        self._hub_error: str | None = None
+        """What `last_error` says about the hub; the next batch it takes replaces it."""
+        self._hub_failed = False
+        """Whether the last batch failed, rather than was taken with events dropped."""
+        self._drop_logged = False
         self._logged: dict[str, None] = {}
         """The errors that were logged, oldest first."""
         self._dropped_total = 0
 
     @property
     def last_error(self) -> str | None:
-        """Why the last batch failed, or how many of its events the hub dropped; else None."""
-        return self._last_error
+        """Why the store cannot be used, why the last batch failed, or how many of its events the
+        hub dropped; else None."""
+        return self._store_error or self._hub_error
 
     @property
     def dropped_total(self) -> int:
@@ -87,13 +94,18 @@ class EventSender:
     def store_failed(self, error: Exception) -> float:
         """Back off because the store could not be used, and return the seconds to wait. Only the
         type of `error` is kept: its text can hold a path."""
-        return self._failed(f"the fleet store failed ({type(error).__name__})")
+        self._store_error = f"the fleet store failed ({type(error).__name__})"
+        self._log_once(self._store_error)
+        return self._back_off()
 
     def _send(self, conn: sqlite3.Connection) -> float:
         store = epoch(conn)
         cursor = get_cursor(conn, HUB, store)
         batch = batch_after(conn, cursor, max_bytes=MAX_BATCH_BYTES)
+        self._store_error = None
         if not batch:
+            if not self._hub_failed:
+                self._clear_back_off()
             return SEND_EVERY
         body = {
             "format": EVENTS_FORMAT,
@@ -103,10 +115,11 @@ class EventSender:
         }
         status, answer = self._pusher.exchange_json("POST", "events", json.dumps(body).encode())
         if status == 404:
-            self._wait("the hub does not accept events yet", BACKOFF_MAX)
+            self._hub_says("the hub does not accept events yet")
+            self._retry_at = self._clock() + BACKOFF_MAX
             return BACKOFF_MAX
         if status != 200:
-            return self._failed(refusal(status))
+            return self._failed(refusal(status, self._pusher.machine))
         acked = _count(answer, "acked")
         if acked is None:
             return self._failed("the hub's answer has no valid cursor")
@@ -118,32 +131,47 @@ class EventSender:
         covered = acked >= batch[-1][0]
         acked = min(acked, batch[-1][0])
         set_cursor(conn, HUB, store, acked)
-        self._backoff = 0.0
-        self._retry_at = None
+        self._hub_failed = False
+        self._clear_back_off()
         dropped = min(_count(answer, "dropped") or 0, len(batch)) if covered else 0
         self._dropped_total += dropped
-        self._note(
-            f"the hub dropped {dropped} of the {len(batch)} events in the last batch"
-            if dropped
-            else None
-        )
+        self._hub_error = None
+        if dropped:
+            self._hub_error = (
+                f"the hub dropped {dropped} of the {len(batch)} events in the last batch"
+            )
+            if not self._drop_logged:  # not by its text, which differs with every count
+                self._drop_logged = True
+                log.warning(
+                    "fleet: the hub drops events that this version sends: "
+                    "see dropped_total in /api/v1/health"
+                )
         return MORE_AFTER if last_seq(conn) > acked else SEND_EVERY
 
     def _failed(self, reason: str) -> float:
+        """The hub did not take the batch, because of `reason`: the seconds to wait."""
+        self._hub_says(reason)
+        return self._back_off()
+
+    def _hub_says(self, reason: str) -> None:
+        self._hub_error = reason
+        self._hub_failed = True
+        self._log_once(reason)
+
+    def _back_off(self) -> float:
         self._backoff = min(self._backoff * 2, BACKOFF_MAX) if self._backoff else BACKOFF_START
-        self._wait(reason, self._backoff)
+        self._retry_at = self._clock() + self._backoff
         return self._backoff
 
-    def _wait(self, reason: str, seconds: float) -> None:
-        self._retry_at = self._clock() + seconds
-        self._note(reason)
+    def _clear_back_off(self) -> None:
+        self._backoff = 0.0
+        self._retry_at = None
 
-    def _note(self, error: str | None) -> None:
-        """Set `last_error`, and log it the first time. None of the texts holds an event or a
-        credential: they are fixed words with counts, an HTTP status, or the type of an exception,
-        and those of a `PushError`, which can name the hub or the file of a credential."""
-        self._last_error = error
-        if error is None or error in self._logged:
+    def _log_once(self, error: str) -> None:
+        """Log `error` the first time. None of the texts holds an event or a credential: they are
+        fixed words with an HTTP status, this machine's name, or the type of an exception, and
+        those of a `PushError`, which can name the hub or the file of a credential."""
+        if error in self._logged:
             return
         if len(self._logged) >= ERRORS_KEPT:
             del self._logged[next(iter(self._logged))]

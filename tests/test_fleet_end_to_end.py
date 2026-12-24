@@ -189,6 +189,10 @@ def test_health_says_why_the_sender_fails(
 ) -> None:
     hub = FakeHub()
     hub.fail = 403
+    refused = (
+        "the hub refused the request (403): check [hub]'s credential and that the hub lists this "
+        "machine ('desk')"
+    )
     app = create_app(with_hub(load_config(), tmp_path), hub_transport=hub)
     with local(app) as client:
 
@@ -199,11 +203,11 @@ def test_health_says_why_the_sender_fails(
         assert fleet() == {
             "collector_running": True,
             "sender_running": True,
-            "last_error": "the hub answered HTTP 403",
+            "last_error": refused,
             "dropped_total": 0,
         }
         assert client.get("/healthz").json().keys() <= {"status", "commit"}
-    assert caplog.text.count("the hub answered HTTP 403") == 1
+    assert caplog.text.count(refused) == 1
 
 
 def test_health_counts_the_events_the_hub_dropped(

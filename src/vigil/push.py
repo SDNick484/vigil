@@ -346,18 +346,19 @@ class HubPusher:
         code = response.status_code
         if 200 <= code < 300 or code in also_ok:
             return code
-        raise PushError(refusal(code))
+        raise PushError(refusal(code, self.machine))
 
 
-def refusal(status: int) -> str:
-    """What to tell the user about an answer with a `status` that is not a success. It names
-    neither the hub nor this machine, whose name is its host name unless one is configured."""
+def refusal(status: int, machine: str) -> str:
+    """What to tell the user of `machine`, this one, about an answer with a `status` that is not a
+    success. It names the machine, to be compared with the hub's `machines` list, and never the
+    hub's address or a credential."""
     if 300 <= status < 400:
         return f"the hub answered {status}, a redirect, which is not followed"
     if status in (401, 403):
         return (
-            f"the hub refused the request ({status}): check [hub]'s credential and that the hub "
-            "lists this machine"
+            f"the hub refused the request ({status}): check [hub]'s credential and that the "
+            f"hub lists this machine ({machine!r})"
         )
     return f"the hub answered HTTP {status}"
 

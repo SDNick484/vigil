@@ -770,9 +770,9 @@ failed.
 | Names (machine, project folder, agent, tool, and model), ids, counts (tokens, for example), kinds, and times | Prompts, replies, commands, file contents, and paths beyond a project's folder name |
 
 That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts,
-is the same with the live view on or off. A project, agent, or tool name that holds an invisible
-formatting character (a text direction mark, for example) is left out of the
-event, and the run is then shown by its kind.
+is the same with the live view on or off. A project or agent name that holds an invisible
+formatting character (a text direction mark, for example) is left out, and the run is then shown by
+its kind. A tool name that holds one is left out of its event.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
 
