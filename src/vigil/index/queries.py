@@ -5,6 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import Enum
+from pathlib import Path
 from typing import Any, Literal
 
 from vigil.index.db import from_db, to_db, urls_from_db
@@ -315,7 +316,10 @@ def vigil_launch_flags(conn: sqlite3.Connection, session_id: str) -> list[str]:
 
 def latest_project_cwd(conn: sqlite3.Connection, project_key: str) -> str | None:
     """The working folder of the newest indexed session of project `project_key` that has one
-    (archived sessions count: they are still indexed), or None when there is none."""
+    (archived sessions count: they are still indexed), or None when there is none. A key that
+    starts with `~`, as a hub serves a folder under the home folder, means this user's."""
+    if project_key == "~" or project_key.startswith("~/"):
+        project_key = str(Path.home()) + project_key[1:]
     row = conn.execute(
         f"SELECT cwd FROM sessions WHERE project_key = ? AND cwd IS NOT NULL AND cwd != '' "
         f"ORDER BY {_NEWEST_FIRST} LIMIT 1",

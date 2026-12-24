@@ -391,12 +391,21 @@ def _held_record(handle: IO[bytes], offset: int) -> bool:
     return False
 
 
-def _session_fact(cwd: str | None, origin: str) -> _Fact:
+def _project(cwd: str | None, home: str | None) -> str | None:
+    """The name of the folder a session runs in, or `~` for the home folder `home`, whose own
+    name is the user's login. The two are compared as whole Windows paths: either separator, any
+    case, and a trailing separator or none."""
+    if cwd and home and PureWindowsPath(cwd) == PureWindowsPath(home):
+        return "~"
+    # Splits on both separators, so no Windows or UNC path is sent whole.
+    return PureWindowsPath(cwd or "").name or None
+
+
+def _session_fact(cwd: str | None, origin: str, home: str | None) -> _Fact:
     """`session.started`. Its record key is fixed, so its id does not depend on which record it
     was taken from."""
     attrs: dict[str, object] = {
-        # Splits on both separators, so no Windows or UNC path is sent whole.
-        "vigil.project": PureWindowsPath(cwd or "").name or None,
+        "vigil.project": _project(cwd, home),
         "vigil.session.origin": origin,
         "vigil.run.kind": "main",
     }
@@ -541,13 +550,15 @@ def _record_event(
     )
 
 
-def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+def parse_source(
+    source: SourceFile, offset: int, *, machine: str, home: str | None = None
+) -> Parsed:
     """The events in the complete lines of `source` from byte `offset`.
 
     A main transcript read from 0 that is too short to say where it started (`_opening`) is left
     unread: no events and offset 0, so the next pass reads the same bytes again. A read from
     above 0 never emits `session.started`. A subagent's start comes with the read that holds its
-    first record."""
+    first record. `home` is the home folder, when known (`_project`)."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
     versioned: Counter[tuple[str | None, str]] = Counter()
@@ -583,7 +594,7 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
                 facts.append(_agent_fact(source))
                 agent_started = True
             elif opening is not None and start == opening[0]:
-                facts.append(_session_fact(*opening[1:]))
+                facts.append(_session_fact(*opening[1:], home))
             if not _is_copy(source, record):
                 facts += _record_facts(record, counted, found)
                 found.update(f"missing_field:{name}" for name in _missing_fields(record))

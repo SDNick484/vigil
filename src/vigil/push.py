@@ -5,6 +5,8 @@
 active in the last `SNAPSHOT_DAYS` days, newest first, at most `MAX_SNAPSHOT_SESSIONS`), each as
 `GET /api/v1/sessions` serves it, with live state from the last probe of `claude agents --json`
 (`vigil.web.LiveStatus.peek`; building a snapshot never runs `claude`).
+It is the one place where session text leaves the machine: `shared_record` withholds what
+`hub.share` says and passes the rest through `vigil.scrub`, before anything is sent.
 
 `HubPusher` sends it: when it differs from the one the hub last accepted, at most once every
 `PUSH_MIN_INTERVAL` seconds; with nothing new, a heartbeat (`POST /ingest/{name}/heartbeat`, the
@@ -33,19 +35,22 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 
 import httpx
 
 import vigil
-from vigil.config import Config, HubClientConfig
+from vigil.config import Config, HubClientConfig, Share
 from vigil.index.db import to_db
 from vigil.index.queries import list_sessions
 from vigil.peers import http_client, local_machine, with_machine
+from vigil.scrub import keep_marker_whole, scrub
 from vigil.serialize import apply_status
 from vigil.wire import (
     MAX_SNAPSHOT_SESSIONS,
+    TEXT_LIMIT,
     canonical_digest,
     session_to_dict,
     snapshot_to_dict,
@@ -60,13 +65,64 @@ SNAPSHOT_DAYS = 30
 """A snapshot holds the sessions active in this many days before it was built."""
 
 
+TITLE_FIELDS = frozenset({"name", "title", "label"})
+"""What a session is called: sent with `hub.share` `snippets` or `titles`."""
+SNIPPET_FIELDS = frozenset({"first_prompt", "last_user", "last_assistant", "note"})
+"""Pieces of the transcript, and the note a person wrote: sent with `snippets` only."""
+FIXED_FIELDS = frozenset(
+    {
+        "id",
+        "short_id",
+        "previous_id",
+        "chain_id",
+        "machine",
+        "status",
+        "waiting_on",
+        "started_at",
+        "last_activity_at",
+        "remote_url",
+        "remote_url_at",
+        "remote_urls",
+        "open_url",
+    }
+)
+"""Ids, names from a fixed set, times, and Remote Control links: never scrubbed, since a changed
+one would be refused by the hub or lead nowhere. Every other string of a record is."""
+
+
+def shared_record(record: Mapping[str, object], share: Share, home: str) -> dict[str, object]:
+    """The session `record` (`vigil.wire.session_to_dict`) as it may leave the machine: what
+    `share` withholds is null, and every other string outside `FIXED_FIELDS` is scrubbed
+    (`vigil.scrub`, `home` as `~`). Scrubbing comes before the wire's cut to `TEXT_LIMIT`, so
+    that the cut never leaves the start of a key; where that cut, made by the hub, would split a
+    marker, the string is cut before the marker here."""
+    withheld: frozenset[str] = frozenset()
+    if share != "snippets":
+        withheld = SNIPPET_FIELDS if share == "titles" else SNIPPET_FIELDS | TITLE_FIELDS
+
+    def clean(value: object) -> object:
+        if isinstance(value, str):
+            return keep_marker_whole(scrub(value, home), TEXT_LIMIT)
+        if isinstance(value, list):
+            return [clean(item) for item in value]
+        return value
+
+    shared = {
+        key: None if key in withheld else value if key in FIXED_FIELDS else clean(value)
+        for key, value in record.items()
+    }
+    if record.get("project_key") == home:
+        shared["project_label"] = "~"  # the home folder's own name is the user's
+    return shared
+
+
 def build_snapshot(
     conn: sqlite3.Connection, config: Config, live: LiveStatus, now: datetime
 ) -> dict[str, Any]:
     """This machine's snapshot as of `now`, as `PUT /ingest/{name}/sessions` takes it: `format`,
     `machine` (`config.machine`), `generated_at`, `vigil_version`, `live_checked_at` (when the
     live state in it was probed; null when it never was, and every status is then `unknown`)
-    and `sessions`."""
+    and `sessions` (each as `shared_record` leaves it, by `hub.share`)."""
     rows = list_sessions(
         conn,
         since=now - timedelta(days=SNAPSHOT_DAYS),
@@ -80,12 +136,14 @@ def build_snapshot(
         caps, sessions, checked_at = cached
         rows = apply_status(rows, caps, sessions)
     machine = local_machine(config)
+    share = HubClientConfig.share if config.hub is None else config.hub.share
+    home = str(Path.home())
     return snapshot_to_dict(
         machine,
         now,
         vigil.__version__,
         checked_at,
-        [session_to_dict(row) for row in with_machine(rows, machine)],
+        [shared_record(session_to_dict(row), share, home) for row in with_machine(rows, machine)],
     )
 
 

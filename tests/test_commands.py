@@ -2,6 +2,7 @@ import json
 import shlex
 import sqlite3
 import sys
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 
 from tests.conftest import VigilEnv, freeze_tree
 from vigil import cli
+from vigil.commands import resume_command
 from vigil.commands.ls import format_time
 from vigil.index.db import connect, from_db
 from vigil.index.queries import get_session
@@ -403,3 +405,16 @@ def test_cli_prints_verdict_first(
     code, out, _ = run(capsys, "review", NAMED)
     assert code == 0
     assert "Verdict" not in out and out.startswith("Review ")
+
+
+@pytest.mark.parametrize(
+    ("cwd", "expected"),
+    [("~", "cd ~ && "), ("~/src/app", "cd ~/src/app && "), ("~/a b", "cd ~/'a b' && ")],
+)
+def test_resume_command_in_a_pushed_home_folder(
+    index_db: sqlite3.Connection, cwd: str, expected: str
+) -> None:
+    """A hub holds the home folder as `~`, which the shell must still expand."""
+    row = get_session(index_db, NEWEST)
+    assert row is not None
+    assert resume_command(replace(row, cwd=cwd)) == expected + f"claude --resume {NEWEST}"

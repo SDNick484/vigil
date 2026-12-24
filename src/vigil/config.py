@@ -22,6 +22,11 @@ AccessScope = Literal["read", "push", "full"]
 `/api/v1/*`; `push` is a hub's ingest for one machine; `full` is everything vigil's pages do."""
 
 
+Share = Literal["snippets", "titles", "none"]
+"""How much session text the snapshot sends to a hub (`vigil.push`): titles and snippets, titles
+only, or neither."""
+
+
 class ConfigError(Exception):
     """The config file is unreadable, malformed, or has an invalid value."""
 
@@ -163,6 +168,8 @@ class HubClientConfig:
     """A file holding that service token's secret, sent as `CF-Access-Client-Secret`."""
     live_interval: int = 900
     """Seconds, 60 to 3600, between the push loop's own probes of live state."""
+    share: Share = "snippets"
+    """How much session text is pushed."""
 
 
 @dataclass(frozen=True)
@@ -654,7 +661,7 @@ def _parse_hub_client(raw: dict[str, Any], machine: str | None) -> HubClientConf
     table = _table(raw, "hub")
     _check_keys(
         table,
-        {"url", "token_file", "access_client_id", "access_secret_file", "live_interval"},
+        {"url", "token_file", "access_client_id", "access_secret_file", "live_interval", "share"},
         "hub",
     )
     if "url" not in table:
@@ -691,12 +698,16 @@ def _parse_hub_client(raw: dict[str, Any], machine: str | None) -> HubClientConf
         if isinstance(value, bool) or not isinstance(value, int) or not 60 <= value <= 3600:
             raise ConfigError("`hub.live_interval` must be an integer from 60 to 3600")
         live_interval = value
+    share = table.get("share", HubClientConfig.share)
+    if share not in get_args(Share):
+        raise ConfigError(f"`hub.share` must be one of {', '.join(get_args(Share))}")
     return HubClientConfig(
         url=url,
         token_file=token_file,
         access_client_id=client_id,
         access_secret_file=secret_file,
         live_interval=live_interval,
+        share=share,
     )
 
 
@@ -727,8 +738,9 @@ def load_config(path: Path | None = None) -> Config:
     or a client ID listed twice), a `peers` entry without a valid name, URL and token file path,
     a `mode` other than `local` or `hub`, `peers` with `mode = "hub"`, `[hub_mode]` or
     `[[machines]]` without it, a `[[machines]]` entry without a valid, unique name, or a `[hub]`
-    without a valid URL, exactly one credential, a `live_interval` of 60 to 3600 and `machine`
-    set to a machine name (`MACHINE_NAME`), or with `mode = "hub"`.
+    without a valid URL, exactly one credential, a `live_interval` of 60 to 3600, a `share` of
+    `snippets`, `titles`, or `none`, and `machine` set to a machine name (`MACHINE_NAME`), or
+    with `mode = "hub"`.
     """
     path = path if path is not None else config_path()
     try:

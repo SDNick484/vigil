@@ -752,3 +752,26 @@ def test_finish_event(claude_home: Path) -> None:
     now = datetime.now(UTC)
     assert event.id == finish_event(sub, machine="desk", at=now, offset=90).id
     assert event.id != finish_event(sub, machine="desk", at=at, offset=120).id
+
+
+@pytest.mark.parametrize(
+    ("cwd", "home", "project"),
+    [
+        ("/home/user", "/home/user", "~"),
+        ("/home/user/", "/home/user", "~"),
+        ("/home/user/src/app", "/home/user", "app"),
+        ("/srv/projects/user", "/home/user", "user"),  # a project that has the login's name
+        ("/home/user", None, "user"),
+        ("C:\\Users\\user", "c:/users/USER", "~"),
+        ("C:\\Users\\user", "/home/user", "user"),  # not the home this vigil knows
+    ],
+)
+def test_the_home_folder_is_not_named_after_the_login(
+    tmp_path: Path, cwd: str, home: str | None, project: str
+) -> None:
+    lines = [record("user", "u1", cwd=cwd, message={"content": "hi"})]
+    source = handmade_source(tmp_path, lines=lines)
+    parsed = parse_source(source, 0, machine="desk", home=home)
+    (started,) = parsed.events
+    assert started.attrs["vigil.project"] == project
+    assert parse_event(to_wire(started), "desk") == started  # a hub takes it

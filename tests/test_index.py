@@ -15,6 +15,7 @@ from vigil.index.queries import (
     SessionRow,
     chain,
     get_session,
+    latest_project_cwd,
     list_projects,
     list_sessions,
     record_launch,
@@ -282,3 +283,18 @@ def test_project_key_without_git(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 )
 def test_normalize_remote(url: str, key: str) -> None:
     assert normalize_remote(url) == key
+
+
+def test_project_key_with_tilde_is_found(
+    index_db: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A hub serves a folder under the home folder as `~/...` (`vigil.push`); a tool may send
+    that back as a project key."""
+    monkeypatch.setenv("HOME", "/home/alex")
+    with index_db:
+        index_db.execute(
+            "UPDATE sessions SET cwd = '/home/alex/notes', project_key = '/home/alex/notes' "
+            "WHERE session_id = (SELECT session_id FROM sessions LIMIT 1)"
+        )
+    assert latest_project_cwd(index_db, "~/notes") == "/home/alex/notes"
+    assert latest_project_cwd(index_db, "~/other") is None
