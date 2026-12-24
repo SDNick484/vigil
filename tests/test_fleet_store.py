@@ -1,10 +1,14 @@
 """The fleet store (`vigil.fleet.store`): events, derived runs, cursors and source offsets."""
 
+import contextlib
 import json
 import re
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -69,10 +73,56 @@ def test_append_records_when_a_hub_received_it(fleet_db: sqlite3.Connection) -> 
 
 
 def test_epoch_is_stable_for_one_file_and_new_for_another(tmp_path: Path) -> None:
-    first = open_store(tmp_path / "a.db")
-    assert len(epoch(first)) == 16 and int(epoch(first), 16) >= 0
-    assert epoch(first) == epoch(open_store(tmp_path / "a.db"))
-    assert epoch(first) != epoch(open_store(tmp_path / "b.db"))
+    def epoch_of(name: str) -> str:
+        with contextlib.closing(open_store(tmp_path / name)) as conn:
+            return epoch(conn)
+
+    first = epoch_of("a.db")
+    assert len(first) == 16 and int(first, 16) >= 0
+    assert epoch_of("a.db") == first
+    assert epoch_of("b.db") != first
+
+
+# With no lock, about 1 new file in 4 fails with 4 threads, and 1 in 100 with 32.
+@pytest.mark.parametrize(("threads", "files"), [(4, 60), (32, 20)])
+def test_first_opens_at_the_same_moment_all_work(tmp_path: Path, threads: int, files: int) -> None:
+    for attempt in range(files):
+        path = tmp_path / str(attempt) / "fleet.db"
+        together = threading.Barrier(threads)
+
+        def first_open(path: Path = path, together: threading.Barrier = together) -> str:
+            together.wait()
+            with contextlib.closing(open_store(path)) as conn:
+                return epoch(conn)
+
+        with ThreadPoolExecutor(threads) as pool:
+            opened = [pool.submit(first_open) for _ in range(threads)]
+        assert len({one.result() for one in opened}) == 1
+
+
+@pytest.mark.parametrize("failing", ["PRAGMA cache_size", "INSERT OR IGNORE INTO meta"])
+def test_a_failed_open_closes_its_connection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    class Failing(sqlite3.Connection):
+        def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
+            if sql.startswith(failing):
+                raise sqlite3.OperationalError("placeholder")
+            return super().execute(sql, *args)
+
+    made: list[sqlite3.Connection] = []
+
+    def connect(path: Path, package: str) -> sqlite3.Connection:
+        made.append(sqlite3.connect(path, factory=Failing))
+        return made[-1]
+
+    with monkeypatch.context() as patched:
+        patched.setattr(store, "connect", connect)
+        with pytest.raises(sqlite3.OperationalError, match="placeholder"):
+            open_store(tmp_path / "fleet.db")
+    with pytest.raises(sqlite3.ProgrammingError, match="closed"):
+        made[0].execute("SELECT 1")
+    open_store(tmp_path / "fleet.db").close()  # and the next open does not wait for a lock
 
 
 def test_runs_do_not_depend_on_arrival_order(fleet_db: sqlite3.Connection) -> None:
@@ -258,6 +308,19 @@ def test_ingest_counts_the_events_that_were_left_out(fleet_db: sqlite3.Connectio
     assert ingest(fleet_db, "desk", "e1", 9, events[2:], received_at=T0, count=4) == 5  # a gap
     assert ingest(fleet_db, "desk", "e1", 6, [], received_at=T0, count=0) == 5
     assert get_cursor(fleet_db, "desk", "e1") == 5
+
+
+def test_ingest_writes_nothing_when_the_cursor_does_not_move(fleet_db: sqlite3.Connection) -> None:
+    before = fleet_db.total_changes
+    assert ingest(fleet_db, "desk", "invented", 1, [], received_at=T0) == 0
+    assert fleet_db.total_changes == before
+    assert fleet_db.execute("SELECT count(*) FROM cursors").fetchone()[0] == 0
+    events = [make_event()]
+    assert ingest(fleet_db, "desk", "e1", 1, events, received_at=T0) == 1
+    before = fleet_db.total_changes
+    assert ingest(fleet_db, "desk", "e1", 1, events, received_at=T0) == 1  # a repeat
+    assert ingest(fleet_db, "desk", "e1", 2, [], received_at=T0) == 1
+    assert fleet_db.total_changes == before
 
 
 def test_cursors_are_kept_per_machine_and_epoch(fleet_db: sqlite3.Connection) -> None:

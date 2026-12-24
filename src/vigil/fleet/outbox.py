@@ -8,6 +8,7 @@ up the ones after it."""
 import asyncio
 import contextlib
 import json
+import logging
 import sqlite3
 import time
 from collections.abc import Callable
@@ -17,6 +18,8 @@ from vigil.fleet.events import to_wire
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import batch_after, epoch, get_cursor, last_seq, set_cursor
 from vigil.push import HubPusher, PushError
+
+log = logging.getLogger(__name__)
 
 EVENTS_FORMAT = 1
 MAX_BATCH_BYTES = 262_144
@@ -31,6 +34,8 @@ BACKOFF_MAX = 300.0
 """Most seconds to wait between two tries."""
 HUB = "hub"
 """The machine name of the cursor row that says how far the hub has taken this store."""
+ERRORS_KEPT = 32
+"""How many different errors a sender remembers, so as to log each only once."""
 
 
 def _count(answer: dict[str, Any], key: str) -> int | None:
@@ -50,6 +55,8 @@ class EventSender:
         """The current back-off in seconds; 0 when the last batch was taken."""
         self._retry_at: float | None = None
         self._last_error: str | None = None
+        self._logged: dict[str, None] = {}
+        """The errors that were logged, oldest first."""
         self._dropped_total = 0
 
     @property
@@ -113,7 +120,7 @@ class EventSender:
         self._retry_at = None
         dropped = min(_count(answer, "dropped") or 0, len(batch))
         self._dropped_total += dropped
-        self._last_error = (
+        self._note(
             f"the hub dropped {dropped} of the {len(batch)} events in the last batch"
             if dropped
             else None
@@ -127,7 +134,19 @@ class EventSender:
 
     def _wait(self, reason: str, seconds: float) -> None:
         self._retry_at = self._clock() + seconds
-        self._last_error = reason
+        self._note(reason)
+
+    def _note(self, error: str | None) -> None:
+        """Set `last_error`, and log it the first time. None of the texts holds an event or a
+        credential: they are fixed words with counts, an HTTP status, or the type of an exception,
+        and those of a `PushError`, which can name the hub or the file of a credential."""
+        self._last_error = error
+        if error is None or error in self._logged:
+            return
+        if len(self._logged) >= ERRORS_KEPT:
+            del self._logged[next(iter(self._logged))]
+        self._logged[error] = None
+        log.warning("fleet: sending events: %s", error)
 
 
 async def _in_thread(work: Callable[[], float]) -> float:

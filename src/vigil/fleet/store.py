@@ -8,6 +8,7 @@ that writes commits before it returns."""
 import json
 import secrets
 import sqlite3
+import threading
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -52,15 +53,29 @@ class StateChange:
     source: str
 
 
+_opening = threading.Lock()
+"""Held while a store is opened (`open_store`)."""
+
+
 def open_store(path: Path) -> sqlite3.Connection:
-    """Open (creating if needed) the fleet store at `path`, as `vigil.index.db.connect` does."""
-    conn = connect(path, package="vigil.fleet")
-    conn.execute("PRAGMA cache_size = -8192")  # 8 MiB
-    with conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', ?)", (secrets.token_hex(8),)
-        )
-    return conn
+    """Open (creating if needed) the fleet store at `path`, as `vigil.index.db.connect` does.
+
+    One open at a time in this process: two connections that create the same file together can fail
+    with "database is locked", whatever their timeout. That is enough, since only one process, the
+    service, opens a given `fleet.db`."""
+    with _opening:
+        conn = connect(path, package="vigil.fleet")
+        try:
+            conn.execute("PRAGMA cache_size = -8192")  # 8 MiB
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', ?)",
+                    (secrets.token_hex(8),),
+                )
+        except BaseException:
+            conn.close()
+            raise
+        return conn
 
 
 def epoch(conn: sqlite3.Connection) -> str:
@@ -244,7 +259,8 @@ def ingest(
     if first_seq > acked + 1:
         return acked
     cursor = max(acked, first_seq + (len(events) if count is None else count) - 1)
-    set_cursor(conn, machine, epoch, cursor)
+    if cursor != acked:  # or an empty batch with an invented epoch would leave a row
+        set_cursor(conn, machine, epoch, cursor)
     return cursor
 
 

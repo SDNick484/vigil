@@ -39,7 +39,7 @@ CI runs exactly this; run it before every commit:
 - vigil ships the `session-retro` skill as package data and prints it on request; it never installs it. Analysis is local and peer-forwarded; a hub neither computes nor stores it.
 - A hub never runs any agent binary, and has no route that starts, answers, or messages an agent.
 - Ingest also accepts `POST /ingest/{name}/events`, a batch of fleet events, under the same `push` rule. The hub drops an event that fails the allow-list or the shape rules and stores the rest of the batch; it refuses a batch only for a malformed envelope or an event that names another machine.
-- Fleet events (`vigil.fleet`) carry names, ids, counts, kinds, and times only: attribute keys come from one allow-list (`vigil.fleet.events.ATTRS`), and anything else is dropped on the machine and again on the hub.
+- Fleet events (`vigil.fleet`) carry names, ids, counts, kinds, and times only: attribute keys come from one allow-list (`vigil.fleet.events.ATTRS`), and for anything else the machine drops the attribute, and the hub drops the event.
 - The fleet collector and the event sender run only with `[fleet] enabled = true`, and never on a hub. With it off, a local vigil starts neither and creates no `fleet.db`.
 - The live page (`GET /live`) is served under the strict content security policy `vigil.web.fleet.LIVE_CSP`, with no inline script or style.
 

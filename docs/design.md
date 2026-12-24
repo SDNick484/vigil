@@ -277,8 +277,9 @@ Decision: ADR 0005.
 - The collector keeps events for 45 days. Claude Code appears to delete transcripts at about 30
   days, so a machine must reach the hub at least once in that window for nothing to be lost. The
   collector warns when unsent events are older than 14 days.
-- An old hub answers 404 on the new endpoint. The collector then waits quietly and keeps its
-  outbox. **Upgrade the hub first, as today.**
+- A hub older than this change answers 403 on the new endpoint, and something that is not a hub
+  answers 404. Either way the machine keeps its outbox and backs off, up to 300 seconds.
+  **Upgrade the hub first, as today.**
 - The existing snapshot push and heartbeat stay as they are. The session list pages keep using
   them. Events are a second stream beside them.
 
@@ -335,8 +336,13 @@ Decision: ADR 0007.
   the tunnel and access proxy unbuffered is UNVERIFIED. The fallback is polling the same cursor
   every 5 seconds, built from the start.
 - The same endpoints exist on the collector, so the local page works with no hub.
-- An agent that reports no state of its own is drawn as "probably running" until 120 seconds after
-  its last event, and as unknown after that.
+- A subagent reports no state of its own, so it is drawn as "probably running" until 120 seconds
+  after its last event, and as unknown after that. A main session with no recorded state is "not
+  known" right after its last event.
+- A run that ended belongs to the window when it overlaps it. A run with no end belongs when it has
+  an event or a state change in the window, or when its last reported state is running or waiting on
+  a person, however long ago. An idle or unknown session leaves the page once it has been so for
+  longer than the window.
 - On a hub, the lanes answer has a `contact` key that says when each machine was last heard from
   and whether it is silent, and the page draws a silent machine's runs as stale from that moment.
 
@@ -896,6 +902,12 @@ not work on a Windows drive, so adapters poll; the registry behaves in a real te
 headless; `agy acp` runs inside bubblewrap; and the ACP session id is the transcript folder's name
 (19 of 19).
 
+Measured since, and no longer on the list: what the collector costs with the Claude home on a
+Windows drive under WSL2. On one machine's real history (260 transcripts, 323 MiB, Claude Code
+2.1.304 to 2.1.355), the first sweep took 6.2 seconds and gave 24,688 events, an 11 MiB database,
+and no drift. An unchanged sweep takes about 2 seconds, and a live pass about 0.06 seconds with two
+live sessions.
+
 Still UNVERIFIED:
 
 1. Antigravity's own sandbox confines a worker to a directory.
@@ -914,9 +926,8 @@ Still UNVERIFIED:
 12. Antigravity transcripts at a second chunk, after compaction, with several tool calls in one
     response, and with nested subagents.
 13. The result envelope resists a planted instruction. Two trials are an anecdote.
-14. What the collector costs with the Claude home on a Windows drive under WSL2.
-15. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
-16. How the collector, the sender, and the live page behave across a real sleep and wake.
+14. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
+15. How the collector, the sender, and the live page behave across a real sleep and wake.
 
 ## 20. Left to the builder
 

@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import dataclasses
 import gc
+import json
 import logging
 import re
 import sqlite3
@@ -110,6 +111,7 @@ def test_with_fleet_off_nothing_starts(
         assert fleet_tasks(client) == set()
         assert app.state.vigil.fleet is None
         assert client.get("/").status_code == 200
+        assert client.get("/api/v1/health").json()["fleet"] is None
         for path in API:
             answer = client.get(path)
             assert (answer.status_code, answer.json()["detail"]) == (404, "fleet is not enabled")
@@ -125,6 +127,12 @@ def test_without_a_hub_only_the_collector_starts(vigil_env_with_fleet: VigilEnv)
     with local(app) as client:
         assert fleet_tasks(client) == {service.COLLECTOR}
         assert client.get("/live").status_code == 200
+        assert client.get("/api/v1/health").json()["fleet"] == {
+            "collector_running": True,
+            "sender_running": None,
+            "last_error": None,
+            "dropped_total": 0,
+        }
         assert wait_for(lambda: bool(client.get("/api/v1/lanes").json()["lanes"]), WITHIN)
 
 
@@ -141,6 +149,7 @@ def test_a_hub_starts_no_collector_and_no_outbox(hub_env: HubEnv, enabled: bool)
     with local(app) as client:
         assert fleet_tasks(client) == set()
         assert client.get("/api/v1/lanes").json()["lanes"] == []
+        assert client.get("/api/v1/health").json()["fleet"] is None
     assert hub_env.bin.calls("claude") == []
     assert not config.claude_home.exists()
 
@@ -173,6 +182,56 @@ def test_every_index_scan_is_signalled(
         # One scan at startup, and one more once the watch is in place.
         assert wait_for(lambda: len(signals) >= 2, WITHIN)
     assert all(signals)
+
+
+def test_health_says_why_the_sender_fails(
+    vigil_env_with_fleet: VigilEnv, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    hub = FakeHub()
+    hub.fail = 403
+    app = create_app(with_hub(load_config(), tmp_path), hub_transport=hub)
+    with local(app) as client:
+
+        def fleet() -> dict[str, Any]:
+            return dict(client.get("/api/v1/health").json()["fleet"])
+
+        assert wait_for(lambda: fleet()["last_error"] is not None, WITHIN)
+        assert fleet() == {
+            "collector_running": True,
+            "sender_running": True,
+            "last_error": "the hub answered HTTP 403",
+            "dropped_total": 0,
+        }
+        assert client.get("/healthz").json().keys() <= {"status", "commit"}
+    assert caplog.text.count("the hub answered HTTP 403") == 1
+
+
+def test_health_counts_the_events_the_hub_dropped(
+    vigil_env_with_fleet: VigilEnv, tmp_path: Path
+) -> None:
+    def answer(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.read())
+        if not request.url.path.endswith("/events"):
+            return httpx.Response(200, json={"ok": True})
+        acked = body["first_seq"] + len(body["events"]) - 1
+        return httpx.Response(200, json={"ok": True, "acked": acked, "dropped": 1})
+
+    config = with_hub(load_config(), tmp_path)
+    with local(create_app(config, hub_transport=httpx.MockTransport(answer))) as client:
+        assert wait_for(
+            lambda: client.get("/api/v1/health").json()["fleet"]["dropped_total"] > 0, WITHIN
+        )
+
+
+def test_startup_does_not_wait_for_a_locked_store(vigil_env_with_fleet: VigilEnv) -> None:
+    with contextlib.closing(open_store(fleet_path())) as other:
+        other.execute("BEGIN IMMEDIATE")
+        asked = time.monotonic()
+        with local(create_app(load_config())) as client:
+            took = time.monotonic() - asked
+            assert client.get("/healthz").status_code == 200
+            other.rollback()  # or stopping would wait for the pass in flight
+    assert took < 3
 
 
 # Stopping.
@@ -212,6 +271,7 @@ def test_stopping_waits_for_the_step_in_flight_and_leaves_nothing(
         assert open_files(fleet_path()) == []
         return took
 
+    gc.collect()  # what other tests left is not this one's
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         assert asyncio.run(main()) < SlowHub.DELAY + 5
@@ -225,6 +285,7 @@ def test_the_test_client_stops_the_fleet_cleanly(
 ) -> None:
     hub = SlowHub()
     before = set(threading.enumerate())
+    gc.collect()  # what other tests left is not this one's
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         app = create_app(with_hub(load_config(), tmp_path), hub_transport=hub)
@@ -264,6 +325,9 @@ def test_a_task_that_dies_leaves_the_service_running(
     app = create_app(with_hub(load_config(), tmp_path), hub_transport=hub)
     with local(app) as client:
         assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX} - {name}
+        health = client.get("/api/v1/health").json()["fleet"]
+        assert health["collector_running"] == (name != service.COLLECTOR)
+        assert health["sender_running"] == (name != service.OUTBOX)
         assert app.state.vigil.watcher_ready.wait(WITHIN)
         assert client.get("/api/v1/health").json()["indexed_sessions"] > 0
         assert wait_for(lambda: ("PUT", "/ingest/desk/sessions") in hub.sent(), WITHIN)

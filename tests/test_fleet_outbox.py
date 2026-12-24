@@ -102,6 +102,22 @@ def test_a_hub_that_lost_its_data_is_sent_everything_again(
     assert cursor(fleet_db) == 4
 
 
+def test_each_different_error_is_logged_once(
+    fleet_db: sqlite3.Connection, caplog: pytest.LogCaptureFixture
+) -> None:
+    answers = [403, 403, 500, 403, 404]
+    transport = httpx.MockTransport(lambda _: httpx.Response(answers.pop(0), content=b"{}"))
+    sender = EventSender(pusher_over(transport))
+    add(fleet_db, 0)
+    while answers:
+        sender.step(fleet_db)
+    assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
+        ("WARNING", "fleet: sending events: the hub answered HTTP 403"),
+        ("WARNING", "fleet: sending events: the hub answered HTTP 500"),
+        ("WARNING", "fleet: sending events: the hub does not accept events yet"),
+    ]
+
+
 def test_nothing_new_sends_nothing(fleet_db: sqlite3.Connection) -> None:
     hub = Recorder()
     assert EventSender(pusher_over(hub)).step(fleet_db) == SEND_EVERY

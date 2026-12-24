@@ -354,7 +354,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions` | Sessions, newest activity first, one per resume chain (its newest session). |
 | `GET /api/v1/sessions/{id}` | One session plus `chain` (every session of its resume chain, oldest first) and `resume_command`. `{id}` may also be a unique id prefix or the session's exact title. 404 if nothing matches. |
 | `GET /api/v1/projects` | Projects: `project_key`, `label`, `session_count`, `last_activity_at`. |
-| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). |
+| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). `fleet` (null on a hub, and when `fleet.enabled` is off): `collector_running`, `sender_running` (null without `[hub]`), `last_error` (why the last batch of events failed, or how many of it the hub dropped; null when it went well), `dropped_total` (events the hub has dropped since the service started). |
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice), `error` (why it failed, or a note such as going over the budget) and `verdict` (`efficient` and `summary`, or null for a review without one). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
@@ -363,7 +363,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
-| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, and `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`). 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, and `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`). 404 when `fleet.enabled` is off, except on a hub. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
@@ -747,6 +747,11 @@ subagents are running, waiting for you, or idle, and which agent started which. 
 shows that machine. On a [hub](#hub) it shows every machine that sends its events, and draws one
 that has gone silent as it was when last heard from.
 
+The page shows a stretch of time that ends now. A run that ended is on it when it overlaps that
+time. A run with no end is on it when something happened in it in that time, or when it was last
+reported running or waiting on you, however long ago. An idle or unknown session leaves the page
+once it has been so for longer than that.
+
 It is off by default. To turn it on, add this to the machine's config and restart vigil:
 
     [fleet]
@@ -756,15 +761,18 @@ vigil then reads the transcripts and the list of running sessions under the Clau
 never writes to, and keeps what happened as events in `$XDG_DATA_HOME/vigil/fleet.db`. With `[hub]`
 set as well (see [Push from a machine](#push-from-a-machine)), the events are also sent to the hub,
 and show at `/live` there (`https://hub.example.com/live`, say). **Upgrade the hub before the
-machines:** an older hub does not take events, and a machine keeps its own and tries again every
-5 minutes until it does.
+machines:** an older hub does not take events, and a machine keeps its own and tries again, waiting
+up to 5 minutes between tries, until it does. `fleet` in `GET /api/v1/health` says why the last try
+failed.
 
 | Sent to the hub as events | Never in an event |
 | --- | --- |
 | Names (machine, project folder, agent, tool, and model), ids, counts (tokens, for example), kinds, and times | Prompts, replies, commands, file contents, and paths beyond a project's folder name |
 
 That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts,
-is the same with the live view on or off.
+is the same with the live view on or off. A project, agent, or tool name that holds an invisible
+formatting character (a text direction mark or a zero width joiner, for example) is left out of the
+event, and the run is then shown by its kind.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
 

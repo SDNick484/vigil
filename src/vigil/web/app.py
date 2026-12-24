@@ -96,9 +96,10 @@ def create_app(
     (`vigil.push.run_push_loop`, started after the watcher, whose scans it follows; stopped on
     shutdown); `hub_transport` replaces the network for those requests (tests).
 
-    With `config.fleet.enabled`, a vigil that is not a hub keeps a fleet store of its own, made on
-    startup, and collects this machine's events into it while it runs; with `config.hub` too, they
-    are sent to that hub (`vigil.fleet.service`). A hub does neither, whatever the setting says.
+    With `config.fleet.enabled`, a vigil that is not a hub keeps a fleet store of its own, made by
+    the first pass, and collects this machine's events into it while it runs; with `config.hub`
+    too, they are sent to that hub (`vigil.fleet.service`). A hub does neither, whatever the
+    setting says.
     """
     remote = auth.load_auth(config.server, data_dir(), access_transport=access_transport)
     is_hub = config.mode == "hub"
@@ -165,10 +166,9 @@ def create_app(
                 ),
                 name="vigil-push",
             )
-        fleet_tasks: list[asyncio.Task[None]] = []
         if web.fleet is not None:
             fleet_scanned = asyncio.Event()
-            fleet_tasks = fleet_service.start(
+            web.fleet_tasks = fleet_service.start(
                 web.fleet,
                 config.claude_home,
                 local_machine(config),
@@ -179,8 +179,9 @@ def create_app(
         try:
             yield
         finally:
-            if fleet_tasks:
-                await fleet_service.stop(web.feed, fleet_tasks)
+            if web.fleet_tasks is not None:
+                await fleet_service.stop(web.feed, web.fleet_tasks)
+                web.fleet_tasks = None
                 fleet_scanned = None
             if pushing is not None:
                 pushing.cancel()

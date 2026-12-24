@@ -84,6 +84,16 @@ def test_a_batch_is_stored_and_acked(
         assert before <= datetime.fromisoformat(row["received_at"]) <= datetime.now(UTC)
 
 
+def test_an_empty_batch_from_an_unknown_epoch_leaves_no_row(
+    hub_client_for: ClientFor, hub_store: Callable[[], sqlite3.Connection]
+) -> None:
+    client = hub_client_for(PUSH_DESK)
+    for epoch in ("a" * 16, "b" * 16):
+        answer = client.post(EVENTS, json=batch(count=0, epoch=epoch))
+        assert answer.json() == {"ok": True, "acked": 0, "dropped": 0}
+    assert hub_store().execute("SELECT count(*) FROM cursors").fetchone()[0] == 0
+
+
 def test_an_empty_batch_reports_the_cursor(hub_client_for: ClientFor) -> None:
     client = hub_client_for(PUSH_DESK)
     client.post(EVENTS, json=batch(first_seq=1, count=2))

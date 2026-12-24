@@ -12,6 +12,7 @@ All notable changes to this project are recorded here, in the style of
 - The fleet store (`fleet.db`) and a collector that fills it with content-free events from this machine's Claude Code sessions, off unless `[fleet] enabled = true`.
 - An outbox that sends those events to the hub in `[hub]`, and `POST /ingest/{name}/events` on the hub, which stores them and answers with its cursor.
 - Live view (experimental): the `/live` page, `GET /api/v1/lanes`, `GET /api/v1/fleet/cursor`, and the change stream `GET /api/v1/stream`.
+- `fleet` in `GET /api/v1/health`: whether the collector and the event sender run, why the last batch failed, and how many events the hub dropped.
 
 ### Changed
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
