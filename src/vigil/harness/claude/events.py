@@ -292,22 +292,41 @@ def _is_copy(source: SourceFile, record: _Record) -> bool:
     )
 
 
-def _opening(handle: IO[bytes]) -> tuple[int | None, str | None] | None:
+type _Opening = tuple[int | None, str | None, str]
+
+
+def _continues(record: _Record, session: str) -> bool:
+    """Whether `record` says that `session` was started by `/clear` in another one. Claude Code
+    2.1.355 writes that near the top of the new session's transcript."""
+    origins = record.get("sessions")
+    return (
+        record.get("type") == "derived-from"
+        and record.get("sessionId") == session
+        and isinstance(origins, list)
+        and any(isinstance(origin, dict) and origin.get("via") == "clear" for origin in origins)
+    )
+
+
+def _opening(handle: IO[bytes], session: str) -> _Opening | None:
     """Where a main transcript's `session.started` is taken from, as the record's byte offset and
-    `cwd`: the first record with one in the first `HEAD` lines, else the first record. None when
-    the file is still too short to tell. It depends on the file alone, not on how it is read."""
+    `cwd`: the first record with one in the first `HEAD` lines, else the first record. Then the
+    session's origin, from the records up to there. None when the file is still too short to tell.
+    It depends on the file alone, not on how it is read."""
     first: int | None = None
+    origin = "new"
     lines = 0
     for start, _, record in islice(_lines(handle, 0), HEAD):
         lines += 1
         if record is None:
             continue
+        if _continues(record, session):
+            origin = "resumed"
         if (cwd := _text(record.get("cwd"))) is not None:
-            return start, cwd
+            return start, cwd, origin
         if first is None:
             first = start
     # `first` is None when all `HEAD` lines are unreadable: that session never gets a start.
-    return (first, None) if lines == HEAD else None
+    return (first, None, origin) if lines == HEAD else None
 
 
 def _held_record(handle: IO[bytes], offset: int) -> bool:
@@ -320,13 +339,13 @@ def _held_record(handle: IO[bytes], offset: int) -> bool:
     return False
 
 
-def _session_fact(cwd: str | None) -> _Fact:
+def _session_fact(cwd: str | None, origin: str) -> _Fact:
     """`session.started`. Its record key is fixed, so its id does not depend on which record it
     was taken from."""
     attrs: dict[str, object] = {
         # Splits on both separators, so no Windows or UNC path is sent whole.
         "vigil.project": PureWindowsPath(cwd or "").name or None,
-        "vigil.session.origin": "new",
+        "vigil.session.origin": origin,
         "vigil.run.kind": "main",
     }
     return "session.started", "started", attrs
@@ -485,12 +504,12 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
     end = offset
     with source.path.open("rb") as handle:
         modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC)
-        opening: tuple[int | None, str | None] | None = None
+        opening: _Opening | None = None
         agent_started = True
         if source.kind != "main":
             agent_started = offset > 0 and _held_record(handle, offset)
         elif offset == 0:
-            opening = _opening(handle)
+            opening = _opening(handle, source.session)
             if opening is None:
                 return Parsed([], 0, drift)
         for start, line_end, record in _lines(handle, offset):
@@ -508,7 +527,7 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
                 facts.append(_agent_fact(source))
                 agent_started = True
             elif opening is not None and start == opening[0]:
-                facts.append(_session_fact(opening[1]))
+                facts.append(_session_fact(*opening[1:]))
             if not _is_copy(source, record):
                 facts += _record_facts(record, counted, drift)
             events += [

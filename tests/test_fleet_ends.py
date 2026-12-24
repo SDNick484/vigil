@@ -467,6 +467,28 @@ def test_clear_ends_the_old_session_and_starts_a_new_one(
     assert drawn["s2"].end is None and drawn["s2"].segments[-1].state == "running"
 
 
+@pytest.mark.parametrize(
+    ("via", "session", "origin"),
+    [("clear", "s2", "resumed"), ("compact", "s2", "new"), ("clear", "s1", "new")],
+)
+def test_the_origin_of_a_session_started_by_clear(
+    fleet_db: sqlite3.Connection, claude_home: Path, via: str, session: str, origin: str
+) -> None:
+    """The record counts when it is about this session, and not one copied from another."""
+    path = install_one_transcript(claude_home, lines=2, session="s2")
+    record = {
+        "type": "derived-from",
+        "v": 1,
+        "sessionId": session,
+        "sessions": [{"type": "claude_code_session", "id": SESSION, "via": via}],
+    }
+    path.write_text(json.dumps(record) + "\n" + path.read_text())
+    collect_files(fleet_db, claude_home, "desk")
+    query = "SELECT attrs FROM events WHERE name = 'session.started'"
+    (row,) = fleet_db.execute(query).fetchall()
+    assert json.loads(row["attrs"])["vigil.session.origin"] == origin
+
+
 def test_a_finished_agent_that_is_resumed_finishes_twice(
     stepped: Stepped, claude_home: Path
 ) -> None:
