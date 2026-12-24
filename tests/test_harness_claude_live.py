@@ -7,6 +7,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -592,3 +593,28 @@ def test_states_of_one_session_only_move_forward_in_time(behind: timedelta) -> N
 def test_a_second_failed_probe_leaves_the_recorded_time() -> None:
     recorded = {"s1": LiveRun("s1", "unknown", None, T0, None, 101)}
     assert advance(recorded, None, [], at=T0 + timedelta(seconds=5)) == recorded
+
+
+def test_the_file_of_a_process_that_is_gone_need_not_be_opened(
+    claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = claude_home / "sessions"
+    folder.mkdir()
+    for pid in (101, 102):
+        (folder / f"{pid}.json").write_text(json.dumps({"sessionId": f"s{pid}", "status": "busy"}))
+    opened: list[str] = []
+    load = live._load
+
+    def record(path: Path) -> tuple[dict[str, Any], float] | None:
+        opened.append(path.name)
+        return load(path)
+
+    monkeypatch.setattr(live, "_load", record)
+
+    def alive(pid: int, proc_start: int | None) -> bool:
+        return pid == 102
+
+    found = read_registry(claude_home, alive=alive, skip_gone=True)
+    assert found == read_registry(claude_home, alive=alive)
+    assert found is not None and list(found) == ["s102"]
+    assert opened == ["102.json", "101.json", "102.json"]

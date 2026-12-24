@@ -246,7 +246,7 @@ Your Claude Code sessions in `~/.claude` are untouched: vigil never writes there
 
 Start with `vigil doctor`. It checks, without changing anything, your Python version, where
 `vigil` and `claude` are and whether their folders are on `PATH`, that vigil can read the Claude
-home and write its index, that the config loads, whether a display and a terminal for Resume are
+home and write its index, how the service notices changed transcripts, that the config loads, whether a display and a terminal for Resume are
 available, whether the port is free or already answered by vigil, and whether an autostart entry
 or user service is installed and points at a file that exists. With a fleet store, it also checks
 [its size](#what-is-kept-and-for-how-long) and what waits to be sent. It prints one line per check
@@ -534,6 +534,13 @@ header themselves:
 
 While it runs, the service watches `~/.claude/projects` and indexes changed transcripts within a
 second or two, with a full rescan every 10 minutes as a safety net.
+
+Under WSL2, a Claude home on a Windows drive (under `/mnt/c`, or a `~/.claude` that links there)
+gets no file change notifications. vigil sees that from the type of the mount (`9p`), and polls
+instead: about twice a second it reads the list of running sessions and looks at their transcripts
+only, and it rescans everything every 5 minutes. A transcript of a session that is not in that list
+is therefore indexed within 5 minutes rather than at once. The mode is chosen when the service
+starts, and `vigil doctor` says which one it is and why.
 
 ## Session reviews
 

@@ -27,6 +27,8 @@ All notable changes to this project are recorded here, in the style of
 - What a live session is waiting for is read from `waitingFor` in Claude Code's registry file, so a menu you opened no longer shows as waiting on you.
 - Fleet events: an agent type that is not a plain identifier is labeled with its ASCII letters and digits, or `custom-<hash>` when it has none or holds a path separator, and such a tool name is labeled `custom-<hash>`, instead of having no label.
 - The session record that the API serves, a machine pushes, and a hub and a peer read has one definition (`vigil.wire`); the wire format is the same, and a hub takes a snapshot with a `status` it does not know as `unknown` instead of refusing it.
+- On a Claude home on a Windows drive under WSL2, the service polls only the running sessions instead of the whole tree, and `vigil doctor` says which mode it is in (#125).
+- The live view reads a very large transcript a few megabytes at a time, so its first read no longer holds up what running sessions are doing (#125).
 
 ## [0.2.0] - 2026-12-21
 

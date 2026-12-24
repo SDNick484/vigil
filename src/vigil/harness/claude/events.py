@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import zlib
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -95,6 +96,8 @@ _AGENT_FILES = (("agent-*.jsonl", "subagent"), ("workflows/wf_*/agent-*.jsonl", 
 _IDENT = Ident()
 _TYPE_NAME = Ident(100)
 """A record type that drift may name: with its prefix it is still an identifier."""
+_MARK_BYTES = 4096
+"""How many bytes before the offset of a partly read file identify what was read."""
 
 type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
@@ -137,6 +140,10 @@ class Parsed:
     `missing_field:<record>.<field>`, `bad_line`, or `bad_id`."""
     versioned: Counter[tuple[str | None, str]] = field(default_factory=Counter)
     """The same counts by the Claude Code version that wrote the record, and name."""
+    more: bool = False
+    """Whether the read stopped at its limit, before the last complete line."""
+    mark: int = 0
+    """When `more`, the `read_mark` of the file up to `offset`."""
 
 
 def _utf8(text: str) -> str:
@@ -550,10 +557,32 @@ def _record_event(
     )
 
 
+def _mark(handle: IO[bytes], offset: int) -> int:
+    start = max(0, offset - _MARK_BYTES)
+    handle.seek(start)
+    return zlib.crc32(handle.read(offset - start))
+
+
+def read_mark(path: Path, offset: int) -> int:
+    """A checksum of what ends at byte `offset` of `path`. It tells whether a file read up to there
+    still holds what was read, or was replaced."""
+    with path.open("rb") as handle:
+        return _mark(handle, offset)
+
+
 def parse_source(
-    source: SourceFile, offset: int, *, machine: str, home: str | None = None
+    source: SourceFile,
+    offset: int,
+    *,
+    machine: str,
+    home: str | None = None,
+    limit: int | None = None,
 ) -> Parsed:
     """The events in the complete lines of `source` from byte `offset`.
+
+    With `limit`, the read stops before the line that would take it past that many bytes, and says
+    so (`Parsed.more`): reading from the offset returned gives the rest. At least one line is read,
+    and a read from 0 goes on to the line `session.started` is taken from.
 
     A main transcript read from 0 that is too short to say where it started (`_opening`) is left
     unread: no events and offset 0, so the next pass reads the same bytes again. A read from
@@ -566,6 +595,8 @@ def parse_source(
     counted: set[str] = set()
     last: datetime | None = None
     end = offset
+    more = False
+    mark = 0
     with source.path.open("rb") as handle:
         modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC)
         opening: _Opening | None = None
@@ -577,6 +608,14 @@ def parse_source(
             if opening is None:
                 return Parsed([], 0, drift)
         for start, line_end, record in _lines(handle, offset):
+            if (
+                limit is not None
+                and end > offset
+                and line_end - offset > limit
+                and (opening is None or opening[0] is None or end > opening[0])
+            ):
+                more = True
+                break
             end = line_end
             if record is None:
                 drift["bad_line"] += 1
@@ -612,11 +651,13 @@ def parse_source(
                 )
                 for fact in facts
             ]
+        if more:
+            mark = _mark(handle, end)
     # What came before the first record that says a version is taken to be of that one.
     first = next((key for key, _ in versioned if key is not None), None)
     for unnamed in [key for key in versioned if key[0] is None]:
         versioned[first, unnamed[1]] += versioned.pop(unnamed)
-    return Parsed(events, end, drift, versioned)
+    return Parsed(events, end, drift, versioned, more, mark)
 
 
 def is_finished(source: SourceFile) -> bool:

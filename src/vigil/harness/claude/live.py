@@ -147,12 +147,17 @@ def read_registry(
     alive: Callable[[int, int | None], bool] = process_alive,
     previous: Mapping[str, LiveRun] | None = None,
     sleep: Callable[[float], None] = time.sleep,
+    skip_gone: bool = False,
 ) -> dict[str, LiveRun] | None:
     """The running sessions by session id: {} when there is no registry, None when it cannot be
     listed.
 
     A file that cannot be parsed, even on a second read, keeps its pid's run from `previous` while
-    that process is alive, so a torn read does not make a session look gone."""
+    that process is alive, so a torn read does not make a session look gone.
+
+    With `skip_gone`, the file of a pid that no process has is not opened at all. The result is the
+    same. Most files are left by processes long gone, and on a Windows drive under WSL2 opening
+    them costs more than all the rest of a pass."""
     folder = claude_home / "sessions"
     try:
         names = sorted(os.listdir(folder))
@@ -167,6 +172,8 @@ def read_registry(
         if match is None:
             continue
         pid = int(match[1])
+        if skip_gone and not alive(pid, None):
+            continue
         loaded = _load(folder / name)
         if loaded is None:
             sleep(_RETRY_AFTER)

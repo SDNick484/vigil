@@ -27,6 +27,7 @@ from vigil.config import Config, ConfigError, load_config
 from vigil.fleet.outbox import HUB
 from vigil.harness.claude import events as claude_events
 from vigil.index.db import to_db
+from vigil.mounts import library_polls, watch_mode
 from vigil.paths import config_home
 from vigil.terminal import is_wsl, terminal_argv
 
@@ -204,6 +205,23 @@ def _drift(claude_home: Path, env: Mapping[str, str]) -> Check:
         "vigil still works, and may miss what this version writes differently. Report the names "
         "above, or record a fixture for this version (see Format drift in the README).",
     )
+
+
+def _watcher(config: Config, env: Mapping[str, str]) -> list[Check]:
+    """How the service notices changed transcripts, and why. A hub has no watcher."""
+    if config.mode == "hub":
+        return []
+    mode = watch_mode(config.claude_home)
+    if mode.narrow:
+        how = "the watcher polls the running sessions, and scans everything every few minutes"
+    elif library_polls(env):
+        how = (
+            "the watcher's library polls the whole projects folder, as it does under WSL2 unless "
+            "WATCHFILES_FORCE_POLLING=false is set for the service"
+        )
+    else:
+        how = "the watcher waits for file change notifications"
+    return [Check("watcher", "ok", f"{how}: {mode.reason}")]
 
 
 def _writable_target(path: Path) -> Path:
@@ -508,6 +526,7 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     checks.append(
         _drift(settings.claude_home, env) if config is not None else _not_checked("drift")
     )
+    checks += _watcher(settings, env) if config is not None else []
     checks.append(_index())
     checks.append(config_check)
     checks += _display_and_terminal(settings, env, note)
