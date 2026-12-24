@@ -29,6 +29,7 @@ from vigil.web import (
     analysis_pages,
     api,
     auth,
+    fleet,
     healthz,
     hub_pages,
     ingest,
@@ -52,6 +53,7 @@ ROUTERS: list[APIRouter] = [
     analysis_pages.router,
     start_pages.router,
     healthz.router,
+    fleet.router,
 ]
 
 

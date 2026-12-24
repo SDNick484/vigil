@@ -8,6 +8,10 @@ import sys
 
 from vigil.config import Config
 
+STOP_WITHIN = 3
+"""Seconds that open requests get to finish when the service stops. A live page's stream
+(`vigil.web.fleet`) never does, and would keep the service from stopping."""
+
 
 def _port(value: str) -> int:
     port = int(value)
@@ -57,7 +61,14 @@ class ServeCommand:
         drop_start_queries()
         # proxy_headers=False: the guard decides who is local from the address the connection
         # really comes from, so uvicorn must not replace it with one from X-Forwarded-For.
-        uvicorn.run(app, host=host, port=port, log_level="info", proxy_headers=False)
+        uvicorn.run(
+            app,
+            host=host,
+            port=port,
+            log_level="info",
+            proxy_headers=False,
+            timeout_graceful_shutdown=STOP_WITHIN,
+        )
         return 0
 
 

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+{# Not an extension of base.html: that one has inline script, which this page's policy refuses. #}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Live - vigil</title>
+  <link rel="stylesheet" href="/static/vigil.css">
+  <link rel="stylesheet" href="/static/fleet/live.css">
+  <script type="module" src="/static/fleet/live.js"></script>
+</head>
+<body class="live">
+  <header>
+    <a class="brand" href="/">vigil</a>
+    <nav>
+      <a href="/">Sessions</a>
+      {% if request.app.state.vigil.config.mode != "hub" %}<a href="/usage">Usage</a>{% endif %}
+      <a href="/live" aria-current="page">Live</a>
+    </nav>
+  </header>
+  <main>
+    <h1 id="summary">Live</h1>
+    <p id="notice" role="status"><noscript>This page needs JavaScript.</noscript></p>
+    <div id="panel" hidden>
+      <svg id="art" role="img" aria-labelledby="summary"></svg>
+      <p id="empty" hidden>No agent activity in the last 3 hours.</p>
+    </div>
+    <div class="unseen">
+      <table>
+        <caption>Agents and their states</caption>
+        <thead><tr><th>Machine</th><th>Agent</th><th>Started by</th><th>State</th><th>Since</th><th>Before that</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </div>
+    <ul id="key" aria-label="Key" hidden></ul>
+  </main>
+</body>
+</html>

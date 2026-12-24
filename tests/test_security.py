@@ -296,6 +296,16 @@ def test_serve_binds_loopback_on_the_configured_port(
     assert [(run["host"], run["port"]) for run in runs] == expected
 
 
+def test_serve_stops_while_a_live_page_is_open(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runs: list[dict[str, Any]] = []
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kwargs: runs.append(kwargs))
+    assert cli.main(["serve"]) == 0
+    # The page's stream never ends by itself, and uvicorn waits without limit unless told.
+    assert 0 < runs[0]["timeout_graceful_shutdown"] <= 5
+
+
 READ = Grant("read")
 PUSH_LAPTOP = Grant("push", "laptop")
 
