@@ -1,7 +1,7 @@
 """The fleet event (`docs/design.md`, section 6): the type, the names, the attribute allow-list,
-stable ids and the wire format.
+stable ids, and the wire format.
 
-Events carry names, ids, counts, kinds and times only, never content. The two sides hold to that
+Events carry names, ids, counts, kinds, and times only, never content. The two sides hold to that
 differently: a collector drops what `ATTRS` does not allow (`clean_attrs`), and a hub refuses the
 whole event (`parse_event`)."""
 
@@ -92,7 +92,7 @@ class Name:
 
 @dataclass(frozen=True, slots=True)
 class Ident:
-    """An id, or the name of a tool or agent: ASCII letters, digits, `_`, `.`, `:` and `-`,
+    """An id, or the name of a tool or agent: ASCII letters, digits, `_`, `.`, `:`, and `-`,
     starting with a letter or digit. No space or path fits."""
 
     max_len: int = 120

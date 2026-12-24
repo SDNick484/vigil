@@ -52,7 +52,7 @@ table, whether the grant covers the method and path (403 naming the scope needed
 `/healthz`, as above, needs none):
 
 - `read`: GET and HEAD on `/api/v1/*` only.
-- `push`: `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat` and
+- `push`: `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and
   `POST /ingest/{name}/events` for its own `name` only.
 - `full`: everything else vigil's pages can do; not ingest.
 
@@ -408,7 +408,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
     """None when `grant` covers `method` on `path`, else a 403 naming the scope needed:
 
     - Ingest (anything under `/ingest/`) is only ever `PUT /ingest/{name}/sessions`,
-      `POST /ingest/{name}/heartbeat` and `POST /ingest/{name}/events` with a `push` grant bound
+      `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` with a `push` grant bound
       to `name`; `full` does not cover it either.
     - `full` covers everything else.
     - `read` covers GET and HEAD under `/api/v1/` only.

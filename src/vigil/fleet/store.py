@@ -1,7 +1,7 @@
 """The fleet store, `fleet.db` (`vigil.paths.fleet_path`): the same schema on a collector and a hub.
 
 It holds the events, one `runs` row derived from them for each agent run, a hub's cursor into each
-machine's events and a collector's offset into each source. An event is stored once per
+machine's events, and a collector's offset into each source. An event is stored once per
 `(machine, id)`, and a run comes out the same whatever order its events arrive in, except that of
 two states with the same time it keeps the last to arrive. Every function that writes commits
 before it returns."""

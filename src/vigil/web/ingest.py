@@ -236,7 +236,7 @@ async def post_events(request: Request, name: str) -> JSONResponse:
     "first_seq": <int>, "events": [...]}`, at most 500, none to only ask for the cursor. Answers
     `{"ok": true, "acked": <int>, "dropped": <int>}`: the last event the hub holds without a gap
     before it, and how many of these it left out as malformed (`acked` counts those too).
-    Otherwise `{"ok": false, "reason": "..."}` with 403, 413, 422 (nothing was stored) or 500."""
+    Otherwise `{"ok": false, "reason": "..."}` with 403, 413, 422 (nothing was stored), or 500."""
     store = _store(request, name)
     if isinstance(store, JSONResponse):
         return store

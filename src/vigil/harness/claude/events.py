@@ -88,7 +88,7 @@ _IDENT = Ident()
 
 type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
-"""An event a record holds: its name, its record key (None for the record's own) and its
+"""An event a record holds: its name, its record key (None for the record's own), and its
 attributes before cleaning."""
 
 

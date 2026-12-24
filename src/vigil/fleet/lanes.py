@@ -1,6 +1,6 @@
-"""Lays runs and their state changes out as the lanes, segments and links the live page draws.
+"""Lays runs and their state changes out as the lanes, segments, and links the live page draws.
 
-Pure: no I/O, no clock and no database. Every time in the result is clamped into the window, so a
+Pure: no I/O, no clock, and no database. Every time in the result is clamped into the window, so a
 machine whose clock is wrong cannot draw outside it."""
 
 import dataclasses
