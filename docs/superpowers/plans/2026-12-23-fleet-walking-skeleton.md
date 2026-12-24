@@ -362,28 +362,30 @@ class Parsed:
 
 
 def discover(claude_home: Path) -> list[SourceFile]: ...
+def discover_session(claude_home: Path, project_dir: Path, session: str) -> list[SourceFile]: ...
 def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed: ...
 def finish_event(source: SourceFile, *, machine: str, at: datetime) -> Event: ...
 def tool_kind(name: str) -> str: ...
 ```
 
-- `discover` returns main transcripts (`projects/*/*.jsonl`, skipping names that start with `.`), subagents (`projects/*/<session>/subagents/agent-*.jsonl`), and workflow agents (`.../subagents/workflows/wf_*/agent-*.jsonl`), reading each `agent-*.meta.json` beside its transcript: `agentType`, `model`, `spawnDepth` (default 1), `parentAgentId`, and `finished`. A subagent's `parent_run` is `parentAgentId` when present, else the session id. A missing or unreadable meta file gives a subagent with no label.
+- `discover` returns main transcripts (`projects/*/*.jsonl`, skipping names that start with `.`), subagents (`projects/*/<session>/subagents/agent-*.jsonl`), and workflow agents (`.../subagents/workflows/wf_*/agent-*.jsonl`), reading each `agent-*.meta.json` beside its transcript: `agentType`, `model`, `spawnDepth` (default 1), `parentAgentId`, and `finished`. A subagent's `parent_run` is `parentAgentId` when present, else the session id. A missing or unreadable meta file gives a subagent with no label. `discover_session` returns the sources of one session (its main transcript and the agent files under `<project_dir>/<session>/subagents/`), and `discover` is built on it.
 - `parse_source` reads complete lines from `offset` (a line without `\n` at the end is not consumed), with no cap on line length, and emits:
 
 | Record | Event | Attributes |
 | --- | --- | --- |
 | First record of a main file at offset 0 | `session.started` | `vigil.project` (last component of the record's `cwd`), `vigil.session.origin` = `new`, `vigil.run.kind` = `main` |
 | First record of a subagent file at offset 0 | `agent.started` | `gen_ai.agent.name`, `gen_ai.request.model`, `vigil.agent.depth`, `vigil.run.kind` |
-| `assistant`, first time a `message.id` is seen in this read, with `usage` | `usage.recorded` (record key: the message id) | the four token counts, mapped from Claude Code's keys |
+| `assistant`, first time a `message.id` is seen in this read, with `usage`, and `message.model` is not `<synthetic>` | `usage.recorded` (record key: the message id) | the four token counts, mapped from Claude Code's keys |
 | `assistant`, each `tool_use` block | `tool.started` (record key: the block's `id`) | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `vigil.tool.kind` |
-| `user`, each `tool_result` block | `tool.finished` (record key: `tool_use_id`) | `gen_ai.tool.call.id`, `vigil.tool.status` (`failed` when `is_error`, else `completed`) |
+| `user`, each `tool_result` block | `tool.finished` (record key: `tool_use_id`) | `gen_ai.tool.call.id`, `vigil.tool.status` (`cancelled` when the record has `toolDenialKind` and the allow-list has that value, else `failed` when `is_error`, else `completed`) |
 | `system` with subtype `turn_duration` | `turn.finished` | `vigil.duration_ms`, `vigil.pending_background` |
 | `system` with subtype `compact_boundary` | `context.compacted` | none |
 
+- **Forks (spike A).** A forked session's file starts with copies of its source's records. An `assistant` record whose `requestSessionId` is present and differs from the file's session id is a copy: it emits nothing. Copied `user` records are not marked, so the ids of `usage.recorded`, `tool.started`, and `tool.finished` use the empty string as their source key and the message id or call id as their record key: the same call seen in two files is one event, and the store keeps the first. Every other event uses `SourceFile.key` as its source key. What remains: a copied tool result whose original file is gone is counted for the fork.
 - Every event's `harness_version` is the record's `version`, `source` is `transcript`, and the time is the record's `timestamp`; a record with none takes the last timestamp seen in this read, or the file's modification time if there is none yet. The record key is the record's `uuid`, or `"@<byte offset>"` when it has none.
 - A tool name starting with `mcp__` is sent as `mcp__<n>` where `<n>` is the first 8 hex digits of SHA-256 of the full name, so server names never leave the machine. Built-in names are sent as they are.
 - `tool_kind`: `Read`, `NotebookRead` are `read`; `Edit`, `Write`, `NotebookEdit` are `edit`; `Bash` is `execute`; `Grep`, `Glob`, `ToolSearch` are `search`; `WebFetch`, `WebSearch` are `fetch`; `Agent`, `Task`, `Workflow` are `agent`; everything else is `other`.
-- `drift` counts `unknown_record:<type>` for a record `type` outside the set the audit lists (`user`, `assistant`, `system`, `custom-title`, `attachment`, `permission-mode`, `pr-link`, `cost-state`, `summary`, `queue-operation`, `file-history-snapshot`), and `bad_line` for a complete line that is not a JSON object. Drift is by name only.
+- `drift` counts `unknown_record:<type>` for a record `type` outside the set the audit lists (`user`, `assistant`, `system`, `custom-title`, `attachment`, `permission-mode`, `pr-link`, `cost-state`, `summary`, `queue-operation`, `file-history-snapshot`, `declined-call`), and `bad_line` for a complete line that is not a JSON object. Drift is by name only.
 - `finish_event` is `agent.finished` with source `meta` and record key `"finished"`.
 
 - [ ] **Step 1: Write the failing tests**
@@ -468,13 +470,77 @@ def test_mcp_tool_names_are_hashed(tmp_path):
     assert re.fullmatch(r"mcp__[0-9a-f]{8}", tool.attrs["gen_ai.tool.name"])
 
 
+def test_a_forks_copies_emit_nothing_and_a_shared_call_has_one_id(tmp_path):
+    original = handmade_source(
+        tmp_path / "a",
+        session="s-orig",
+        lines=[
+            assistant_record(
+                uuid="u1",
+                message_id="m1",
+                tool_use=("t1", "Read"),
+                usage={"input_tokens": 5, "output_tokens": 7},
+            ),
+            tool_result_record(uuid="u2", call_id="t1"),
+        ],
+    )
+    fork = handmade_source(
+        tmp_path / "b",
+        session="s-fork",
+        lines=[
+            assistant_record(
+                uuid="u1",
+                message_id="m1",
+                tool_use=("t1", "Read"),
+                usage={"input_tokens": 5, "output_tokens": 7},
+                request_session="s-orig",
+            ),
+            tool_result_record(uuid="u2", call_id="t1"),
+            assistant_record(uuid="u3", message_id="m2", tool_use=("t2", "Grep")),
+        ],
+    )
+    first = parse_source(original, 0, machine="desk").events
+    second = parse_source(fork, 0, machine="desk").events
+    assert [e.attrs.get("gen_ai.tool.call.id") for e in second if e.name == "tool.started"] == [
+        "t2"
+    ]
+    assert not [e for e in second if e.name == "usage.recorded"]
+    finished = {e.id for e in first if e.name == "tool.finished"}
+    assert finished == {e.id for e in second if e.name == "tool.finished"}
+
+
+def test_synthetic_messages_record_no_usage(tmp_path):
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            assistant_record(
+                uuid="u1",
+                message_id="m1",
+                model="<synthetic>",
+                usage={"input_tokens": 0, "output_tokens": 0},
+            )
+        ],
+    )
+    assert not [
+        e for e in parse_source(source, 0, machine="desk").events if e.name == "usage.recorded"
+    ]
+
+
+def test_discover_session_finds_one_sessions_files(claude_home):
+    project = install_fixture_transcripts(claude_home)
+    session = "7bf4d32d-3526-48a2-9532-46c8ec375e87"
+    sources = discover_session(claude_home, project, session)
+    assert sorted(s.kind for s in sources) == ["main", "subagent"]
+    assert discover_session(claude_home, project, "no-such-session") == []
+
+
 def test_unknown_record_types_are_counted_by_name(tmp_path):
     source = handmade_source(tmp_path, lines=['{"type":"brand-new","uuid":"u9"}', "not json"])
     drift = parse_source(source, 0, machine="desk").drift
     assert drift == Counter({"unknown_record:brand-new": 1, "bad_line": 1})
 ```
 
-The helpers `handmade_source`, `assistant_record`, and `read_in_two_parts` live in the test module. The golden file is written by running the test module with the environment variable `VIGIL_UPDATE_GOLDEN=1`; the test then writes instead of comparing, and the result is reviewed by hand before it is committed.
+The helpers `handmade_source`, `assistant_record`, `tool_result_record`, and `read_in_two_parts` live in the test module. `install_fixture_transcripts` returns the project folder it wrote (check its real return value, and find the folder another way if it differs). The golden file is written by running the test module with the environment variable `VIGIL_UPDATE_GOLDEN=1`; the test then writes instead of comparing, and the result is reviewed by hand before it is committed.
 
 - [ ] **Step 2: Run** `pytest tests/test_harness_claude_events.py -q`. Expected: import error.
 - [ ] **Step 3: Implement** `events.py`.
@@ -502,10 +568,14 @@ class LiveRun:
     waiting_on: str | None
     at: datetime  # statusUpdatedAt, or the file's modification time
     version: str | None
+    pid: int = 0
 
 
 def read_registry(
-    claude_home: Path, *, alive: Callable[[int, int | None], bool] = process_alive
+    claude_home: Path,
+    *,
+    alive: Callable[[int, int | None], bool] = process_alive,
+    previous: Mapping[str, LiveRun] | None = None,
 ) -> dict[str, LiveRun] | None: ...
 def state_events(
     before: Mapping[str, LiveRun] | None,
@@ -517,8 +587,8 @@ def state_events(
 def process_alive(pid: int, proc_start: int | None) -> bool: ...
 ```
 
-- `read_registry` reads `<claude_home>/sessions/*.json`. It returns `None` when the folder cannot be listed, and `{}` when it is missing or empty. A file that cannot be parsed is read once more after 50 ms, then skipped. A file whose process is not alive (`alive(pid, procStart)`) is skipped.
-- `status` maps `busy` to `running`, `idle` to `idle`, `waiting` to `requires_action`, and anything else to `unknown`. `waitingFor` maps `permission prompt`, `sandbox request`, and `worker request` to `permission`; `input needed` and `dialog open` to `question`; anything else to `other`; absent to `None`.
+- `read_registry` reads `<claude_home>/sessions/*.json`. It returns `None` when the folder cannot be listed, and `{}` when it is missing or empty. A file that cannot be parsed is read once more after 50 ms; if it still cannot be parsed, the run in `previous` with the same pid (the file's name) is carried over unchanged, and the file is skipped only when there is none. Torn reads are normal (spike A saw 10 in 221 state changes), and a skipped session would wrongly read as gone. A file whose process is not alive (`alive(pid, procStart)`) is skipped.
+- `status` maps `busy` to `running`, `idle` to `idle`, `shell` to `idle` (the turn is over and a background shell is still running), `waiting` to `requires_action`, and anything else to `unknown`. `waitingFor` maps `permission prompt`, `sandbox request`, and `worker request` to `permission`; `input needed` to `question`; anything else to `other` (including `dialog open`, which a person causes by opening a menu); absent to `None`. Verified against Claude Code 2.1.355 in spike A, except `sandbox request` and `worker request`, which are UNVERIFIED.
 - `process_alive` checks `/proc/<pid>` exists and, when `proc_start` is given, that field 22 of `/proc/<pid>/stat` equals it.
 - `state_events` emits `session.state_changed` (source `registry`, record key `"<state>@<at ISO>"`) for each session that is new or whose state or `waiting_on` changed. For a session in `before` and not in `now`, it emits state `idle` with source `inferred` at `at`. When `now` is `None` (the probe failed), it emits state `unknown` with source `inferred` for every session in `before`, and nothing else.
 
@@ -544,8 +614,25 @@ def test_a_dead_process_is_not_reported(claude_home):
 
 
 def test_an_unknown_status_is_unknown_not_idle(claude_home):
-    write_registry(claude_home, pid=101, sessionId="s1", status="shell")
+    write_registry(claude_home, pid=101, sessionId="s1", status="brand-new-status")
     assert read_registry(claude_home, alive=lambda pid, start: True)["s1"].state == "unknown"
+
+
+def test_shell_is_idle_and_a_persons_own_dialog_is_other(claude_home):
+    write_registry(claude_home, pid=101, sessionId="s1", status="shell")
+    write_registry(claude_home, pid=102, sessionId="s2", status="waiting", waitingFor="dialog open")
+    runs = read_registry(claude_home, alive=lambda pid, start: True)
+    assert runs["s1"].state == "idle"
+    assert (runs["s2"].state, runs["s2"].waiting_on) == ("requires_action", "other")
+
+
+def test_a_torn_file_keeps_the_last_good_value(claude_home):
+    write_registry(claude_home, pid=101, sessionId="s1", status="busy")
+    good = read_registry(claude_home, alive=lambda pid, start: True)
+    (claude_home / "sessions" / "101.json").write_text('{"pid": 101, "sessi')
+    again = read_registry(claude_home, alive=lambda pid, start: True, previous=good)
+    assert again == good
+    assert read_registry(claude_home, alive=lambda pid, start: True) == {}
 
 
 def test_an_unlistable_folder_is_none(tmp_path):
@@ -590,7 +677,7 @@ def test_only_changes_emit_events():
 - Test: `tests/test_fleet_collector.py`, plus one config test beside the existing config tests
 
 **Interfaces:**
-- Consumes: `discover`, `parse_source`, `finish_event` (Task 3); `read_registry`, `state_events`, `LiveRun` (Task 4); `append`, `get_source`, `set_source`, `last_seq` (Task 2).
+- Consumes: `discover`, `discover_session`, `SourceFile`, `parse_source`, `finish_event` (Task 3); `read_registry`, `state_events`, `LiveRun` (Task 4); `append`, `get_source`, `set_source`, `last_seq` (Task 2).
 - Produces:
 
 ```python
@@ -611,7 +698,16 @@ class CollectStats:
     drift: Counter[str]
 
 
-def collect_files(conn: sqlite3.Connection, claude_home: Path, machine: str) -> CollectStats: ...
+def collect_files(
+    conn: sqlite3.Connection,
+    claude_home: Path,
+    machine: str,
+    sources: Sequence[SourceFile] | None = None,
+) -> CollectStats: ...
+def session_folders(sources: Iterable[SourceFile]) -> dict[str, Path]: ...
+def live_sources(
+    claude_home: Path, folders: Mapping[str, Path], sessions: Iterable[str]
+) -> tuple[list[SourceFile], set[str]]: ...
 def collect_live(
     conn: sqlite3.Connection,
     claude_home: Path,
@@ -627,13 +723,15 @@ async def run(
     feed: FleetFeed,
     scanned: asyncio.Event,
     *,
-    live_every: float = 1.0,
+    live_every: float = 0.5,
+    sweep_every: float = 300.0,
 ) -> None: ...
 ```
 
-- `collect_files` reads every source whose size or modification time differs from `get_source`. If the stored offset is beyond the file's size, it starts again from 0. It appends the events, stores the new offset, and appends `finish_event` for a subagent whose meta says `finished` (the stable id makes that idempotent). A file that cannot be read is logged by name and skipped.
+- `collect_files` reads the given sources, or `discover(claude_home)` when `sources` is `None`. It reads every source whose size or modification time differs from `get_source`. If the stored offset is beyond the file's size, it starts again from 0. It appends the events, stores the new offset, and appends `finish_event` for a subagent whose meta says `finished`, timed at the subagent transcript's modification time (the stable id makes that idempotent, and meta files hold no times). A file that cannot be read is logged by name and skipped.
 - `collect_live` reads the registry, appends `state_events(before, now, ...)`, and returns the new map and the number of new events.
-- `run` calls `collect_files` once at start and whenever `scanned` is set, calls `collect_live` every `live_every` seconds, runs both in threads, publishes `last_seq` to the feed when anything was new, and logs and continues on any exception. It stops only when cancelled.
+- `session_folders` maps each main source's session id to its project folder. `live_sources` returns `discover_session` for each given session whose folder is known, and the set of sessions whose folder is not.
+- `run` polls, because file watching is silent when the Claude home is on a Windows drive under WSL2 (spike A measured no inotify events there). It does a full sweep (`collect_files` over `discover`) at start, whenever `scanned` is set, and every `sweep_every` seconds. Every `live_every` seconds it calls `collect_live`, then `collect_files` over `live_sources` for the sessions the registry shows. A live session with no known folder causes a sweep, at most once in 5 seconds. Everything that touches files or the store runs in a thread. It passes the last registry reading to `read_registry` as `previous`, publishes `last_seq` to the feed when anything was new, and logs and continues on any exception. It stops only when cancelled.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -672,6 +770,21 @@ def test_a_finished_subagent_gets_one_finish_event(fleet_db, claude_home):
         "SELECT COUNT(*) FROM events WHERE name = 'agent.finished'"
     ).fetchone()[0]
     assert finished == 1
+
+
+def test_live_sources_cover_known_sessions_and_name_unknown_ones(claude_home):
+    install_fixture_transcripts(claude_home)
+    folders = session_folders(discover(claude_home))
+    session = "7bf4d32d-3526-48a2-9532-46c8ec375e87"
+    sources, missing = live_sources(claude_home, folders, [session, "not-seen-yet"])
+    assert sorted(s.kind for s in sources) == ["main", "subagent"] and missing == {"not-seen-yet"}
+
+
+def test_reading_only_given_sources_leaves_the_rest(fleet_db, claude_home):
+    install_fixture_transcripts(claude_home)
+    one = [s for s in discover(claude_home) if s.kind == "main"][:1]
+    assert collect_files(fleet_db, claude_home, "desk", one).files_read == 1
+    assert collect_files(fleet_db, claude_home, "desk").files_read > 1
 
 
 async def test_feed_wakes_a_waiter_and_times_out():
