@@ -572,3 +572,38 @@ def analysis_home(claude_home: Path) -> Path:
     shutil.copytree(ANALYSIS_FIXTURES, folder, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     freeze_tree(claude_home)
     return folder
+
+
+# Fleet events (fleet walking skeleton, Task 1).
+from collections.abc import Mapping  # noqa: E402
+
+from vigil.fleet.events import AttrValue, Event, event_id  # noqa: E402
+
+
+def make_event(
+    *,
+    name: str = "tool.started",
+    attrs: Mapping[str, AttrValue] | None = None,
+    at: datetime = T0,
+    record: str = "r1",
+    run: str = "s1",
+    parent_run: str | None = None,
+    machine: str = "desk",
+    session: str = "s1",
+    source: str = "transcript",
+) -> Event:
+    """A placeholder fleet event from Claude Code 2.1.312. Its id comes from the machine, the
+    session and run, `record` and `name`, as an adapter's would."""
+    return Event(
+        id=event_id(machine, "claude-code", session + "/" + run, record, name),
+        name=name,
+        observed_at=at,
+        machine=machine,
+        harness="claude-code",
+        harness_version="2.1.312",
+        session=session,
+        run=run,
+        parent_run=parent_run,
+        source=source,
+        attrs=dict(attrs or {}),
+    )

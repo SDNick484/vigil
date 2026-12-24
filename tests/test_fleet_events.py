@@ -1,0 +1,172 @@
+"""The fleet event type, its attribute allow-list and its wire format (`vigil.fleet.events`)."""
+
+from datetime import timedelta, timezone
+from typing import Any
+
+import pytest
+
+from tests.conftest import T0, make_event
+from vigil.fleet.events import (
+    ATTRS,
+    EVENT_NAMES,
+    SEMCONV,
+    Choice,
+    Count,
+    EventError,
+    Flag,
+    Name,
+    clean_attrs,
+    event_id,
+    parse_event,
+    to_wire,
+)
+
+
+def test_event_id_is_stable_and_depends_on_every_part() -> None:
+    parts = ["desk", "claude-code", "f1", "r1", "tool.started"]
+    a = event_id(*parts)
+    assert a == event_id(*parts)
+    assert len(a) == 32 and int(a, 16) >= 0
+    for index in range(len(parts)):
+        changed = [*parts]
+        changed[index] += "x"
+        assert event_id(*changed) != a
+
+
+def test_the_names_and_attribute_keys_of_the_design() -> None:
+    assert len(EVENT_NAMES) == 16
+    assert {"session.started", "usage.recorded", "adapter.drift"} <= EVENT_NAMES
+    assert len(ATTRS) == 39
+    assert ATTRS["vigil.run.kind"] == Choice(frozenset({"main", "subagent", "workflow", "worker"}))
+    assert ATTRS["vigil.pending_background"] == Count()
+    assert ATTRS["gen_ai.tool.name"] == Name()
+
+
+def test_clean_attrs_keeps_only_listed_keys_with_valid_values() -> None:
+    kept = clean_attrs(
+        {
+            "gen_ai.tool.name": "Bash",
+            "vigil.tool.kind": "execute",
+            "gen_ai.usage.input_tokens": 12,
+            "command": "rm -rf /",  # not a listed key
+            "vigil.state": "sleeping",  # not a listed choice
+            "gen_ai.agent.name": "x" * 121,  # too long
+            "gen_ai.request.model": "a\nb",  # control character
+        }
+    )
+    assert kept == {
+        "gen_ai.tool.name": "Bash",
+        "vigil.tool.kind": "execute",
+        "gen_ai.usage.input_tokens": 12,
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "good", "bad"),
+    [
+        (Name(), ["", "x" * 120], ["x" * 121, "a\tb", "a\x7fb", "\ud800", 1, None, ["a"]]),
+        (Count(), [0, 2**53], [-1, 2**53 + 1, True, 1.0, "1"]),
+        (Flag(), [True, False], [0, 1, "true"]),
+        (Choice(frozenset({"a"})), ["a"], ["b", 1, ["a"]]),
+    ],
+)
+def test_attribute_kinds(
+    kind: Name | Count | Flag | Choice, good: list[Any], bad: list[Any]
+) -> None:
+    assert all(kind.accepts(value) for value in good)
+    assert not any(kind.accepts(value) for value in bad)
+
+
+def test_wire_round_trip() -> None:
+    event = make_event(attrs={"gen_ai.tool.name": "Read", "vigil.tool.kind": "read"})
+    assert parse_event(to_wire(event), event.machine) == event
+
+
+def test_the_wire_form() -> None:
+    event = make_event(run="a1", parent_run="s1")
+    assert to_wire(event) == {
+        "id": event.id,
+        "name": "tool.started",
+        "t": "2026-11-20T10:00:00+00:00",
+        "harness": "claude-code",
+        "harness_version": "2.1.312",
+        "session": "s1",
+        "run": "a1",
+        "parent_run": "s1",
+        "source": "transcript",
+        "semconv": SEMCONV,
+        "attrs": {},
+    }
+
+
+def test_time_is_sent_and_read_as_utc() -> None:
+    local = T0.astimezone(timezone(timedelta(hours=-8)))
+    assert to_wire(make_event(at=local))["t"] == "2026-11-20T10:00:00+00:00"
+    data = {**to_wire(make_event()), "t": "2026-11-20T02:00:00-08:00"}
+    assert parse_event(data, "desk").observed_at.isoformat() == "2026-11-20T10:00:00+00:00"
+
+
+def test_parse_event_takes_the_machine_from_the_caller() -> None:
+    data = {**to_wire(make_event()), "machine": "other"}
+    assert parse_event(data, "laptop").machine == "laptop"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"attrs": {"command": "ls"}},
+        {"attrs": {"gen_ai.tool.name": "x" * 121}},
+        {"attrs": {"gen_ai.tool.name": "a\x00b"}},
+        {"attrs": ["gen_ai.tool.name"]},
+        {"source": "guess"},
+        {"name": "Tool Started"},
+        {"name": "tool.started\n"},
+        {"name": "tool"},
+        {"id": "short"},
+        {"id": "g" * 32},
+        {"t": "yesterday"},
+        {"t": "2026-11-20T10:00:00"},  # no zone
+        {"t": "0001-01-01T00:00:00+01:00"},  # before year 1 in UTC
+        {"t": 1},
+        {"session": "x" * 201},
+        {"run": None},
+        {"harness": 1},
+        {"harness_version": "x" * 201},
+        {"parent_run": "a\ud800b"},
+        {"semconv": None},
+    ],
+)
+def test_parse_event_refuses(change: dict[str, Any]) -> None:
+    with pytest.raises(EventError):
+        parse_event({**to_wire(make_event()), **change}, "desk")
+
+
+@pytest.mark.parametrize("key", sorted(to_wire(make_event())))
+def test_parse_event_refuses_a_missing_field(key: str) -> None:
+    data = to_wire(make_event())
+    del data[key]
+    with pytest.raises(EventError):
+        parse_event(data, "desk")
+
+
+@pytest.mark.parametrize("data", [None, [], "event", 1])
+def test_parse_event_refuses_what_is_not_an_object(data: object) -> None:
+    with pytest.raises(EventError):
+        parse_event(data, "desk")
+
+
+def test_parse_event_errors_do_not_repeat_the_value() -> None:
+    data = {**to_wire(make_event()), "attrs": {"secret words": "more secret words"}}
+    with pytest.raises(EventError) as raised:
+        parse_event(data, "desk")
+    assert "secret" not in str(raised.value)
+
+
+def test_parse_event_accepts_null_harness_version_and_parent_run() -> None:
+    data = {**to_wire(make_event()), "harness_version": None, "parent_run": None}
+    assert parse_event(data, "desk").harness_version is None
+
+
+def test_parse_event_accepts_an_unknown_well_formed_name() -> None:
+    data = {**to_wire(make_event()), "name": "future.thing"}
+    assert parse_event(data, "desk").name == "future.thing"
