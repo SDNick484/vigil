@@ -2,6 +2,7 @@
 
 import json
 import os
+import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -10,7 +11,14 @@ import pytest
 
 from tests.conftest import T0, freeze_tree
 from vigil.fleet.events import event_id, parse_event, to_wire
-from vigil.harness.claude.live import LiveRun, process_alive, read_registry, state_events
+from vigil.fleet.store import append, runs_between
+from vigil.harness.claude.live import (
+    LiveRun,
+    after_failure,
+    process_alive,
+    read_registry,
+    state_events,
+)
 
 MS = 1_800_000_000_000
 
@@ -315,3 +323,73 @@ def test_two_reasons_at_one_time_are_two_events() -> None:
     (first,) = state_events(None, before, machine="desk", at=T0)
     (second,) = state_events(before, after, machine="desk", at=T0)
     assert first.id != second.id
+
+
+def test_a_failed_probe_is_reported_once() -> None:
+    before = {
+        "s1": LiveRun("s1", "unknown", None, T0, None),
+        "s2": LiveRun("s2", "idle", None, T0, None),
+    }
+    (event,) = state_events(before, None, machine="desk", at=T0)
+    assert event.session == "s2"
+
+
+def test_after_a_failure_every_session_is_unknown() -> None:
+    later = T0 + timedelta(seconds=5)
+    before = {"s1": LiveRun("s1", "requires_action", "question", T0, "2.1.355", 101)}
+    assert after_failure(before, later) == {
+        "s1": LiveRun("s1", "unknown", None, later, "2.1.355", 101)
+    }
+    assert after_failure(None, later) == {}
+
+
+def test_a_session_recovers_from_an_inferred_unknown(fleet_db: sqlite3.Connection) -> None:
+    running = {"s1": LiveRun("s1", "running", None, T0, None)}
+    failed, recovery = T0 + timedelta(seconds=5), T0 + timedelta(seconds=7)
+    (first,) = state_events({}, running, machine="desk", at=T0)
+    (unknown,) = state_events(running, None, machine="desk", at=failed)
+    recorded = after_failure(running, failed)
+    assert state_events(recorded, None, machine="desk", at=T0 + timedelta(seconds=6)) == []
+    (recovered,) = state_events(recorded, running, machine="desk", at=recovery)
+    assert (recovered.attrs, recovered.source, recovered.observed_at) == (
+        {"vigil.state": "running"},
+        "registry",
+        recovery,
+    )
+    assert recovered.id != first.id
+
+    for event in (first, unknown, recovered):
+        assert append(fleet_db, [event]) == 1
+    (row,) = runs_between(fleet_db, T0, recovery)
+    assert (row.state, row.state_source, row.state_at) == ("running", "registry", recovery)
+
+
+def test_a_change_with_an_unmoved_time_is_stamped_at_the_probe() -> None:
+    before = {"s1": LiveRun("s1", "running", None, T0, None)}
+    now = {"s1": LiveRun("s1", "idle", None, T0, None)}
+    probed = T0 + timedelta(seconds=3)
+    (event,) = state_events(before, now, machine="desk", at=probed)
+    assert (event.source, event.observed_at) == ("registry", probed)
+    assert event.id == event_id(
+        "desk",
+        "claude-code",
+        "registry/s1",
+        f"idle|@{probed.isoformat()}",
+        "session.state_changed",
+    )
+
+
+@pytest.mark.parametrize("living", [True, False])
+def test_a_carried_run_needs_a_living_process(claude_home: Path, living: bool) -> None:
+    write_registry(claude_home, pid=101, sessionId="s1", status="busy")
+    good = read(claude_home)
+    (claude_home / "sessions" / "101.json").write_text('{"pid": 101, "sessi')
+    seen: list[tuple[int, int | None]] = []
+
+    def probe(pid: int, proc_start: int | None) -> bool:
+        seen.append((pid, proc_start))
+        return living
+
+    runs = read_registry(claude_home, alive=probe, previous=good, sleep=lambda seconds: None)
+    assert runs == (good if living else {})
+    assert seen == [(101, None)]

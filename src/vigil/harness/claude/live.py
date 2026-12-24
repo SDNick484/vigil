@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -130,8 +130,8 @@ def read_registry(
     """The running sessions by session id: {} when there is no registry, None when it cannot be
     listed.
 
-    A file that cannot be parsed, even on a second read, keeps its pid's run from `previous`, so
-    a torn read does not make a session look gone."""
+    A file that cannot be parsed, even on a second read, keeps its pid's run from `previous` while
+    that process is alive, so a torn read does not make a session look gone."""
     folder = claude_home / "sessions"
     try:
         names = sorted(os.listdir(folder))
@@ -151,7 +151,10 @@ def read_registry(
             sleep(_RETRY_AFTER)
             loaded = _load(folder / name)
         if loaded is None:
+            # A process killed while writing leaves a file that never parses again.
             run = last.get(pid)
+            if run is not None and not alive(pid, None):
+                continue
         else:
             data, modified = loaded
             if not alive(pid, _proc_start(data.get("procStart"))):
@@ -198,8 +201,11 @@ def state_events(
 ) -> list[Event]:
     """The `session.state_changed` events that turn `before` into `now`.
 
-    `at` is the time of what is inferred: a session that is gone is idle, and after a failed probe
-    (`now` is None) every known session is unknown."""
+    `before` is what was last recorded for each session, each `at` the time of that event. The `at`
+    argument is the time of this probe. It stamps what is inferred (a session that is gone is idle,
+    and after a failed probe, where `now` is None, a session is unknown), and a change whose own
+    time is not later than the recorded one, so that a session can recover from an inferred state:
+    an event keyed on the old time could have an id the store already holds."""
     before = before or {}
 
     def inferred(run: LiveRun, state: str) -> Event:
@@ -214,22 +220,31 @@ def state_events(
         )
 
     if now is None:
-        return [inferred(run, "unknown") for run in before.values()]
+        return [inferred(run, "unknown") for run in before.values() if run.state != "unknown"]
     events: list[Event] = []
     for session, run in now.items():
         old = before.get(session)
         if old is not None and (old.state, old.waiting_on) == (run.state, run.waiting_on):
             continue
+        stamp = at if old is not None and run.at <= old.at else run.at
         events.append(
             _state_event(
                 run,
                 machine=machine,
                 state=run.state,
                 waiting_on=run.waiting_on,
-                record_key=f"{run.state}|{run.waiting_on or ''}@{run.at.isoformat()}",
-                at=run.at,
+                record_key=f"{run.state}|{run.waiting_on or ''}@{stamp.isoformat()}",
+                at=stamp,
                 source="registry",
             )
         )
     events += [inferred(run, "idle") for session, run in before.items() if session not in now]
     return events
+
+
+def after_failure(before: Mapping[str, LiveRun] | None, at: datetime) -> dict[str, LiveRun]:
+    """What is recorded for each session of `before` once a probe at `at` has failed."""
+    return {
+        session: replace(run, state="unknown", waiting_on=None, at=at)
+        for session, run in (before or {}).items()
+    }
