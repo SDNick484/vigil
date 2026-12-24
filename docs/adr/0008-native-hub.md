@@ -1,7 +1,7 @@
 # ADR 0008: The hub stays a native OpenRC service, not a container
 
-Status: Proposed (2026-12-23). **This differs from the brief, which asked for Docker on the
-always-on host.** The owner should confirm or overrule it.
+Status: Accepted (2026-12-23), with the design. This differs from the brief, which asked for Docker on
+the always-on host. The owner confirmed the native service.
 
 ## Context
 

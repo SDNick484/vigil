@@ -1,6 +1,6 @@
 # ADR 0010: Delegation runs from the CLI, in an isolated clone
 
-Status: Proposed (2026-12-23). Details depend on spike D.
+Status: Accepted (2026-12-23), with the design. Details depend on spike D.
 
 ## Context
 

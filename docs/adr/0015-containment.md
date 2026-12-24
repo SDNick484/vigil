@@ -1,6 +1,6 @@
 # ADR 0015: vigil contains a worker itself, and approves no command for an uncontained one
 
-Status: Proposed (2026-12-23). Raised by an independent review of the design. Untested until
+Status: Accepted (2026-12-23), with the design. Raised by an independent review of the design. Untested until
 spike D.
 
 ## Context

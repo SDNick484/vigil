@@ -1,6 +1,6 @@
 # vigil fleet: design
 
-Status: **proposed, awaiting the owner's approval.** Written 2026-12-23 against vigil `79d4e8c`
+Status: **approved by the owner on 2026-12-23.** Written 2026-12-23 against vigil `79d4e8c`
 (0.2.0), Claude Code 2.1.355, and Antigravity CLI 1.6.3. Evidence for every claim about a harness
 is in `docs/research/`. Decisions are recorded one per file in `docs/adr/`.
 
@@ -740,8 +740,8 @@ and one live page, with the Claude Code adapter only.
 
 ## 17. Changes to the Global Constraints
 
-Approving this design approves these changes to `CLAUDE.md`. Each is made in the pull request that
-first needs it.
+The owner approved these changes to `CLAUDE.md` with the design. Each is made in the pull request
+that first needs it.
 
 | Today | Proposed |
 | --- | --- |
@@ -753,20 +753,15 @@ first needs it.
 | A hub neither computes nor stores analysis | The hub stores content-free events and rollups that machines send |
 | Indexed text is cut to 500 characters | Unchanged, and the new `hub.share` setting can reduce what is sent |
 
-### Decisions that are the owner's
+### Decisions the owner made at approval
 
-1. **Native hub or Docker.** The brief asked for Docker. This design keeps the native OpenRC
-   service (ADR 0008).
-2. **What the snapshot shares by default.** `snippets` keeps the hub's session pages as they are
-   and keeps short prompt and reply text on the hub. `titles` or `none` removes it and empties
-   those parts of the pages. This design keeps `snippets` and adds the setting.
-3. **The old loopback rule.** Today any local process can use vigil's resume and start routes
-   without a credential. The brief says control must be impossible to reach unauthenticated.
-   Fixing that for the existing routes means the local page needs a login. This design leaves the
-   existing routes alone and applies the stricter rule to everything new.
-4. **An uncontained worker.** If bubblewrap cannot be made to work with `agy`, this design still
-   lets delegation run, with every command waiting for the owner. The alternative is to refuse to
-   delegate at all without containment.
+1. **Native hub.** The hub stays a native OpenRC service (ADR 0008). No container.
+2. **The snapshot keeps sharing snippets by default**, and gains the `hub.share` setting to tighten
+   it.
+3. **The old loopback rule is left alone in this effort.** Requiring a login for the existing local
+   resume and start routes is a separate, breaking change with its own issue.
+4. **An uncontained worker may still run**, marked "uncontained", with every command waiting for the
+   owner.
 
 ## 18. Spikes
 

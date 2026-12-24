@@ -1,6 +1,6 @@
 # ADR 0009: Control stays on the dev machine; the hub only observes
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 

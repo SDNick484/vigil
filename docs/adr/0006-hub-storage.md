@@ -1,6 +1,6 @@
 # ADR 0006: Hub history in SQLite, with detail that expires
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 

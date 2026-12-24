@@ -1,6 +1,6 @@
 # ADR 0005: A collector outbox that the hub's cursor drives
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 

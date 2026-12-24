@@ -1,7 +1,7 @@
 # ADR 0014: Antigravity is the second adapter, driven over ACP as a worker
 
-Status: Accepted in part (2026-12-23). The owner chose Antigravity as the first worker. Driving it
-over ACP is the designer's call and is UNVERIFIED until spike D.
+Status: Accepted (2026-12-23). The owner chose Antigravity as the first worker and approved driving
+it over ACP with the design. That part is UNVERIFIED until spike D.
 
 ## Context
 

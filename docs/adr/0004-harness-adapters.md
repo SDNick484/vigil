@@ -1,6 +1,6 @@
 # ADR 0004: Harness adapters declare what they can observe and control
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 

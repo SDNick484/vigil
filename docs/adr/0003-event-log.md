@@ -1,6 +1,6 @@
 # ADR 0003: An append-only event log with borrowed names
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 

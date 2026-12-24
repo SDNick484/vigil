@@ -1,6 +1,6 @@
 # ADR 0007: Server-sent events and a layout computed on the server
 
-Status: Proposed (2026-12-23). The look of the page is decided by spike C, not here.
+Status: Accepted (2026-12-23), with the design. The look of the page is decided by spike C, not here.
 
 ## Context
 

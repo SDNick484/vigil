@@ -1,6 +1,6 @@
 # ADR 0012: Content stays on the machine; redaction at the collector
 
-Status: Proposed (2026-12-23).
+Status: Accepted (2026-12-23), with the design.
 
 ## Context
 
