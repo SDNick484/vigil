@@ -38,6 +38,10 @@ function readSegment(raw) {
   const waits = raw.state === "requires_action";
   const guess = raw.inferred === true;
   // Red says that a person is needed, so only a reported wait for one gets it.
+  // The time between an end of a run and what reopened it.
+  if (raw.state === "ended") {
+    return { from: Date.parse(raw.start), to: Date.parse(raw.end), kind: "closed", guess: false, words: ["finished", "finished"] };
+  }
   const kind = waits ? (guess || raw.waiting_on === "reply" ? "reply" : "stop")
     : raw.state === "running" || raw.state === "idle" ? raw.state : "unknown";
   const words = !waits ? [kind === "unknown" ? "state not known" : kind, kind]
@@ -364,6 +368,12 @@ function draw(data) {
     const dim = closed || state.silent;
     const head = heads.get(lane);
     lane.segments.forEach((segment, index) => {
+      if (segment.kind === "closed") {
+        // Nothing to draw but the end before it, unless that was before the window.
+        const x = Math.max(X(segment.from), head);
+        if (segment.from > data.start) svg(marks, "path", { class: "line closed", d: path`M${x} ${line - 7}V${line + 7}`, "stroke-width": 3 });
+        return;
+      }
       const color = dim ? "closed" : index >= state.lit ? LIT[segment.kind] ?? "" : "";
       const from = Math.max(head, X(segment.from));
       const live = !closed && index === lane.segments.length - 1;

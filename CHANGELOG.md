@@ -13,6 +13,7 @@ All notable changes to this project are recorded here, in the style of
 - An outbox that sends those events to the hub in `[hub]`, and `POST /ingest/{name}/events` on the hub, which stores them and answers with its cursor.
 - Live view (experimental): the `/live` page, `GET /api/v1/lanes`, `GET /api/v1/fleet/cursor`, and the change stream `GET /api/v1/stream`.
 - `fleet` in `GET /api/v1/health`: whether the collector and the event sender run, why the last batch failed, and how many events the hub dropped.
+- The live view ends a session that leaves Claude Code's list of running sessions, with its unfinished subagents, and shows a run that goes on after its end as one line with a break; a session never seen running is probably idle, and a hub ignores times more than a day ahead of its clock (fleet migration 0004).
 
 ### Changed
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.

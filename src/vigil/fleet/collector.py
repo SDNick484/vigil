@@ -20,15 +20,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
+from vigil.fleet.events import Event
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import (
     RunRow,
     append,
     get_source,
+    idle_sessions,
+    last_event_at,
     last_seq,
     live_states,
+    orphans,
     run_state,
     set_source,
+    stateless_sessions,
 )
 from vigil.fleet.threads import in_thread
 from vigil.harness.claude.events import (
@@ -37,9 +42,18 @@ from vigil.harness.claude.events import (
     discover,
     discover_session,
     finish_event,
+    is_finished,
     parse_source,
 )
-from vigil.harness.claude.live import LiveRun, advance, read_registry, state_events
+from vigil.harness.claude.live import (
+    ENDED,
+    LiveRun,
+    advance,
+    end_event,
+    guessed_idle,
+    read_registry,
+    state_events,
+)
 
 log = logging.getLogger(__name__)
 
@@ -113,7 +127,7 @@ class CollectStats:
 def _row_key(key: str, *, finished: bool) -> str:
     """What the source `key` is recorded under. The meta file can say "finished" after the
     transcript's last line was read: a finished source is recorded under a key of its own, so that
-    change alone causes one more read."""
+    change alone causes one more read. So does each later finish, of an agent that ran again."""
     return f"{key}#finished" if finished else key
 
 
@@ -131,11 +145,18 @@ def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) 
     # A known limit: a file is read to its end in one go, so the first read of a very large one
     # holds up live passes until it is parsed (about 2 s for 90 MB).
     parsed = parse_source(source, offset, machine=machine)
-    events = parsed.events
-    if source.finished:
+    new = append(conn, parsed.events)
+    # Asked again: what was listed may be from before the agent was sent a message, and what was
+    # read is then no finish.
+    if source.finished and is_finished(source):
+        # Never before its last line, or that would reopen it: the two times can come from two
+        # clocks, when the Claude home is on a Windows drive.
         modified = datetime.fromtimestamp(status.st_mtime, UTC)
-        events = [*events, finish_event(source, machine=machine, at=modified)]
-    new = append(conn, events)
+        at = max(modified, last_event_at(conn, machine, source.run) or modified)
+        finish = finish_event(source, machine=machine, at=at, offset=parsed.offset)
+        new += append(conn, [finish])
+    else:
+        key = source.key
     # After the events: a stop between the two only reads the same lines again.
     set_source(conn, key, status.st_size, status.st_mtime_ns, parsed.offset)
     return CollectStats(1, new, parsed.drift)
@@ -237,7 +258,53 @@ def _find_folder(folders: Sequence[Path], session: str) -> Path | None:
 
 def _recorded(row: RunRow) -> LiveRun:
     """A stored run as the live map holds it. It has no pid: no registry file was read for it."""
+    if row.ended_at is not None:
+        return LiveRun(row.session, ENDED, None, at=row.ended_at, version=None)
     return LiveRun(row.session, row.state, row.waiting_on, at=row.state_at, version=None, pid=0)
+
+
+def _ends(
+    conn: sqlite3.Connection,
+    machine: str,
+    before: Mapping[str, LiveRun],
+    now: Mapping[str, LiveRun],
+) -> list[Event]:
+    """The events for the sessions that are not in `now`, the registry just read: the end of those
+    once seen in it, and a guess that the others are idle. Each is stamped with the last thing
+    known of the session.
+
+    One that `before` does not already hold as gone is left for the next pass: a file being replaced
+    can be missing from one listing, and what the session wrote last is read in between."""
+    events: list[Event] = []
+    for row in idle_sessions(conn, machine, HARNESS):
+        old = before.get(row.run)
+        if row.run in now or (old is not None and (old.pid or old.state != "idle")):
+            continue
+        gone_at = None if old is None else old.gone_at
+        at = max(row.last_event_at, gone_at or row.last_event_at)
+        events.append(end_event(row.run, row.run, machine=machine, parent_run=None, at=at))
+    events += [
+        guessed_idle(row.run, machine=machine, at=row.last_event_at)
+        for row in stateless_sessions(conn, machine, HARNESS)
+        if row.run not in now
+    ]
+    return events
+
+
+def _end_orphans(conn: sqlite3.Connection, machine: str) -> int:
+    """End the agents whose session has ended, when it did, or at their own last event when that is
+    later. An agent of a session that was killed never says that it finished."""
+    ends = [
+        end_event(
+            row.session,
+            row.run,
+            machine=machine,
+            parent_run=row.parent_run,
+            at=max(row.last_event_at, ended_at),
+        )
+        for row, ended_at in orphans(conn, machine, HARNESS)
+    ]
+    return append(conn, ends) if ends else 0
 
 
 def recorded_runs(conn: sqlite3.Connection, machine: str) -> dict[str, LiveRun]:
@@ -253,12 +320,16 @@ def collect_live(
     before: Mapping[str, LiveRun],
     *,
     at: datetime,
+    caught_up: bool = True,
 ) -> tuple[dict[str, LiveRun], int]:
     """Record what changed in the session registry since `before`, the map of what was last
     recorded for each session. Returns the next map and how many events were new.
 
     The map is a cache of the store. A session new to it is looked up there first, or one that was
-    forgotten could come back with a state older than the one stored."""
+    forgotten could come back with a state older than the one stored.
+
+    Sessions that are not in the registry are ended, or guessed to be idle (`_ends`), only when
+    `caught_up`: every transcript was read, so the last event stored of each is its last."""
     now = read_registry(claude_home, previous=before)
     known = dict(before)
     for session in now or {}:
@@ -268,7 +339,17 @@ def collect_live(
                 known[session] = _recorded(row)
     events = state_events(known, now, machine=machine, at=at)
     new = append(conn, events)
-    return advance(known, now, events, at=at), new
+    recorded = advance(known, now, events, at=at)
+    if now is not None and caught_up:
+        ends = _ends(conn, machine, known, now)
+        if ends:
+            new += append(conn, ends)
+        for event in ends:
+            # Forgotten, so that it is looked up in the store when it comes back, and a failed
+            # probe says nothing of it.
+            recorded.pop(event.session, None)
+        new += _end_orphans(conn, machine)
+    return recorded, new
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,6 +408,8 @@ class _Passes:
     """The files of each live session."""
     pending: deque[SourceFile] = field(default_factory=deque)
     """The sources the sweep under way has not looked at yet."""
+    listed: bool = False
+    """Whether a sweep was started: before that, transcripts may hold more than the store."""
     runs: dict[str, LiveRun] | None = None
     """What was last recorded for each session; None until it was read from the store."""
 
@@ -337,7 +420,12 @@ class _Passes:
                 self.runs = recorded_runs(conn, self.machine)
             before = self.runs
             self.runs, _ = collect_live(
-                conn, self.claude_home, self.machine, before, at=datetime.now(UTC)
+                conn,
+                self.claude_home,
+                self.machine,
+                before,
+                at=datetime.now(UTC),
+                caught_up=self.listed and not self.pending,
             )
             # Only a session the registry shows has a pid. One that has just gone is read once
             # more, for what it wrote before it ended.
@@ -472,6 +560,7 @@ class _Passes:
         self.folders = listing.folders
         self.projects = listing.projects
         self.pending.extend(listing.sources)
+        self.listed = True
 
     def sweep_slice(self) -> int:
         """Collect pending sources for `SLICE_SECONDS`. Returns the store's last `seq`."""

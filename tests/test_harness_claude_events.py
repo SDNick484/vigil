@@ -746,7 +746,9 @@ def test_finish_event(claude_home: Path) -> None:
     install_fixture_transcripts(claude_home)
     (sub,) = [s for s in discover(claude_home) if s.kind == "subagent"]
     at = datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
-    event = finish_event(sub, machine="desk", at=at)
+    event = finish_event(sub, machine="desk", at=at, offset=90)
     assert (event.name, event.source, event.observed_at) == ("agent.finished", "meta", at)
     assert (event.run, event.parent_run) == (sub.run, SUBAGENT_SESSION)
-    assert event.id == finish_event(sub, machine="desk", at=datetime.now(UTC)).id
+    now = datetime.now(UTC)
+    assert event.id == finish_event(sub, machine="desk", at=now, offset=90).id
+    assert event.id != finish_event(sub, machine="desk", at=at, offset=120).id

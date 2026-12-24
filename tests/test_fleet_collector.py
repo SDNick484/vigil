@@ -936,7 +936,8 @@ def test_the_final_read_of_a_session_lists_its_agents_again(
     before = stepped.count("tool.started")
     registry.unlink()
     stepped.until(stepped.now + 0.5, step=0.5)
-    assert stepped.count("agent.finished") == 2 and stepped.count("agent.started") == 3
+    # Both agents, and the one that wrote again a second time.
+    assert stepped.count("agent.finished") == 3 and stepped.count("agent.started") == 3
     assert stepped.count("tool.started") == before + 2
 
 

@@ -525,13 +525,21 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
     return Parsed(events, end, drift)
 
 
-def finish_event(source: SourceFile, *, machine: str, at: datetime) -> Event:
-    """`agent.finished`, for a source whose meta file says it finished."""
+def is_finished(source: SourceFile) -> bool:
+    """Whether the meta file of `source` says now that it finished. Claude Code 2.1.355 writes that
+    file again, without "finished", when a finished agent is sent a message and runs on."""
+    return _meta(source.path).get("finished") is True
+
+
+def finish_event(source: SourceFile, *, machine: str, at: datetime, offset: int) -> Event:
+    """`agent.finished`, for a source whose meta file says it finished, read up to `offset`. An
+    agent that runs again after it finished has a longer transcript when it finishes again, so
+    each finish has an id of its own, and one that is read twice does not."""
     return _event(
         source,
         machine=machine,
         name="agent.finished",
-        record_key="finished",
+        record_key=f"finished@{offset}",
         at=at,
         version=None,
         origin="meta",
