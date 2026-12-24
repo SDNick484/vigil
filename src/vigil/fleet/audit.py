@@ -48,7 +48,16 @@ NO_RUN = "audit"
 run's id, one taken after the run ended would look like the run going on."""
 MAX_ACTOR = 120
 
-ActionName = Literal["resume", "restart-remote", "start", "review", "apply", "always-use"]
+ActionName = Literal[
+    "resume",
+    "restart-remote",
+    "start",
+    "review",
+    "apply",
+    "always-use",
+    "delegate-take",
+    "delegate-discard",
+]
 Outcome = Literal["allowed", "joined", "refused", "failed"]
 """`allowed`: about to be carried out. `joined`: the session runs already, and only its link was
 given. `refused`: nothing was done. `failed`: a second row, after an `allowed` one, when carrying
