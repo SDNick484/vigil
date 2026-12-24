@@ -46,6 +46,7 @@ from vigil.harness.claude.events import (
     finish_event,
     is_finished,
     parse_source,
+    read_mark,
 )
 from vigil.harness.claude.live import (
     ENDED,
@@ -79,7 +80,12 @@ LOG_EVERY = 60.0
 LOG_FORGET = 10 * LOG_EVERY
 """Seconds after which a failure that has not come back is forgotten, with its count."""
 SLICE_SECONDS = 0.1
-"""How long one slice of a sweep may hold up a live pass; the file it is reading is finished."""
+"""How long one slice of a sweep may hold up a live pass; the read it is in is finished."""
+READ_LIMIT = 4 * 2**20
+"""The most bytes of one transcript a pass reads; the next one goes on from there."""
+_PARTLY = -1
+"""The size recorded for a source that is not read to its end. No file has it, so the next pass
+reads on; the modification time then holds the `read_mark` of what was read."""
 
 
 class FailureLog:
@@ -126,6 +132,8 @@ class CollectStats:
     drift: Counter[str]
     versioned: Counter[tuple[str | None, str]] = field(default_factory=Counter, compare=False)
     """`drift` by harness version and name."""
+    partial: int = 0
+    """Files that hold more than one read took."""
 
 
 DRIFT = "drift"
@@ -213,21 +221,32 @@ def _row_key(key: str, *, finished: bool) -> str:
     return f"{key}#finished" if finished else key
 
 
-def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) -> CollectStats:
-    """Read what is new in `source` into the store. Raises what `stat`, the parser, or the store
-    raises."""
+def _collect_source(
+    conn: sqlite3.Connection, source: SourceFile, machine: str, limit: int | None = None
+) -> CollectStats:
+    """Read what is new in `source` into the store, at most about `limit` bytes of it. Raises what
+    `stat`, the parser, or the store raises."""
     key = _row_key(source.key, finished=source.finished)
     known = get_source(conn, key)
     status = source.path.stat()
     if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
         return CollectStats(0, 0, Counter())
-    if known is None and source.finished:
-        known = get_source(conn, source.key)
+    if source.finished:
+        # A read under way is recorded under the plain key, and goes before what an earlier finish
+        # left under the other one.
+        plain = get_source(conn, source.key)
+        if known is None or (plain is not None and plain[0] == _PARTLY):
+            known = plain
     offset = 0 if known is None or known[2] > status.st_size else known[2]
-    # A known limit: a file is read to its end in one go, so the first read of a very large one
-    # holds up live passes until it is parsed (about 2 s for 90 MB).
-    parsed = parse_source(source, offset, machine=machine, home=str(Path.home()))
+    if offset and known is not None and known[0] == _PARTLY:
+        # Replaced while partly read: what was read of the old file says nothing of the new one.
+        if read_mark(source.path, offset) != known[1]:
+            offset = 0
+    parsed = parse_source(source, offset, machine=machine, home=str(Path.home()), limit=limit)
     new = append(conn, parsed.events)
+    if parsed.more:
+        set_source(conn, source.key, _PARTLY, parsed.mark, parsed.offset)
+        return CollectStats(1, new, parsed.drift, parsed.versioned, partial=1)
     # Asked again: what was listed may be from before the agent was sent a message, and what was
     # read is then no finish.
     if source.finished and is_finished(source):
@@ -241,6 +260,8 @@ def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) 
         key = source.key
     # After the events: a stop between the two only reads the same lines again.
     set_source(conn, key, status.st_size, status.st_mtime_ns, parsed.offset)
+    if key != source.key and (plain := get_source(conn, source.key)) and plain[0] == _PARTLY:
+        set_source(conn, source.key, status.st_size, status.st_mtime_ns, parsed.offset)
     return CollectStats(1, new, parsed.drift, parsed.versioned)
 
 
@@ -251,19 +272,21 @@ def collect_files(
     sources: Sequence[SourceFile] | None = None,
     *,
     failures: FailureLog | None = None,
+    limit: int | None = None,
 ) -> CollectStats:
     """Read what is new in `sources` (default: every source under `claude_home`) into the store.
 
     A source is read when its size or modification time differs from what is recorded, from the
-    recorded offset, or from 0 when the file is now shorter than that. A file that cannot be read
-    is logged by its key (in `failures`) and skipped."""
+    recorded offset, or from 0 when the file is now shorter than that. With `limit`, at most about
+    that many bytes of each are read, and `partial` counts those that hold more. A file that
+    cannot be read is logged by its key (in `failures`) and skipped."""
     failures = failures or FailureLog()
-    files_read = events_new = 0
+    files_read = events_new = partial = 0
     drift: Counter[str] = Counter()
     versioned: Counter[tuple[str | None, str]] = Counter()
     for source in discover(claude_home) if sources is None else sources:
         try:
-            stats = _collect_source(conn, source, machine)
+            stats = _collect_source(conn, source, machine, limit)
         except sqlite3.Error:
             raise
         except Exception as error:  # one bad file must not hide the ones after it
@@ -273,7 +296,8 @@ def collect_files(
         events_new += stats.events_new
         drift += stats.drift
         versioned += stats.versioned
-    return CollectStats(files_read, events_new, drift, versioned)
+        partial += stats.partial
+    return CollectStats(files_read, events_new, drift, versioned, partial)
 
 
 def _newest(paths: Iterable[Path]) -> Path | None:
@@ -414,7 +438,7 @@ def collect_live(
 
     Sessions that are not in the registry are ended, or guessed to be idle (`_ends`), only when
     `caught_up`: every transcript was read, so the last event stored of each is its last."""
-    now = read_registry(claude_home, previous=before)
+    now = read_registry(claude_home, previous=before, skip_gone=True)
     known = dict(before)
     for session in now or {}:
         if session not in known:
@@ -568,7 +592,7 @@ class _Passes:
             if source.key in tracked.settled:
                 continue
             try:
-                stats = _collect_source(conn, source, self.machine)
+                stats = _collect_source(conn, source, self.machine, READ_LIMIT)
             except FileNotFoundError:
                 if source.kind == "main":  # it moved, as when a session enters a worktree
                     self._forget(session)
@@ -580,11 +604,19 @@ class _Passes:
                 self.failures.report(f"cannot read {source.key}", error)
             else:
                 self.drift.add(stats.versioned)
+                if stats.partial:
+                    # The sweep's slices read the rest, between live passes. Until then nothing is
+                    # caught up, so no session is ended or guessed to be idle.
+                    self._queue(source)
                 if stats.files_read:
                     tracked.note_change(now)
                 elif source.finished:
                     tracked.settled[source.key] = source.path
         return True
+
+    def _queue(self, source: SourceFile) -> None:
+        if all(queued.key != source.key for queued in self.pending):
+            self.pending.append(source)
 
     def _settled(
         self, conn: sqlite3.Connection, tracked: _Tracked, *, at_once: bool
@@ -660,9 +692,16 @@ class _Passes:
                 # Taken off first, so one that cannot be stored is not tried again and again.
                 source = self.pending.popleft()
                 stats = collect_files(
-                    conn, self.claude_home, self.machine, [source], failures=self.failures
+                    conn,
+                    self.claude_home,
+                    self.machine,
+                    [source],
+                    failures=self.failures,
+                    limit=READ_LIMIT,
                 )
                 self.drift.add(stats.versioned)
+                if stats.partial:
+                    self._queue(source)  # behind the others
                 tracked = self.tracked.get(source.session)
                 if stats.files_read and tracked is not None:
                     # The next live pass will not see that change.

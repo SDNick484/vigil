@@ -27,6 +27,7 @@ import socket
 import sqlite3
 import stat
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
@@ -58,15 +59,18 @@ def transcript_files(claude_home: Path) -> list[Path]:
     return sorted((claude_home / "projects").glob("*/*.jsonl"))
 
 
-def scan(conn: sqlite3.Connection, claude_home: Path) -> ScanStats:
-    """Bring the index up to date with the transcripts under `claude_home`.
+def scan(
+    conn: sqlite3.Connection, claude_home: Path, paths: Sequence[Path] | None = None
+) -> ScanStats:
+    """Bring the index up to date with the transcripts under `claude_home`, or with `paths` alone,
+    which are some of `transcript_files(claude_home)`.
 
     Each file is committed on its own; a file that cannot be read is logged, counted in `errors`
     and left as it was in the index. Sessions whose files have disappeared stay in the index.
     """
     machine = socket.gethostname()
     seen = parsed = updated = errors = 0
-    for path in transcript_files(claude_home):
+    for path in transcript_files(claude_home) if paths is None else paths:
         try:
             info = path.stat()
         except OSError as error:

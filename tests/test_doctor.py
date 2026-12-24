@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import HANDMADE_PROJECT_DIR, T0, VigilEnv, make_event
-from vigil import cli, setup
+from vigil import cli, mounts, setup
 from vigil.commands import doctor
 from vigil.config import load_config
 from vigil.fleet.events import Event
@@ -105,6 +105,7 @@ def test_json_has_every_check_as_data(healthy: Doctor) -> None:
         "claude",
         "claude_home",
         "drift",
+        "watcher",
         "index",
         "config",
         "display",
@@ -484,3 +485,23 @@ def test_a_fleet_store_from_before_this_version_is_left_as_it_is(healthy: Doctor
     check = healthy.checks()["fleet_events"]
     assert check.status == "warning" and "OperationalError" in check.message
     assert fleet_path().read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("fstype", "forced", "says"),
+    [
+        ("9p", "", "polls the running sessions"),
+        ("ext4", "false", "waits for file change notifications"),
+        ("ext4", "1", "polls the whole projects folder"),
+    ],
+)
+def test_the_watcher_line_says_the_mode_and_why(
+    healthy: Doctor, fstype: str, forced: str, says: str
+) -> None:
+    table = healthy.tmp_path / "mountinfo"
+    table.write_text(f"1 1 0:1 / / rw - {fstype} source rw\n")
+    healthy.monkeypatch.setattr(mounts, "MOUNTINFO", table)
+    healthy.monkeypatch.setenv("WATCHFILES_FORCE_POLLING", forced)
+    check = healthy.checks()["watcher"]
+    assert check.status == "ok"
+    assert says in check.message and fstype in check.message
