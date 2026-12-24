@@ -465,6 +465,11 @@ def test_hub_client_config_parsed(tmp_path: Path) -> None:
         token_file=Path("/home/user/.config/vigil/hub-token"),
     )
     assert config.hub.live_interval == 900
+    assert config.hub.share == "snippets"
+    for share in ("snippets", "titles", "none"):
+        text = _HUB_CLIENT + _BEARER + f'share = "{share}"\n'
+        hub = load_config(write(tmp_path, text)).hub
+        assert hub is not None and hub.share == share
     assert load_config(write(tmp_path, "")).hub is None
 
 
@@ -475,6 +480,8 @@ def test_hub_client_config_parsed(tmp_path: Path) -> None:
         (_HUB_CLIENT + _BEARER + _ACCESS, "hub.token_file"),  # both kinds
         (_HUB_CLIENT + 'access_client_id = "client-id-placeholder.access"\n', "hub.access_"),
         (_HUB_CLIENT + 'access_secret_file = "/home/user/hub-secret"\n', "hub.access_"),
+        (_HUB_CLIENT + _BEARER + 'share = "all"\n', "hub.share"),
+        (_HUB_CLIENT + _BEARER + "share = false\n", "hub.share"),
         (_HUB_CLIENT + _BEARER + "live_interval = 59\n", "hub.live_interval"),
         (_HUB_CLIENT + _BEARER + "live_interval = 3601\n", "hub.live_interval"),
         (_HUB_CLIENT + _BEARER + "live_interval = 90.5\n", "hub.live_interval"),

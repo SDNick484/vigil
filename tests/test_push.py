@@ -1,6 +1,7 @@
 """The push client (`vigil.push`): this machine's snapshot, sent to a hub."""
 
 import json
+import re
 import sqlite3
 import sys
 from datetime import UTC, datetime, timedelta
@@ -708,3 +709,145 @@ def test_snapshot_after_a_failed_probe_is_unknown(
     after = build_snapshot(index_db, LAPTOP, live, JUST_AFTER)
     assert {s["status"] for s in after["sessions"]} == {"unknown"}
     assert after["live_checked_at"] == "2026-11-17T15:09:00.000000+00:00"
+
+
+# What may leave the machine (`hub.share`, `vigil.scrub`).
+from vigil.push import FIXED_FIELDS, SNIPPET_FIELDS, TITLE_FIELDS  # noqa: E402
+from vigil.wire import FIELDS, TEXT_LIMIT, Kind  # noqa: E402
+
+TITLE_TEXT, LABEL_TEXT, NOTE_TEXT = "words-of-title", "words-of-label", "words-of-note"
+PROMPT_TEXT, USER_TEXT, REPLY_TEXT = "words-of-prompt", "words-of-user", "words-of-reply"
+FAKE_KEY = "gh" + "p_" + "a1B2c3D4" * 4
+
+
+def sharing(share: str) -> Config:
+    return Config(machine="laptop", hub=HubClientConfig(url=HUB, share=share))  # type: ignore[arg-type]
+
+
+def encoded(path: Path) -> str:
+    """`path` as Claude Code writes it in a transcript folder's name."""
+    return re.sub(r"[^A-Za-z0-9]", "-", str(path))
+
+
+def fill_text(index_db: sqlite3.Connection, home: Path) -> None:
+    """Give NEWEST a marked word, the home path, and a made-up key in every free text."""
+    tail = f" in {home}/src/app with {FAKE_KEY}"
+    with index_db:
+        index_db.execute(
+            "UPDATE sessions SET title = ?, first_prompt = ?, last_user = ?, last_assistant = ?, "
+            "cwd = ?, project_key = ?, git_branch = ?, transcript_path = ? WHERE session_id = ?",
+            (
+                TITLE_TEXT + tail,
+                PROMPT_TEXT + tail,
+                USER_TEXT + tail,
+                REPLY_TEXT + tail,
+                f"{home}/src/app",
+                f"{home}/src/app",
+                f"fix/{FAKE_KEY}",
+                f"{home}/.claude/projects/{encoded(home)}-src-app/x.jsonl",
+                NEWEST,
+            ),
+        )
+    set_meta(index_db, NEWEST, label=LABEL_TEXT + tail, note=NOTE_TEXT + tail)
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "alex"
+    path.mkdir()
+    monkeypatch.setenv("HOME", str(path))
+    return path
+
+
+@pytest.mark.parametrize(
+    ("share", "sent", "withheld"),
+    [
+        (
+            "snippets",
+            [TITLE_TEXT, LABEL_TEXT, NOTE_TEXT, PROMPT_TEXT, USER_TEXT, REPLY_TEXT],
+            [],
+        ),
+        ("titles", [TITLE_TEXT, LABEL_TEXT], [NOTE_TEXT, PROMPT_TEXT, USER_TEXT, REPLY_TEXT]),
+        ("none", [], [TITLE_TEXT, LABEL_TEXT, NOTE_TEXT, PROMPT_TEXT, USER_TEXT, REPLY_TEXT]),
+    ],
+)
+def test_share_levels_on_the_bytes_sent(
+    index_db: sqlite3.Connection,
+    fake_bin: FakeBin,
+    tmp_path: Path,
+    home: Path,
+    share: str,
+    sent: list[str],
+    withheld: list[str],
+) -> None:
+    fill_text(index_db, home)
+    hub = FakeHub()
+    pusher = HubPusher(bearer(tmp_path), "laptop", transport=hub)
+    pusher.offer(build_snapshot(index_db, sharing(share), LiveStatus(), JUST_AFTER))
+    pusher.step()
+
+    body = hub.requests[0].content.decode()
+    assert [text for text in sent if text not in body] == []
+    assert [text for text in withheld if text in body] == []
+    assert FAKE_KEY not in body
+    assert str(home) not in body and encoded(home) not in body
+    session = by_id(json.loads(body))[NEWEST]
+    assert session["cwd"] == session["project_key"] == "~/src/app"
+    assert session["git_branch"] == "fix/[redacted]"
+    assert session["transcript_path"] == "~/.claude/projects/~-src-app/x.jsonl"
+    vigil.wire.parse_snapshot(hub.requests[0].content, "laptop")  # a hub takes it
+
+
+def test_every_field_is_decided() -> None:
+    """A new field of the record is scrubbed unless it is listed; list a new piece of text in
+    `TITLE_FIELDS` or `SNIPPET_FIELDS`."""
+    listed = TITLE_FIELDS | SNIPPET_FIELDS | FIXED_FIELDS
+    assert listed <= FIELDS.keys()
+    assert not TITLE_FIELDS & SNIPPET_FIELDS and not FIXED_FIELDS & (TITLE_FIELDS | SNIPPET_FIELDS)
+    assert {name for name, kind in FIELDS.items() if kind is Kind.SNIPPET} <= SNIPPET_FIELDS
+    assert FIELDS.keys() - listed == {
+        "cwd", "git_branch", "version", "models", "project_key", "project_label",
+        "transcript_path", "pinned", "archived", "message_count", "busy", "stale",
+        "received_at", "resume_url", "machine_url",
+    }  # fmt: skip
+
+
+def test_home_folder_name_is_not_a_project_label(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, home: Path
+) -> None:
+    with index_db:
+        index_db.execute(
+            "UPDATE sessions SET cwd = ?, project_key = ?, project_label = ? WHERE session_id = ?",
+            (str(home), str(home), home.name, NEWEST),
+        )
+    session = by_id(build_snapshot(index_db, LAPTOP, LiveStatus(), JUST_AFTER))[NEWEST]
+    assert (session["cwd"], session["project_key"], session["project_label"]) == ("~", "~", "~")
+
+
+def test_the_wire_cut_cannot_split_a_marker(
+    index_db: sqlite3.Connection, fake_bin: FakeBin
+) -> None:
+    set_meta(index_db, NEWEST, note="x" * (TEXT_LIMIT - 4) + " " + FAKE_KEY)
+    session = by_id(build_snapshot(index_db, LAPTOP, LiveStatus(), JUST_AFTER))[NEWEST]
+    assert session["note"] == "x" * (TEXT_LIMIT - 4) + " "
+
+
+def test_a_changed_setting_is_sent_once(
+    index_db: sqlite3.Connection, fake_bin: FakeBin, tmp_path: Path, home: Path
+) -> None:
+    fill_text(index_db, home)
+    hub = FakeHub()
+    clock = FakeClock()
+    pusher = HubPusher(bearer(tmp_path), "laptop", transport=hub, clock=clock)
+
+    def offer(share: str) -> None:
+        pusher.offer(build_snapshot(index_db, sharing(share), LiveStatus(), JUST_AFTER))
+        clock.advance(PUSH_MIN_INTERVAL)
+        pusher.step()
+
+    offer("snippets")
+    offer("none")
+    assert len(puts(hub)) == 2
+    assert by_id(puts(hub)[1])[NEWEST]["last_user"] is None
+    offer("none")
+    assert len(puts(hub)) == 2

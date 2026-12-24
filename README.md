@@ -319,6 +319,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.access_client_id` | unset | A Cloudflare Access service token's client ID, sent as `CF-Access-Client-Id` (a hub behind Access). Needs `hub.access_secret_file`. |
 | `hub.access_secret_file` | unset | File holding that service token's secret, sent as `CF-Access-Client-Secret`. Same rules as `server.token_file`. |
 | `hub.live_interval` | `900` | Seconds, 60 to 3600, between the push loop's own checks of which sessions are live (`claude agents --json`); a check made for a page in between is used too. |
+| `hub.share` | `"snippets"` | How much session text is pushed: `"snippets"` (titles, prompt and reply snippets, and notes), `"titles"`, or `"none"`. See [What the hub holds](#what-the-hub-holds). |
 | `fleet.enabled` | `false` | Collect content-free events about this machine's Claude Code agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
@@ -775,8 +776,8 @@ failed.
 | --- | --- |
 | Names (machine, project folder, agent, tool, and model), ids, counts (tokens, for example), kinds, and times | Prompts, replies, commands, file contents, and paths beyond a project's folder name |
 
-That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts,
-is the same with the live view on or off. A project name that holds an invisible formatting
+That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts
+([as much as `hub.share` says](#what-the-hub-holds)), is the same with the live view on or off. A project name that holds an invisible formatting
 character (a text direction mark, for example) is left out.
 
 An agent or tool name is sent as it is when it is a plain identifier (ASCII letters, digits, `_`,
@@ -977,7 +978,7 @@ the person's browser to that vigil's confirm page:
 
 | Parameter | Meaning |
 | --- | --- |
-| `project` | A project key as vigil shows it (`GET /api/v1/projects`): the new session starts in the folder of that project's newest indexed session. Or an absolute folder, which must be exactly the folder of an indexed session. |
+| `project` | A project key as vigil shows it (`GET /api/v1/projects`): the new session starts in the folder of that project's newest indexed session. A key that starts with `~/`, as a [hub](#what-the-hub-holds) serves one, means a folder under your home folder. Or an absolute folder, which must be exactly the folder of an indexed session. |
 | `prompt` | The new session's first message: at most 4000 characters, no control characters but newline and tab (Unicode's bidirectional controls count as control characters, since they make text show in another order than it is read), and not starting with `-`. |
 | `model`, `effort`, `name` | Optional: `--model`, `--effort` and `--name`, checked like every flag vigil adds (`vigil.flags`, against the installed `claude`). |
 
@@ -1203,6 +1204,39 @@ holding the token the hub lists in `[[server.tokens]]` with `scope = "push"` and
 `machine = "laptop"` (see [Scopes](#remote-access)). Give one credential or the other. Both files
 must be mode 0600 and are sent only to `hub.url` (no redirects, no proxy settings). `vigil serve`
 shows the last push, and the last error, under `hub` in `GET /api/v1/health`.
+
+### What the hub holds
+
+For each machine the hub keeps the last snapshot it pushed: for every listed session its ids,
+times, message count, models, Claude Code version, state, Remote Control links, project, folder,
+branch, transcript path, and whether it is pinned or archived, and by default the text too. Whoever
+runs the hub, and a proxy in front of it that reads the traffic (Cloudflare Access does), can read
+all of it. `hub.share` says how much text goes:
+
+| `hub.share` | Titles (`title`, `label`, `name`) | Snippets (`first_prompt`, `last_user`, `last_assistant`) and your `note` |
+| --- | --- | --- |
+| `"snippets"` (default) | sent | sent, at most 500 characters each |
+| `"titles"` | sent | withheld |
+| `"none"` | withheld | withheld |
+
+    [hub]
+    share = "titles"
+
+What is withheld never leaves the machine. Restart `vigil serve` after a change: the next
+snapshot replaces what the hub holds for this machine.
+
+At every level, project, folder, branch, and transcript path are sent, and every string of a
+session but its ids, machine name, times, states, and Remote Control links is scrubbed first: your home folder's path becomes `~`,
+and text that looks like a credential (a known key prefix, a private key header, or a long
+random-looking token) becomes `[redacted]`.
+
+**The scrubber lowers risk. It does not make free text safe.** It knows shapes, not meaning: a
+password made of words, a short secret, a key of a kind it does not know, a secret the 500
+character cut left only the start of, a customer's name, or another home folder (the Windows one
+under `/mnt/c/Users` in WSL, say) all pass. It can also redact something harmless, such as a long
+digest. If that matters, use `"titles"` or `"none"`, and remember that titles, folder names, and
+branch names are free text too. This is why the [live view](#live-view-experimental)'s events
+carry no free text at all, and `hub.share` does not change them.
 
 ### Cloudflare Access setup
 
