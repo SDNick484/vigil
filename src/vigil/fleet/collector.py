@@ -30,6 +30,7 @@ from vigil.fleet.store import (
     run_state,
     set_source,
 )
+from vigil.fleet.threads import in_thread
 from vigil.harness.claude.events import (
     HARNESS,
     SourceFile,
@@ -490,21 +491,6 @@ class _Passes:
             return last_seq(conn)
 
 
-async def _in_thread(work: Callable[[], int]) -> int:
-    """Run `work` in a thread. When cancelled, even more than once, wait for it to end, so that no
-    connection it opened outlives the caller."""
-    task = asyncio.ensure_future(asyncio.to_thread(work))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task})
-        if not task.cancelled():
-            task.exception()  # retrieved, or asyncio would log it with its text
-        raise
-
-
 async def run(
     store: Callable[[], sqlite3.Connection],
     claude_home: Path,
@@ -556,13 +542,13 @@ async def run(
 
             if clock() >= next_live:
                 try:
-                    feed.publish(await _in_thread(passes.live))
+                    feed.publish(await in_thread(passes.live))
                 except Exception as error:
                     failures.report("a live pass failed", error)
                 next_live = clock() + live_every
             elif passes.pending and clock() >= next_slice:
                 try:
-                    feed.publish(await _in_thread(passes.sweep_slice))
+                    feed.publish(await in_thread(passes.sweep_slice))
                 except Exception as error:
                     failures.report("a sweep pass failed", error)
                     next_slice = next_live

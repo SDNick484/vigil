@@ -28,7 +28,7 @@ from typing import Any, cast
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
-from vigil.fleet.events import Event, EventError, parse_event
+from vigil.fleet.events import EVENTS_FORMAT, Event, EventError, parse_event
 from vigil.fleet.store import ingest as store_batch
 from vigil.fleet.store import last_seq
 from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore, SnapshotError, parse_snapshot
@@ -40,8 +40,6 @@ router = APIRouter(tags=["ingest"], dependencies=[Depends(hub_only)])
 HEARTBEAT_MAX_BYTES = 4096
 """Most a heartbeat's body may hold."""
 
-EVENTS_FORMAT = 1
-"""The `format` of a batch of events this hub takes."""
 EVENTS_MAX_BYTES = 524_288
 """Most a batch's body may hold."""
 MAX_BATCH_EVENTS = 500

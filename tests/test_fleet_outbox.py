@@ -31,6 +31,7 @@ from vigil.fleet.outbox import (
     BACKOFF_MAX,
     BACKOFF_START,
     HUB,
+    MORE_AFTER,
     SEND_EVERY,
     EventSender,
     run_outbox,
@@ -38,6 +39,10 @@ from vigil.fleet.outbox import (
 from vigil.fleet.store import append, epoch, get_cursor, last_seq, open_store, set_cursor
 from vigil.push import HubPusher, PushError
 from vigil.web.app import create_app
+
+REFUSED = (
+    "the hub refused the request ({}): check [hub]'s credential and that the hub lists this machine"
+)
 
 
 def add(conn: sqlite3.Connection, *records: int) -> None:
@@ -112,7 +117,7 @@ def test_each_different_error_is_logged_once(
     while answers:
         sender.step(fleet_db)
     assert [(record.levelname, record.getMessage()) for record in caplog.records] == [
-        ("WARNING", "fleet: sending events: the hub answered HTTP 403"),
+        ("WARNING", f"fleet: sending events: {REFUSED.format(403)}"),
         ("WARNING", "fleet: sending events: the hub answered HTTP 500"),
         ("WARNING", "fleet: sending events: the hub does not accept events yet"),
     ]
@@ -175,6 +180,33 @@ def test_a_refusing_hub_keeps_the_cursor_and_backs_off(
     assert cursor(fleet_db) == 0
     assert sender.last_error
     assert sender.dropped_total == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "said"),
+    [
+        (401, REFUSED.format(401)),
+        (403, REFUSED.format(403)),
+        (302, "the hub answered 302, a redirect, which is not followed"),
+        (307, "the hub answered 307, a redirect, which is not followed"),
+        (204, "the hub answered HTTP 204"),
+        (422, "the hub answered HTTP 422"),
+        (500, "the hub answered HTTP 500"),
+    ],
+)
+def test_a_refusal_reads_as_the_session_push_says_it(
+    fleet_db: sqlite3.Connection, status: int, said: str
+) -> None:
+    login = {"Location": f"https://login.example.com/?token={PUSH_DESK}"}
+    pusher = pusher_answering(status, b"", login)
+    sender = EventSender(pusher)
+    add(fleet_db, 0)
+    sender.step(fleet_db)
+    assert sender.last_error == said
+    if status != 204:  # a push takes any 2xx
+        pusher.offer({"sessions": []})
+        pusher.step()
+        assert pusher.status().last_error == f"push: {said}"
 
 
 def test_an_older_hub_is_named_as_one(fleet_db: sqlite3.Connection) -> None:
@@ -297,6 +329,22 @@ def test_a_dropped_count_that_makes_no_sense(
     assert sender.dropped_total == counted
 
 
+def test_dropped_events_that_will_be_sent_again_are_not_counted_yet(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    add(fleet_db, 0, 1, 2)
+    set_cursor(fleet_db, HUB, epoch(fleet_db), 2)
+    # The hub holds only the first, so the third left a gap: it is sent again with the second.
+    answers = [{"acked": 1, "dropped": 1}, {"acked": 3, "dropped": 1}]
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=answers.pop(0)))
+    sender = EventSender(pusher_over(transport))
+    assert sender.step(fleet_db) == MORE_AFTER
+    assert (sender.dropped_total, sender.last_error) == (0, None)
+    assert sender.step(fleet_db) == SEND_EVERY
+    assert sender.dropped_total == 1
+    assert sender.last_error == "the hub dropped 1 of the 2 events in the last batch"
+
+
 def test_a_hub_from_before_the_dropped_count(fleet_db: sqlite3.Connection) -> None:
     sender = EventSender(pusher_answering(200, b'{"ok": true, "acked": 1}'))
     add(fleet_db, 0)
@@ -395,6 +443,12 @@ def test_exchange_json_does_not_unpack_a_compressed_answer() -> None:
     assert pusher.exchange_json("POST", "events", b"{}") == (200, {})
     assert asked == ["identity"]
     assert body.pulled == 0
+
+
+@pytest.mark.parametrize("encoding", ["identity", " Identity ", "IDENTITY"])
+def test_exchange_json_reads_an_answer_marked_as_not_encoded(encoding: str) -> None:
+    pusher = pusher_answering(200, b'{"a": 1}', {"Content-Encoding": encoding})
+    assert pusher.exchange_json("POST", "events", b"{}") == (200, {"a": 1})
 
 
 @pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ReadTimeout])

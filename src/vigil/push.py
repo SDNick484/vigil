@@ -344,16 +344,22 @@ class HubPusher:
             response = client.send(request, stream=True)
             response.close()  # the answer's status is all that is used
         code = response.status_code
-        if response.is_redirect or 300 <= code < 400:
-            raise PushError(f"the hub answered {code}, a redirect, which is not followed")
         if 200 <= code < 300 or code in also_ok:
             return code
-        if code in (401, 403):
-            raise PushError(
-                f"the hub refused the request ({code}): check [hub]'s credential and that the "
-                f"hub lists this machine ({self.machine!r})"
-            )
-        raise PushError(f"the hub answered HTTP {code}")
+        raise PushError(refusal(code))
+
+
+def refusal(status: int) -> str:
+    """What to tell the user about an answer with a `status` that is not a success. It names
+    neither the hub nor this machine, whose name is its host name unless one is configured."""
+    if 300 <= status < 400:
+        return f"the hub answered {status}, a redirect, which is not followed"
+    if status in (401, 403):
+        return (
+            f"the hub refused the request ({status}): check [hub]'s credential and that the hub "
+            "lists this machine"
+        )
+    return f"the hub answered HTTP {status}"
 
 
 def _timed_out() -> PushError:
@@ -379,7 +385,7 @@ def _json_object(response: httpx.Response) -> dict[str, Any]:
     """The JSON object in the first `ANSWER_MAX_BYTES` bytes of a streamed answer, or `{}`. Raises
     PushError when they take more than `TOTAL_TIMEOUT` seconds together: the transport's own
     timeout starts again with every byte."""
-    if "content-encoding" in response.headers:
+    if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
         return {}
     deadline = time.monotonic() + TOTAL_TIMEOUT
     content = bytearray()

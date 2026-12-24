@@ -14,14 +14,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from vigil.fleet.events import to_wire
+from vigil.fleet.events import EVENTS_FORMAT, to_wire
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import batch_after, epoch, get_cursor, last_seq, set_cursor
-from vigil.push import HubPusher, PushError
+from vigil.fleet.threads import in_thread
+from vigil.push import HubPusher, PushError, refusal
 
 log = logging.getLogger(__name__)
 
-EVENTS_FORMAT = 1
 MAX_BATCH_BYTES = 262_144
 """Most bytes of events in one batch; the hub takes a body twice this size."""
 SEND_EVERY = 2.0
@@ -66,7 +66,7 @@ class EventSender:
 
     @property
     def dropped_total(self) -> int:
-        """How many events the hub has said it dropped since this sender was made."""
+        """How many events the hub has dropped for good since this sender was made."""
         return self._dropped_total
 
     @property
@@ -106,7 +106,7 @@ class EventSender:
             self._wait("the hub does not accept events yet", BACKOFF_MAX)
             return BACKOFF_MAX
         if status != 200:
-            return self._failed(f"the hub answered HTTP {status}")
+            return self._failed(refusal(status))
         acked = _count(answer, "acked")
         if acked is None:
             return self._failed("the hub's answer has no valid cursor")
@@ -114,11 +114,13 @@ class EventSender:
             return self._failed("the hub took a batch and did not move its cursor")
         # A hub can be ahead when this store was put back from an older copy. The numbers past
         # the batch then belong to events it was never sent, so they are not skipped.
+        # Short of the end, the rest is sent again, and what the hub dropped of it told again.
+        covered = acked >= batch[-1][0]
         acked = min(acked, batch[-1][0])
         set_cursor(conn, HUB, store, acked)
         self._backoff = 0.0
         self._retry_at = None
-        dropped = min(_count(answer, "dropped") or 0, len(batch))
+        dropped = min(_count(answer, "dropped") or 0, len(batch)) if covered else 0
         self._dropped_total += dropped
         self._note(
             f"the hub dropped {dropped} of the {len(batch)} events in the last batch"
@@ -149,21 +151,6 @@ class EventSender:
         log.warning("fleet: sending events: %s", error)
 
 
-async def _in_thread(work: Callable[[], float]) -> float:
-    """Run `work` in a thread. When cancelled, even more than once, wait for it to end, so that no
-    connection it opened outlives the caller (as `vigil.fleet.collector` does)."""
-    task = asyncio.ensure_future(asyncio.to_thread(work))
-    try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-        while not task.done():
-            with contextlib.suppress(asyncio.CancelledError):
-                await asyncio.wait({task})
-        if not task.cancelled():
-            task.exception()  # retrieved, or asyncio would log it with its text
-        raise
-
-
 async def run_outbox(
     sender: EventSender, store: Callable[[], sqlite3.Connection], feed: FleetFeed
 ) -> None:
@@ -172,7 +159,11 @@ async def run_outbox(
     or a busy machine would ask a failing hub again with every one of them.
 
     `store` opens the fleet store. It is called in a worker thread for each step, and the
-    connection is closed there."""
+    connection is closed there.
+
+    A stop waits for the request in flight. That is bounded by the pusher's time-outs for
+    connecting and for each read, so a hub that sends its answer very slowly can hold a stop for
+    longer than either."""
 
     def step() -> float:
         try:
@@ -183,7 +174,7 @@ async def run_outbox(
 
     while True:
         seen = feed.cursor
-        wait = await _in_thread(step)
+        wait = await in_thread(step)
         if sender.retry_in > 0:
             await asyncio.sleep(sender.retry_in)
         else:

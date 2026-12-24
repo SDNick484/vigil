@@ -250,6 +250,10 @@ def clean_attrs(attrs: Mapping[str, object]) -> dict[str, AttrValue]:
     }
 
 
+EVENTS_FORMAT = 1
+"""The `format` of a batch of events: a machine sends this one, and a hub takes no other."""
+
+
 def to_wire(event: Event) -> dict[str, Any]:
     """`event` as a JSON object. The machine is not in it: a hub takes that from the URL."""
     return {
