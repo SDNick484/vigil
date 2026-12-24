@@ -29,8 +29,8 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from vigil.fleet.events import EVENTS_FORMAT, Event, EventError, parse_event
+from vigil.fleet.store import event_bytes, last_seq
 from vigil.fleet.store import ingest as store_batch
-from vigil.fleet.store import last_seq
 from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore
 from vigil.index.db import to_db
 from vigil.web import hub_only, state
@@ -46,6 +46,8 @@ EVENTS_MAX_BYTES = 524_288
 MAX_BATCH_EVENTS = 500
 """Most events in one batch."""
 
+_MAX_SEQ = 2**63 - 1
+"""The largest number SQLite gives an event."""
 _EPOCH = re.compile(r"[0-9a-f]{16}")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 
@@ -164,6 +166,10 @@ async def heartbeat(request: Request, name: str) -> JSONResponse:
     return _answer(409, ok=False, need_snapshot=True)
 
 
+class _Full(Exception):
+    """The machine has as many events stored here as it may."""
+
+
 @dataclass(frozen=True, slots=True)
 class _Batch:
     """A batch whose envelope is well formed."""
@@ -174,6 +180,10 @@ class _Batch:
     """Those that `parse_event` took."""
     count: int
     """How many events were sent, dropped ones included."""
+    after: int | None
+    """The number the machine goes on from; None from one too old to say."""
+    last: int | None
+    """The number of the last event sent; None as above."""
     problem: str | None
     """What was wrong with the first event dropped, naming a field and never what it held."""
 
@@ -196,6 +206,12 @@ def _parse_batch(body: bytes, name: str) -> _Batch:
         raise SnapshotError("events: must be a list")
     if len(sent) > MAX_BATCH_EVENTS:
         raise SnapshotError(f"events: at most {MAX_BATCH_EVENTS}")
+    after, last = data.get("after"), data.get("last_seq")
+    if after is not None and (type(after) is not int or not 0 <= after < first_seq):
+        raise SnapshotError("after: must be an integer from 0 to below first_seq")
+    lowest = first_seq + len(sent) - 1
+    if last is not None and (type(last) is not int or not lowest <= last <= _MAX_SEQ):
+        raise SnapshotError("last_seq: must be an integer no lower than the events sent reach")
     events: list[Event] = []
     problem: str | None = None
     for item in sent:
@@ -208,17 +224,20 @@ def _parse_batch(body: bytes, name: str) -> _Batch:
         if item.get("machine", name) != name:
             raise SnapshotError("machine")
         events.append(event)
-    return _Batch(epoch, first_seq, events, len(sent), problem)
+    return _Batch(epoch, first_seq, events, len(sent), after, last, problem)
 
 
 def _take_batch(
-    fleet: Callable[[], sqlite3.Connection], name: str, body: bytes
+    fleet: Callable[[], sqlite3.Connection], name: str, body: bytes, max_bytes: int
 ) -> tuple[_Batch, int, int]:
     """Parse and store a batch from machine `name`. Returns it with the hub's cursor into that
-    machine's events and the store's last `seq`. Opens a connection and closes it, so it runs in
-    one thread."""
+    machine's events and the store's last `seq`. Raises `_Full` when the events stored for the
+    machine already take `max_bytes`, unless the batch only asks for the cursor. Opens a
+    connection and closes it, so it runs in one thread."""
     batch = _parse_batch(body, name)
     with contextlib.closing(fleet()) as conn:
+        if batch.count and event_bytes(conn, name) >= max_bytes:
+            raise _Full
         acked = store_batch(
             conn,
             name,
@@ -227,17 +246,29 @@ def _take_batch(
             batch.events,
             received_at=datetime.now(UTC),
             count=batch.count,
+            after=batch.after,
+            last=batch.last,
         )
         return batch, acked, last_seq(conn)
 
 
-@router.post("/ingest/{name}/events", responses={**_REFUSALS, 500: {}})
+@router.post(
+    "/ingest/{name}/events",
+    responses={
+        **_REFUSALS,
+        500: {},
+        507: {"description": "the machine's events take all the space it may use here"},
+    },
+)
 async def post_events(request: Request, name: str) -> JSONResponse:
     """Store a batch of machine `name`'s events: `{"format": 1, "epoch": "<16 hex digits>",
-    "first_seq": <int>, "events": [...]}`, at most 500, none to only ask for the cursor. Answers
+    "first_seq": <int>, "events": [...]}`, at most 500, none to only ask for the cursor. A machine
+    whose numbers have holes, because it deletes old events, adds `"after"`, the number it goes on
+    from, and `"last_seq"`, that of the last event in the batch. Answers
     `{"ok": true, "acked": <int>, "dropped": <int>}`: the last event the hub holds without a gap
     before it, and how many of these it left out as malformed (`acked` counts those too).
-    Otherwise `{"ok": false, "reason": "..."}` with 403, 413, 422 (nothing was stored), or 500."""
+    Otherwise `{"ok": false, "reason": "..."}` with 403, 413, 422 (nothing was stored), 500, or
+    507 (the machine has `hub_mode.max_events_mb` of events stored, and none of these was)."""
     store = _store(request, name)
     if isinstance(store, JSONResponse):
         return store
@@ -246,8 +277,14 @@ async def post_events(request: Request, name: str) -> JSONResponse:
         return _refused(413, f"batch larger than {EVENTS_MAX_BYTES} bytes")
     web = state(request)
     assert web.fleet is not None  # a hub always has one (`create_app`)
+    limit = web.config.hub_mode.max_events_mb
     try:
-        batch, acked, last = await asyncio.to_thread(_take_batch, web.fleet, name, body)
+        batch, acked, last = await asyncio.to_thread(
+            _take_batch, web.fleet, name, body, limit * 1_000_000
+        )
+    except _Full:
+        _log.warning("hub: refused events from %s: it has %d MB of them stored", name, limit)
+        return _refused(507, f"the events stored for {name!r} are at the limit of {limit} MB")
     except SnapshotError as error:
         return _refused(422, str(error))
     except (OSError, sqlite3.Error) as error:

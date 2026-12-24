@@ -11,17 +11,22 @@ import os
 import re
 import shlex
 import shutil
+import sqlite3
 import sys
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from contextlib import closing
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
 from vigil import claude_cli, paths, setup
 from vigil.config import Config, ConfigError, load_config
+from vigil.fleet.outbox import HUB
 from vigil.harness.claude import events as claude_events
+from vigil.index.db import to_db
 from vigil.paths import config_home
 from vigil.terminal import is_wsl, terminal_argv
 
@@ -395,6 +400,104 @@ def _startup(config_dir: Path) -> list[Check]:
     return checks
 
 
+_FLEET_MAX_MB = 250
+"""The size of `fleet.db` from which it is reported."""
+_UNSENT_MAX = timedelta(days=14)
+"""The age from which events the hub has not taken are reported."""
+
+
+def _fleet(config: Config, now: datetime) -> list[Check]:
+    """The fleet store, when there is one: its size, what each machine has stored on a hub, and
+    what this one has not sent. It is opened for reading only."""
+    path = paths.fleet_path()
+    if not path.is_file():
+        return []
+    checks = [_fleet_size(path)]
+    details: list[Callable[[sqlite3.Connection], Check]] = []
+    if config.mode == "hub":
+        details.append(lambda conn: _fleet_machines(conn, config.hub_mode.max_events_mb))
+    elif config.fleet.enabled and config.hub is not None:
+        details.append(lambda conn: _fleet_unsent(conn, now))
+    if details:
+        try:
+            with closing(_read_only(path)) as conn:
+                checks += [detail(conn) for detail in details]
+        except sqlite3.Error as error:
+            checks.append(
+                Check(
+                    "fleet_events",
+                    "warning",
+                    f"cannot read {path} ({type(error).__name__})",
+                    "Start vigil once: it brings the file up to date when it opens it.",
+                )
+            )
+    return checks
+
+
+def _read_only(path: Path) -> sqlite3.Connection:
+    """A connection that writes nothing. While nobody has the file open there is no log beside it,
+    and SQLite would leave one, owned by whoever runs this, unless told that nothing changes."""
+    in_use = path.with_name(path.name + "-wal").exists()
+    how = "mode=ro" if in_use else "immutable=1"
+    return sqlite3.connect(f"{path.as_uri()}?{how}", uri=True, timeout=10)
+
+
+def _fleet_size(path: Path) -> Check:
+    size = path.stat().st_size / 1_000_000
+    message = f"the fleet store {path} takes {size:.1f} MB"
+    if size <= _FLEET_MAX_MB:
+        return Check("fleet_size", "ok", message)
+    return Check(
+        "fleet_size",
+        "warning",
+        f"{message}, more than {_FLEET_MAX_MB} MB",
+        "Old events are deleted once a day while vigil runs, except those of a run that has not "
+        "ended and those the hub has not taken. The file keeps its size: to shrink it, stop vigil "
+        f"and run: sqlite3 {shlex.quote(str(path))} VACUUM",
+    )
+
+
+def _fleet_machines(conn: sqlite3.Connection, limit: int) -> Check:
+    rows = conn.execute(
+        "SELECT machine, sum(bytes), sum(cursors) FROM ("
+        "SELECT machine, bytes, 0 AS cursors FROM event_sizes "
+        "UNION ALL SELECT machine, 0, 1 FROM cursors) GROUP BY machine ORDER BY machine"
+    ).fetchall()
+    each = ", ".join(
+        f"{machine} {size / 1_000_000:.1f} MB (cursors: {cursors})"
+        for machine, size, cursors in rows
+    )
+    message = f"events stored, of {limit} MB for each machine: {each or 'none'}"
+    full = [machine for machine, size, _ in rows if size >= limit * 1_000_000]
+    if not full:
+        return Check("fleet_machines", "ok", message)
+    return Check(
+        "fleet_machines",
+        "warning",
+        f"{message}; no more are taken from {', '.join(full)}",
+        "The machine keeps them and sends them later. Look for why it sends so many, or raise "
+        "`hub_mode.max_events_mb` in the vigil config.",
+    )
+
+
+def _fleet_unsent(conn: sqlite3.Connection, now: datetime) -> Check:
+    count, oldest = conn.execute(
+        "SELECT count(*), min(observed_at) FROM events WHERE seq > coalesce((SELECT seq FROM "
+        "cursors WHERE machine = ? AND epoch = (SELECT value FROM meta WHERE key = 'epoch')), 0)",
+        (HUB,),
+    ).fetchone()
+    if oldest is None or oldest >= (to_db(now - _UNSENT_MAX) or ""):
+        return Check("fleet_unsent", "ok", f"events not yet sent to the hub: {count}")
+    days = (now - datetime.fromisoformat(oldest)).days
+    return Check(
+        "fleet_unsent",
+        "warning",
+        f"events not yet sent to the hub: {count}, the oldest from {days} days ago",
+        "They are kept until the hub takes them. `fleet.last_error` in /api/v1/health says why it "
+        "does not; just after the live view was turned on, they may still be on their way.",
+    )
+
+
 def run_checks(env: Mapping[str, str]) -> list[Check]:
     """Every check, in the order they are shown."""
     config, config_check = _config()
@@ -410,6 +513,7 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     checks += _display_and_terminal(settings, env, note)
     checks.append(_port(settings.port) if config is not None else _not_checked("port"))
     checks += _startup(config_home())
+    checks += _fleet(settings, datetime.now(UTC)) if config is not None else []
     return checks
 
 

@@ -38,9 +38,10 @@ CI runs exactly this; run it before every commit:
 - Analysis (`vigil.analysis`) reports names, ids, counts, sizes, timings, line numbers and validated GitHub pull request links only, never transcript content; every string goes through its cleaner. Its cache holds the same and nothing more.
 - vigil ships the `session-retro` skill as package data and prints it on request; it never installs it. Analysis is local and peer-forwarded; a hub neither computes nor stores it.
 - A hub never runs any agent binary, and has no route that starts, answers, or messages an agent.
-- Ingest also accepts `POST /ingest/{name}/events`, a batch of fleet events, under the same `push` rule. The hub drops an event that fails the allow-list or the shape rules and stores the rest of the batch; it refuses a batch only for a malformed envelope or an event that names another machine.
+- Ingest also accepts `POST /ingest/{name}/events`, a batch of fleet events, under the same `push` rule. The hub drops an event that fails the allow-list or the shape rules and stores the rest of the batch; it refuses a batch only for a malformed envelope, an event that names another machine, or a machine whose stored events have reached `hub_mode.max_events_mb`.
 - Fleet events (`vigil.fleet`) carry names, ids, counts, kinds, and times only: attribute keys come from one allow-list (`vigil.fleet.events.ATTRS`), and for anything else the machine drops the attribute, and the hub drops the event.
 - The fleet collector and the event sender run only with `[fleet] enabled = true`, and never on a hub. With it off, a local vigil starts neither and creates no `fleet.db`.
+- Fleet events are deleted only by retention (`vigil.fleet.retention`), and only when their run has ended, its rollup holds what they add, and, on a machine that sends to a hub, the hub has acknowledged them. Retention takes the time from a clock that is passed in, and never changes a cursor's `seq`.
 - The live page (`GET /live`) is served under the strict content security policy `vigil.web.fleet.LIVE_CSP`, with no inline script or style.
 
 ## Append points

@@ -280,6 +280,9 @@ Decision: ADR 0005.
   the hub.
 - Pace: one batch every 2 seconds while there is something to send. Backfill sends up to 5 batches
   a second. Failures back off from 5 seconds to 300, as push does today.
+- Retention leaves holes in the numbers. A batch therefore also says the number it goes on from
+  (`after`) and the number of its last event (`last_seq`), so that the hub can tell a hole from
+  events it was not sent.
 - The collector keeps events for 45 days. Claude Code appears to delete transcripts at about 30
   days, so a machine must reach the hub at least once in that window for nothing to be lost. The
   collector warns when unsent events are older than 14 days.
@@ -311,7 +314,13 @@ Decision: ADR 0006. Size figures come from one machine's real history (`07-sessi
   the run's rollup exists. Rollups are kept until the owner deletes them: start, end, harness,
   model, counts per tool kind, tokens, hand-off outcome, and state totals.
 - Expected size: 14 to 28 MB per machine per 30 days of detail, 52 MB at the busiest observed rate.
-  Two machines stay under about 120 MB. Rollups add a few hundred bytes per run.
+  Two machines stay under about 120 MB. Rollups add a few hundred bytes per run. A synthetic month
+  at the most events a week of real history gave, about 63,000, measures 42 MB with its indexes.
+- A run that is reopened keeps its rollup until it ends again, and the rollup is then replaced. A
+  run that has not ended has no rollup, and keeps its events.
+- One machine's events may take 100 MB (`hub_mode.max_events_mb`). Beyond that the hub answers 507
+  and stores nothing, and the machine keeps its outbox and backs off. The hub keeps the newest 8
+  cursors of each machine.
 - The deploy tool copies the whole data directory before every deploy and keeps five copies. The
   database must therefore stay small, which is why detail expires. A size check in `vigil doctor`
   warns above 250 MB.

@@ -32,6 +32,7 @@ from tests.conftest import (
     HubRelay,
     VigilEnv,
     freeze_tree,
+    make_event,
 )
 from tests.test_fleet_collector import append_tool_call, count, open_files, write_registry
 from tests.test_hub_mode import local
@@ -40,7 +41,7 @@ from vigil.config import Config, FleetConfig, HubClientConfig, load_config
 from vigil.fleet import collector, service
 from vigil.fleet.collector import collect_files
 from vigil.fleet.outbox import HUB, EventSender
-from vigil.fleet.store import epoch, get_cursor, last_seq, open_store
+from vigil.fleet.store import append, epoch, get_cursor, last_seq, open_store
 from vigil.paths import config_path, fleet_path
 from vigil.web.app import create_app
 
@@ -120,12 +121,12 @@ def test_with_fleet_off_nothing_starts(
     assert not fleet_path().exists()
 
 
-def test_without_a_hub_only_the_collector_starts(vigil_env_with_fleet: VigilEnv) -> None:
+def test_without_a_hub_no_outbox_starts(vigil_env_with_fleet: VigilEnv) -> None:
     bring_up_to_date(vigil_env_with_fleet.claude_home)
     app = create_app(load_config())
     assert not fleet_path().exists()  # nothing is created before the service starts
     with local(app) as client:
-        assert fleet_tasks(client) == {service.COLLECTOR}
+        assert fleet_tasks(client) == {service.COLLECTOR, service.RETENTION}
         assert client.get("/live").status_code == 200
         assert client.get("/api/v1/health").json()["fleet"] == {
             "collector_running": True,
@@ -139,7 +140,7 @@ def test_without_a_hub_only_the_collector_starts(vigil_env_with_fleet: VigilEnv)
 def test_with_a_hub_the_outbox_starts_too(vigil_env_with_fleet: VigilEnv, tmp_path: Path) -> None:
     app = create_app(with_hub(load_config(), tmp_path), hub_transport=FakeHub())
     with local(app) as client:
-        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX}
+        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX, service.RETENTION}
 
 
 @pytest.mark.parametrize("enabled", [False, True])
@@ -147,7 +148,7 @@ def test_a_hub_starts_no_collector_and_no_outbox(hub_env: HubEnv, enabled: bool)
     config = load_config(hub_env.config_path)
     app = create_app(dataclasses.replace(config, fleet=FleetConfig(enabled=enabled)))
     with local(app) as client:
-        assert fleet_tasks(client) == set()
+        assert fleet_tasks(client) == {service.RETENTION}
         assert client.get("/api/v1/lanes").json()["lanes"] == []
         assert client.get("/api/v1/health").json()["fleet"] is None
     assert hub_env.bin.calls("claude") == []
@@ -296,7 +297,7 @@ def test_the_test_client_stops_the_fleet_cleanly(
         with local(app) as client:
             assert hub.asked.wait(WITHIN)
             app.state.vigil.feed.close()  # as `vigil serve` does first
-            assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX}
+            assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX, service.RETENTION}
         gc.collect()
     assert [str(one.message) for one in caught if one.category is ResourceWarning] == []
     # The fleet works in asyncio's threads; the watcher's own is another kind, and ends a bit later.
@@ -328,7 +329,9 @@ def test_a_task_that_dies_leaves_the_service_running(
     hub = FakeHub()
     app = create_app(with_hub(load_config(), tmp_path), hub_transport=hub)
     with local(app) as client:
-        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX} - {name}
+        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX, service.RETENTION} - {
+            name
+        }
         health = client.get("/api/v1/health").json()["fleet"]
         assert health["collector_running"] == (name != service.COLLECTOR)
         assert health["sender_running"] == (name != service.OUTBOX)
@@ -352,7 +355,7 @@ def test_a_store_that_cannot_be_opened_leaves_the_service_running(
         assert app.state.vigil.watcher_ready.wait(WITHIN)
         assert client.get("/").status_code == 200
         assert wait_for(lambda: ("PUT", "/ingest/desk/sessions") in hub.sent(), WITHIN)
-        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX}
+        assert fleet_tasks(client) == {service.COLLECTOR, service.OUTBOX, service.RETENTION}
     assert "a live pass failed: OperationalError" in caplog.text
     assert str(tmp_path) not in "".join(
         record.getMessage() for record in caplog.records if record.name.startswith("vigil.fleet")
@@ -445,3 +448,24 @@ def test_the_running_service_keeps_the_hub_up_to_date(
         append_tool_call(project / f"{NAMED}.jsonl", "call-appended", "Read")
         assert wait_for(new_call_arrived, WITHIN)
         assert cursor() > before
+
+
+def test_a_hub_deletes_what_has_expired(hub_env: HubEnv) -> None:
+    old = datetime.now(UTC) - timedelta(days=40)
+    path = hub_env.data_dir / "fleet.db"
+    with contextlib.closing(open_store(path)) as conn:
+        ends = make_event(name="session.ended", at=old + timedelta(hours=1))
+        append(conn, [make_event(at=old), ends], received_at=old)
+
+        def names() -> list[str]:
+            return [row[0] for row in conn.execute("SELECT name FROM events")]
+
+        with local(create_app(load_config(hub_env.config_path))):
+            assert wait_for(lambda: names() == ["session.ended"], WITHIN)
+    assert hub_env.bin.calls("claude") == []
+
+
+def test_a_hub_with_no_store_yet_gets_none_from_retention(hub_env: HubEnv) -> None:
+    with local(create_app(load_config(hub_env.config_path))) as client:
+        assert fleet_tasks(client) == {service.RETENTION}
+    assert not (hub_env.data_dir / "fleet.db").exists()

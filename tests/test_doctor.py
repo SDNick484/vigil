@@ -1,14 +1,22 @@
+import contextlib
 import json
 import os
 import shutil
+import sqlite3
 import stat
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
 
-from tests.conftest import HANDMADE_PROJECT_DIR, VigilEnv
+from tests.conftest import HANDMADE_PROJECT_DIR, T0, VigilEnv, make_event
 from vigil import cli, setup
 from vigil.commands import doctor
+from vigil.config import load_config
+from vigil.fleet.events import Event
+from vigil.fleet.outbox import HUB
+from vigil.fleet.store import append, epoch, open_store, set_cursor
+from vigil.paths import fleet_path
 from vigil.setup import Health
 
 CLAUDE_OUT = "2.1.312 (Claude Code)\n  --bg  Start in the background\n  attach\n  agents\n"
@@ -385,3 +393,94 @@ def test_every_problem_line_says_how_to_fix_it(healthy: Doctor) -> None:
     problems = [i for i, line in enumerate(lines) if line.startswith("PROBLEM")]
     assert len(problems) == 4
     assert all(lines[i + 1].strip().startswith("fix:") for i in problems)
+
+
+# The fleet store ---------------------------------------------------------------------------
+
+
+def fleet_store(*events: Event) -> None:
+    with contextlib.closing(open_store(fleet_path())) as conn:
+        append(conn, events)
+
+
+def with_hub(healthy: Doctor) -> None:
+    token = healthy.tmp_path / "push-token"
+    token.write_text("x" * 40)
+    token.chmod(0o600)
+    healthy.config(
+        'machine = "desk"\n[fleet]\nenabled = true\n'
+        f'[hub]\nurl = "https://hub.example.com"\ntoken_file = "{token}"\n'
+    )
+
+
+def test_no_fleet_store_is_not_mentioned_and_not_made(healthy: Doctor) -> None:
+    with_hub(healthy)
+    assert not [name for name in healthy.checks() if name.startswith("fleet")]
+    assert not fleet_path().exists()
+
+
+def test_a_large_fleet_store_is_a_warning(healthy: Doctor) -> None:
+    fleet_store(make_event())
+    check = healthy.checks()["fleet_size"]
+    assert check.status == "ok" and str(fleet_path()) in check.message
+    healthy.monkeypatch.setattr(doctor, "_FLEET_MAX_MB", 0.01)
+    check = healthy.checks()["fleet_size"]
+    assert check.status == "warning" and check.fix is not None and "VACUUM" in check.fix
+
+
+def test_events_unsent_for_more_than_14_days_are_a_warning(healthy: Doctor) -> None:
+    with_hub(healthy)
+    fleet_store(make_event(at=T0), make_event(at=T0 + timedelta(days=3), record="r2"))
+    config = load_config()
+
+    def unsent(days: float) -> doctor.Check:
+        checks = doctor._fleet(config, T0 + timedelta(days=days))
+        (check,) = [check for check in checks if check.id == "fleet_unsent"]
+        return check
+
+    assert unsent(13.9).status == "ok" and unsent(13.9).message.endswith(": 2")
+    late = unsent(15)
+    assert late.status == "warning" and "2, the oldest from 15 days ago" in late.message
+    with contextlib.closing(open_store(fleet_path())) as conn:
+        set_cursor(conn, HUB, epoch(conn), 1)
+    assert unsent(15).status == "ok"
+    assert unsent(18).status == "warning"
+
+
+def test_a_machine_with_no_hub_has_nothing_unsent(healthy: Doctor) -> None:
+    healthy.config("[fleet]\nenabled = true\n")
+    fleet_store(make_event(at=T0 - timedelta(days=99)))
+    assert "fleet_unsent" not in healthy.checks()
+
+
+def test_a_hub_reports_what_each_machine_has_stored(healthy: Doctor) -> None:
+    healthy.config('mode = "hub"\n[[machines]]\nname = "desk"\n')
+    fleet_store(make_event(), make_event(machine="laptop"))
+    with contextlib.closing(open_store(fleet_path())) as conn, conn:
+        for number in range(3):
+            set_cursor(conn, "desk", f"e{number}", 1)
+        conn.execute("UPDATE event_sizes SET bytes = 42000000 WHERE machine = 'desk'")
+    files = sorted(fleet_path().parent.iterdir())
+    check = healthy.checks()["fleet_machines"]
+    assert sorted(fleet_path().parent.iterdir()) == files  # not even a log beside the store
+    assert check.status == "ok" and check.message == (
+        "events stored, of 100 MB for each machine: "
+        "desk 42.0 MB (cursors: 3), laptop 0.0 MB (cursors: 0)"
+    )
+    with contextlib.closing(open_store(fleet_path())) as conn, conn:
+        conn.execute("UPDATE event_sizes SET bytes = 100000000 WHERE machine = 'desk'")
+        assert healthy.checks()["fleet_machines"].status == "ok"  # it is not committed
+    check = healthy.checks()["fleet_machines"]
+    assert check.status == "warning" and check.message.endswith("no more are taken from desk")
+    assert check.fix is not None and "hub_mode.max_events_mb" in check.fix
+
+
+def test_a_fleet_store_from_before_this_version_is_left_as_it_is(healthy: Doctor) -> None:
+    healthy.config('mode = "hub"\n[[machines]]\nname = "desk"\n')
+    fleet_path().parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(fleet_path())) as conn:
+        conn.execute("CREATE TABLE cursors (machine TEXT)")
+    before = fleet_path().read_bytes()
+    check = healthy.checks()["fleet_events"]
+    assert check.status == "warning" and "OperationalError" in check.message
+    assert fleet_path().read_bytes() == before
