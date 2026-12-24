@@ -59,6 +59,8 @@ FOLDERS_EVERY = 5.0
 """The least time (s) between two listings of `projects/` made for lookups that missed."""
 LOG_EVERY = 60.0
 """The least time (s) between two log lines about the same failure."""
+LOG_FORGET = 10 * LOG_EVERY
+"""Seconds after which a failure that has not come back is forgotten, with its count."""
 SLICE_SECONDS = 0.1
 """How long one slice of a sweep may hold up a live pass; the file it is reading is finished."""
 
@@ -69,8 +71,9 @@ class FailureLog:
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
-        self._seen: dict[tuple[str, str], tuple[float, int]] = {}
-        """When each failure was last logged, and how often it was left out since."""
+        self._seen: dict[tuple[str, str], tuple[float, int, float]] = {}
+        """When each failure was last logged, how often it was left out since, and when it was last
+        reported."""
 
     def report(self, what: str, error: Exception) -> None:
         """Log that `what` happened because of `error`, unless it was logged a moment ago."""
@@ -78,15 +81,17 @@ class FailureLog:
         now = self._clock()
         last = self._seen.get(key)
         if last is not None and now - last[0] < LOG_EVERY:
-            self._seen[key] = (last[0], last[1] + 1)
+            self._seen[key] = (last[0], last[1] + 1, now)
             return
-        # Forget those with nothing left to tell, or every file that ever failed would stay.
+        # Forget those with nothing left to tell, and those long gone, or every file that ever
+        # failed would stay.
         self._seen = {
-            other: (at, left_out)
-            for other, (at, left_out) in self._seen.items()
-            if left_out or now - at < LOG_EVERY
+            other: (at, left_out, reported)
+            for other, (at, left_out, reported) in self._seen.items()
+            if now - reported < (LOG_FORGET if left_out else LOG_EVERY)
         }
-        self._seen[key] = (now, 0)
+        last = self._seen.get(key)
+        self._seen[key] = (now, 0, now)
         if last is not None and last[1]:
             more = f" (and {last[1]} more times since the last such line)"
         else:
@@ -213,13 +218,14 @@ def live_sources(
     return sources, missing
 
 
-def _project_folders(claude_home: Path) -> list[Path] | None:
-    """The folders directly under `projects/`, or None when it cannot be listed."""
+def _project_folders(claude_home: Path) -> list[Path]:
+    """The folders directly under `projects/`: none when there is no such folder, as before the
+    first session. Raises `OSError` when it cannot be listed."""
     try:
         with os.scandir(claude_home / "projects") as entries:
             return sorted(Path(entry.path) for entry in entries if entry.is_dir())
-    except OSError:
-        return None
+    except FileNotFoundError:
+        return []
 
 
 def _find_folder(folders: Sequence[Path], session: str) -> Path | None:
@@ -270,7 +276,7 @@ class _Listing:
 
     sources: list[SourceFile]
     folders: dict[str, Path]
-    projects: list[Path] | None
+    projects: list[Path]
 
 
 @dataclass(slots=True)
@@ -338,7 +344,11 @@ class _Passes:
             ended = {session for session, run in before.items() if run.pid} - running
             shown = running | ended
             self.tracked = {name: kept for name, kept in self.tracked.items() if name in shown}
-            missing = {session for session in sorted(shown) if not self._read(conn, session)}
+            missing = {
+                session
+                for session in sorted(shown)
+                if not self._read(conn, session, ended=session in ended)
+            }
             for session, run in self.runs.items():
                 # A state was recorded, so a transcript may be about to appear: look at once.
                 if session not in before or before[session].at != run.at:
@@ -347,9 +357,10 @@ class _Passes:
                 self._read(conn, session)
             return last_seq(conn)
 
-    def _read(self, conn: sqlite3.Connection, session: str) -> bool:
+    def _read(self, conn: sqlite3.Connection, session: str, *, ended: bool = False) -> bool:
         """Read what is new in the files of `session`. False when its folder is not known, or no
-        longer holds its transcript; the folder is then forgotten."""
+        longer holds its transcript; the folder is then forgotten. A session that has just `ended`
+        is read for the last time, so its files are listed again first."""
         now = self.clock()
         folder = self.folders.get(session)
         tracked = self.tracked.get(session)
@@ -360,10 +371,13 @@ class _Passes:
         if (
             tracked is None
             or is_last
+            or ended
             or now >= tracked.listed_at + (CHANGED_EVERY if tracked.changed else DISCOVER_EVERY)
         ):
             settled, settled_at = (
-                ({}, now) if tracked is None else self._settled(conn, tracked, at_once=is_last)
+                ({}, now)
+                if tracked is None
+                else self._settled(conn, tracked, at_once=is_last or ended)
             )
             sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
             if folder is None or missing:
@@ -405,9 +419,9 @@ class _Passes:
         for key, path in tracked.settled.items():
             try:
                 status = path.stat()
-            except OSError:
+                known = get_source(conn, _row_key(key, finished=True))
+            except OSError, sqlite3.Error:
                 continue  # if it is still there, reading it reports what is wrong
-            known = get_source(conn, _row_key(key, finished=True))
             if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
                 settled[key] = path
         return settled, now
@@ -430,8 +444,9 @@ class _Passes:
             folder = _find_folder(self.projects, session)
             if folder is None and now >= self.projects_due:
                 self.projects_due = now + FOLDERS_EVERY
-                listed = _project_folders(self.claude_home)
-                if listed is not None:
+                # When they cannot be listed, the next sweep reports it.
+                with contextlib.suppress(OSError):
+                    listed = _project_folders(self.claude_home)
                     new = sorted(set(listed).difference(self.projects))
                     self.projects = listed
                     folder = _find_folder(new, session)
@@ -446,15 +461,15 @@ class _Passes:
 
     def list_sources(self) -> _Listing:
         """Every source, session folder, and project folder. It opens no connection and changes
-        nothing here, so it may run beside the other calls."""
+        nothing here, so it may run beside the other calls. Raises `OSError` when `projects/`
+        cannot be listed: `discover` finds nothing then, which is not the same as no files."""
         sources = discover(self.claude_home)
         return _Listing(sources, session_folders(sources), _project_folders(self.claude_home))
 
     def start_sweep(self, listing: _Listing) -> None:
         """Take what `list_sources` returned as the sweep to do."""
         self.folders = listing.folders
-        if listing.projects is not None:
-            self.projects = listing.projects
+        self.projects = listing.projects
         self.pending.extend(listing.sources)
 
     def sweep_slice(self) -> int:
@@ -505,7 +520,8 @@ async def run(
     """Collect until cancelled: a live pass every `live_every` seconds, and a sweep at start,
     `sweep_every` seconds after the last one, and when `scanned` is set. A sweep clears `scanned`.
     When it is set again within `sweep_gap` seconds of a sweep that did, it stays set until then.
-    A sweep whose files cannot be listed is tried again after `sweep_gap` seconds.
+    A sweep whose files cannot be listed is tried again after `sweep_gap` seconds, and what was
+    known before it stays, `scanned` included.
 
     `store` opens the fleet store, and is called in worker threads. `feed` gets the store's last
     `seq` when it moves. `clock` tells the seconds that pace the loop.
@@ -527,6 +543,8 @@ async def run(
                 except Exception as error:
                     failures.report("a sweep pass failed", error)
                     next_sweep = clock() + sweep_gap
+                    if after_scan:
+                        scanned.set()
                 listing = None
                 if after_scan:
                     next_scanned = clock() + sweep_gap

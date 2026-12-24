@@ -95,12 +95,16 @@ def install_agents(transcript: Path, count: int, *, finished: bool = True) -> li
 
 
 def write_registry(
-    claude_home: Path, session: str, status: str = "busy", updated_at: datetime = T0
+    claude_home: Path,
+    session: str,
+    status: str = "busy",
+    updated_at: datetime = T0,
+    pid: int | None = None,
 ) -> Path:
-    """A registry file for `session`, in the name of this test's own (living) process."""
+    """A registry file for `session`, in the name of the living process `pid` (this test's own)."""
     folder = claude_home / "sessions"
     folder.mkdir(exist_ok=True)
-    path = folder / f"{os.getpid()}.json"
+    path = folder / f"{pid or os.getpid()}.json"
     updated = int(updated_at.timestamp() * 1000)
     path.write_text(
         json.dumps({"sessionId": session, "status": status, "statusUpdatedAt": updated})
@@ -645,7 +649,7 @@ class Stepped:
                 self.lookups.append(self.now)
             return find(folders, session)
 
-        def counted_list(home: Path) -> list[Path] | None:
+        def counted_list(home: Path) -> list[Path]:
             self.listings.append(self.now)
             return list_folders(home)
 
@@ -914,6 +918,28 @@ def test_a_finished_agent_that_writes_again_is_read_within_five_seconds(
     assert len(others) == 299 and max(others.values()) <= 3
 
 
+def test_the_final_read_of_a_session_lists_its_agents_again(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (working,) = install_agents(main, 1, finished=False)
+    (done,) = install_agents(main, 1)
+    registry = write_registry(claude_home, SESSION)
+    stepped.until(20)
+    listed_at = stepped.passes.tracked[SESSION].listed_at
+    stepped.until(listed_at + 30)  # so that the last listing is half a second old
+    assert stepped.count("agent.finished") == 1 and stepped.count("agent.started") == 2
+    working.with_suffix(".meta.json").write_text('{"finished": true}')
+    install_agents(main, 2, finished=False)
+    working.with_suffix(".meta.json").write_text('{"finished": true}')
+    append_tool_call(done, "again", "Read")
+    before = stepped.count("tool.started")
+    registry.unlink()
+    stepped.until(stepped.now + 0.5, step=0.5)
+    assert stepped.count("agent.finished") == 2 and stepped.count("agent.started") == 3
+    assert stepped.count("tool.started") == before + 2
+
+
 def test_a_live_session_that_moves_is_followed(
     stepped: Stepped, claude_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -1024,6 +1050,49 @@ def test_failure_log_forgets_what_has_nothing_to_tell() -> None:
     assert [what for what, _ in failures._seen] == ["twice", "later"]
 
 
+def test_failure_log_forgets_what_has_not_failed_for_long() -> None:
+    now = 0.0
+    failures = collector.FailureLog(clock=lambda: now)
+    for _ in range(3):
+        for number in range(1000):
+            failures.report(f"cannot read {number}", OSError())
+    assert len(failures._seen) == 1000
+    now = 9 * collector.LOG_EVERY
+    failures.report("cannot read 0", OSError())
+    assert len(failures._seen) == 1000  # their counts are still to be told
+    now += 86_400
+    failures.report("later", OSError())
+    assert [what for what, _ in failures._seen] == ["later"]
+
+
+def test_a_store_that_fails_for_one_agent_does_not_stop_the_pass(
+    stepped: Stepped,
+    claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    sessions = {"s1": os.getpid(), "s2": os.getppid(), "s3": 1}
+    paths = {session: install_one_transcript(claude_home, 2, session) for session in sessions}
+    registry = {name: write_registry(claude_home, name, pid=pid) for name, pid in sessions.items()}
+    install_agents(paths["s1"], 1)
+    stepped.until(5)
+    assert stepped.passes.tracked["s1"].settled
+
+    def fail(conn: sqlite3.Connection, key: str) -> tuple[int, int, int] | None:
+        if key.endswith("agent-done0.jsonl#finished"):
+            raise sqlite3.OperationalError("placeholder")
+        return get_source(conn, key)
+
+    monkeypatch.setattr(collector, "get_source", fail)
+    before = stepped.count("tool.started")
+    for session, path in paths.items():
+        append_tool_call(path, f"{session}-more", "Read")
+    registry["s3"].unlink()
+    stepped.until(6)  # the pass that looks at the finished agents
+    assert "a live pass failed: OperationalError" in caplog.text
+    assert stepped.count("tool.started") == before + 3
+
+
 def test_a_live_source_that_cannot_be_stored_does_not_stop_the_others(
     stepped: Stepped,
     claude_home: Path,
@@ -1050,34 +1119,58 @@ def test_a_live_source_that_cannot_be_stored_does_not_stop_the_others(
 # What `run` does when a pass fails or is cancelled.
 
 
+needs_modes = pytest.mark.skipif(os.geteuid() == 0, reason="root can list any folder")
+
+
+@needs_modes
 def test_a_failed_listing_is_tried_again_after_the_gap(
-    loop: Loop, monkeypatch: pytest.MonkeyPatch
+    loop: Loop, caplog: pytest.LogCaptureFixture
 ) -> None:
     path = install_one_transcript(loop.claude_home, lines=2)
-    failures = 0
+    projects = loop.claude_home / "projects"
 
     async def body() -> None:
         await until(lambda: loop.count("tool.started") == 1)
         await loop.passes()
-        real = collector._project_folders
-
-        def fail(home: Path) -> list[Path] | None:
-            nonlocal failures
-            failures += 1
-            raise RuntimeError("placeholder")
-
-        monkeypatch.setattr(collector, "_project_folders", fail)
         append_tool_call(path, "t9", "Read")
-        loop.scanned.set()
-        await until(lambda: failures == 1)
-        await loop.passes()
-        monkeypatch.setattr(collector, "_project_folders", real)
+        projects.chmod(0)
+        try:
+            loop.scanned.set()
+            await until(lambda: "a sweep pass failed: PermissionError" in caplog.text)
+            await loop.passes()
+            assert loop.scanned.is_set()  # still asked for
+        finally:
+            projects.chmod(0o755)
         await loop.passes()
         assert loop.count("tool.started") == 1
         loop.clock.ahead += 30
         await until(lambda: loop.count("tool.started") == 2)
+        assert not loop.scanned.is_set()
 
     loop.run(body)
+
+
+@needs_modes
+def test_an_unlistable_projects_folder_is_not_an_empty_one(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    stepped.sweep()
+    path.parent.parent.chmod(0)
+    try:
+        with pytest.raises(PermissionError):
+            stepped.passes.list_sources()
+        stepped.passes._look_up({"s9"})  # nor does a lookup fail, or forget the folders
+    finally:
+        path.parent.parent.chmod(0o755)
+    assert stepped.passes.folders == {SESSION: path.parent}
+    assert stepped.passes.projects == [path.parent]
+
+
+def test_a_home_with_no_projects_yet_is_an_empty_one(stepped: Stepped) -> None:
+    listing = stepped.passes.list_sources()
+    assert (listing.sources, listing.folders, listing.projects) == ([], {}, [])
 
 
 def test_run_corrects_a_state_left_by_an_earlier_run(loop: Loop) -> None:
