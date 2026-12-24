@@ -8,9 +8,9 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -199,7 +199,8 @@ def state_events(
     machine: str,
     at: datetime,
 ) -> list[Event]:
-    """The `session.state_changed` events that turn `before` into `now`.
+    """The `session.state_changed` events that turn `before` into `now`. `advance` gives the map
+    to pass as `before` the next time.
 
     `before` is what was last recorded for each session, each `at` the time of that event. The `at`
     argument is the time of this probe. It stamps what is inferred (a session that is gone is idle,
@@ -238,7 +239,11 @@ def state_events(
                 source="registry",
             )
         )
-    events += [inferred(run, "idle") for session, run in before.items() if session not in now]
+    events += [
+        inferred(run, "idle")
+        for session, run in before.items()
+        if session not in now and run.state != "idle"
+    ]
     return events
 
 
@@ -248,3 +253,38 @@ def after_failure(before: Mapping[str, LiveRun] | None, at: datetime) -> dict[st
         session: replace(run, state="unknown", waiting_on=None, at=at)
         for session, run in (before or {}).items()
     }
+
+
+def advance(
+    before: Mapping[str, LiveRun] | None,
+    now: Mapping[str, LiveRun] | None,
+    events: Iterable[Event],
+    *,
+    at: datetime,
+    keep: timedelta = timedelta(minutes=10),
+) -> dict[str, LiveRun]:
+    """The map to record after one pass, where `events` is what `state_events` returned for
+    `before`, `now`, and `at`.
+
+    A session that is gone stays as idle for `keep`: a file being replaced can be missing from one
+    listing (the Claude home may be on a Windows drive), and a session forgotten then would come
+    back with the id of an event already stored."""
+    if now is None:
+        return after_failure(before, at)
+    before = before or {}
+    stamps = {event.session: event.observed_at for event in events}
+    recorded: dict[str, LiveRun] = {}
+    for session, run in now.items():
+        old = before.get(session)
+        kept = run.at if old is None else old.at
+        recorded[session] = replace(run, at=stamps.get(session, kept))
+    for session, run in before.items():
+        if session in now:
+            continue
+        # No pid: its process may now serve another session (`/clear`), and `read_registry` must
+        # not carry this one over that session's file.
+        if run.state != "idle":
+            recorded[session] = replace(run, state="idle", waiting_on=None, at=at, pid=0)
+        elif at - run.at < keep:
+            recorded[session] = replace(run, pid=0)
+    return recorded

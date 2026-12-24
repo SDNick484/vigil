@@ -14,6 +14,7 @@ from vigil.fleet.events import event_id, parse_event, to_wire
 from vigil.fleet.store import append, runs_between
 from vigil.harness.claude.live import (
     LiveRun,
+    advance,
     after_failure,
     process_alive,
     read_registry,
@@ -393,3 +394,89 @@ def test_a_carried_run_needs_a_living_process(claude_home: Path, living: bool) -
     runs = read_registry(claude_home, alive=probe, previous=good, sleep=lambda seconds: None)
     assert runs == (good if living else {})
     assert seen == [(101, None)]
+
+
+def blip(
+    conn: sqlite3.Connection | None = None,
+) -> tuple[dict[str, LiveRun], dict[str, LiveRun]]:
+    """A running session missing from one reading and back, unchanged, in the next. Returns the
+    map recorded while it was gone and the one after."""
+    now = {"s1": LiveRun("s1", "running", None, T0, None, 101)}
+    one, two = T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)
+    first = state_events({}, now, machine="desk", at=T0)
+    m0 = advance({}, now, first, at=T0)
+    gone = state_events(m0, {}, machine="desk", at=one)
+    m1 = advance(m0, {}, gone, at=one)
+    back = state_events(m1, now, machine="desk", at=two)
+    m2 = advance(m1, now, back, at=two)
+
+    assert [(e.attrs["vigil.state"], e.source) for e in gone] == [("idle", "inferred")]
+    assert [(e.attrs["vigil.state"], e.observed_at) for e in back] == [("running", two)]
+    assert back[0].id != first[0].id
+    if conn is not None:
+        for event in (*first, *gone, *back):
+            assert append(conn, [event]) == 1
+    return m1, m2
+
+
+def test_a_session_missing_from_one_reading_recovers(fleet_db: sqlite3.Connection) -> None:
+    m1, m2 = blip(fleet_db)
+    one, two = T0 + timedelta(seconds=1), T0 + timedelta(seconds=2)
+    assert m1 == {"s1": LiveRun("s1", "idle", None, one, None)}
+    assert m2 == {"s1": LiveRun("s1", "running", None, two, None, 101)}
+    (row,) = runs_between(fleet_db, T0, two)
+    assert (row.state, row.state_at) == ("running", two)
+
+
+def test_a_time_earlier_than_the_recorded_one_is_stamped_at_the_probe() -> None:
+    _, recorded = blip()
+    now = {"s1": LiveRun("s1", "idle", None, T0 + timedelta(milliseconds=1500), None, 101)}
+    probed = T0 + timedelta(seconds=3)
+    (event,) = state_events(recorded, now, machine="desk", at=probed)
+    assert (event.observed_at, event.source) == (probed, "registry")
+
+
+def test_a_session_that_stays_gone_is_reported_once_then_dropped() -> None:
+    before = {"s1": LiveRun("s1", "requires_action", "question", T0, None, 101)}
+    gone_at = T0 + timedelta(seconds=1)
+    events = state_events(before, {}, machine="desk", at=gone_at)
+    recorded = advance(before, {}, events, at=gone_at)
+    assert recorded == {"s1": LiveRun("s1", "idle", None, gone_at, None)}
+
+    almost = gone_at + timedelta(minutes=10) - timedelta(seconds=1)
+    assert state_events(recorded, {}, machine="desk", at=almost) == []
+    assert advance(recorded, {}, [], at=almost) == recorded
+    assert advance(recorded, {}, [], at=gone_at + timedelta(minutes=10)) == {}
+    assert advance(recorded, {}, [], at=almost, keep=timedelta(minutes=1)) == {}
+
+
+def test_an_unchanged_session_keeps_the_time_of_its_last_event() -> None:
+    recorded = {"s1": LiveRun("s1", "running", None, T0, "2.1.355", 101)}
+    now = {"s1": LiveRun("s1", "running", None, T0 + timedelta(seconds=9), "2.1.356", 102)}
+    for seconds in (1, 2):
+        at = T0 + timedelta(seconds=seconds)
+        events = state_events(recorded, now, machine="desk", at=at)
+        assert events == []
+        recorded = advance(recorded, now, events, at=at)
+        assert recorded == {"s1": LiveRun("s1", "running", None, T0, "2.1.356", 102)}
+
+
+def test_advancing_past_a_failed_probe_is_after_failure() -> None:
+    later = T0 + timedelta(seconds=5)
+    recorded = {"s1": LiveRun("s1", "running", None, T0, None, 101)}
+    events = state_events(recorded, None, machine="desk", at=later)
+    assert advance(recorded, None, events, at=later) == after_failure(recorded, later)
+    assert advance(None, None, [], at=later) == {}
+
+
+def test_a_gone_session_is_not_carried_over_a_torn_file(claude_home: Path) -> None:
+    """After `/clear`, the old session stays in the map beside the new one of the same process."""
+    write_registry(claude_home, pid=101, sessionId="s2", status="busy")
+    old = {"s1": LiveRun("s1", "running", None, T0, None, 101)}
+    now = read(claude_home)
+    at = T0 + timedelta(seconds=1)
+    recorded = advance(old, now, state_events(old, now, machine="desk", at=at), at=at)
+    # Whichever order the map is in, the torn file is the new session's.
+    (claude_home / "sessions" / "101.json").write_text("{")
+    for order in (recorded, dict(reversed(recorded.items()))):
+        assert list(read(claude_home, previous=order)) == ["s2"]
