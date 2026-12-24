@@ -14,6 +14,8 @@ from vigil.fleet.events import (
     Count,
     EventError,
     Flag,
+    Ident,
+    Model,
     Name,
     clean_attrs,
     event_id,
@@ -39,7 +41,20 @@ def test_the_names_and_attribute_keys_of_the_design() -> None:
     assert len(ATTRS) == 39
     assert ATTRS["vigil.run.kind"] == Choice(frozenset({"main", "subagent", "workflow", "worker"}))
     assert ATTRS["vigil.pending_background"] == Count()
-    assert ATTRS["gen_ai.tool.name"] == Name()
+    assert ATTRS["vigil.project"] == Name()
+    idents = {key for key, kind in ATTRS.items() if kind == Ident()}
+    assert idents == {
+        "gen_ai.tool.name",
+        "gen_ai.tool.call.id",
+        "gen_ai.agent.name",
+        "gen_ai.transfer.target.name",
+        "vigil.permission.id",
+        "vigil.handoff.id",
+        "vigil.policy.hash",
+        "vigil.audit.hash",
+    }
+    models = {key for key, kind in ATTRS.items() if kind == Model()}
+    assert models == {"gen_ai.request.model", "gen_ai.response.model"}
 
 
 def test_clean_attrs_keeps_only_listed_keys_with_valid_values() -> None:
@@ -65,13 +80,24 @@ def test_clean_attrs_keeps_only_listed_keys_with_valid_values() -> None:
     ("kind", "good", "bad"),
     [
         (Name(), ["", "x" * 120], ["x" * 121, "a\tb", "a\x7fb", "\ud800", 1, None, ["a"]]),
+        (Name(), ["my app", "...", "a.b"], ["a/b", "a\\b", "/", ".", ".."]),
+        (
+            Ident(),
+            ["Bash", "toolu_01Ab", "mcp__0a1b2c3d", "plugin:agent", "7", "a.b-c", "x" * 120],
+            ["", "x" * 121, "a b", "a/b", "a\\b", "-a", ".a", "_a", "a\n", "é", 1, None],
+        ),
+        (
+            Model(),
+            ["haiku", "claude-opus-5-5[1m]", "vendor/model", "model@20260101", "a.b:0"],
+            ["", "x" * 121, "/models/home/user", "a/b/c", "a/", "/a", "a b", "a\\b", "[1m]", 1],
+        ),
         (Count(), [0, 2**53], [-1, 2**53 + 1, True, 1.0, "1"]),
         (Flag(), [True, False], [0, 1, "true"]),
         (Choice(frozenset({"a"})), ["a"], ["b", 1, ["a"]]),
     ],
 )
 def test_attribute_kinds(
-    kind: Name | Count | Flag | Choice, good: list[Any], bad: list[Any]
+    kind: Name | Ident | Model | Count | Flag | Choice, good: list[Any], bad: list[Any]
 ) -> None:
     assert all(kind.accepts(value) for value in good)
     assert not any(kind.accepts(value) for value in bad)
@@ -132,6 +158,24 @@ def test_parse_event_takes_the_machine_from_the_caller() -> None:
         {"run": None},
         {"harness": 1},
         {"harness_version": "x" * 201},
+        {"harness_version": "x" * 41},
+        {"harness_version": "/home/user/secret text"},
+        {"harness_version": "2.1 beta"},
+        {"harness_version": ""},
+        {"harness": ""},
+        {"harness": "a b"},
+        {"session": ""},
+        {"session": "/home/user/secret"},
+        {"run": ""},
+        {"run": "../x"},
+        {"run": "x" * 121},
+        {"parent_run": ""},
+        {"parent_run": "/home/user/secret prompt text"},
+        {"attrs": {"gen_ai.tool.name": "rm -rf /home/user"}},
+        {"attrs": {"gen_ai.tool.call.id": "/home/user/secret"}},
+        {"attrs": {"gen_ai.agent.name": "/home/user/secret"}},
+        {"attrs": {"gen_ai.request.model": "/models/home/user"}},
+        {"attrs": {"vigil.project": "C:\\Users\\person\\app"}},
         {"parent_run": "a\ud800b"},
         {"semconv": None},
     ],

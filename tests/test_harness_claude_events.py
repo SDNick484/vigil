@@ -1,5 +1,6 @@
 """`vigil.harness.claude.events`: Claude Code transcripts to content-free fleet events."""
 
+import hashlib
 import json
 import os
 import re
@@ -174,7 +175,7 @@ def test_every_real_session_starts_once_with_its_project(claude_home: Path) -> N
         main, *_ = discover_session(claude_home, project, path.stem)
         (started,) = parse(main, "session.started")
         assert started.attrs == {
-            "vigil.project": started.attrs["vigil.project"],
+            "vigil.project": "fixture-repo",
             "vigil.session.origin": "new",
             "vigil.run.kind": "main",
         }
@@ -469,28 +470,156 @@ def test_hostile_values_cost_a_field_not_the_read(tmp_path: Path) -> None:
         ],
     )
     parsed = parse_source(source, 0, machine="desk")
-    assert [e.name for e in parsed.events] == [
-        "session.started",
-        "usage.recorded",
-        "tool.started",
-        "tool.finished",
-        "context.compacted",
-    ]
+    assert [e.name for e in parsed.events] == ["session.started", "context.compacted"]
+    assert parsed.drift["bad_id"] == 3
     for event in parsed.events:
         assert parse_event(to_wire(event), "desk") == event
     assert parsed.drift["bad_line"] == 1
     assert parsed.offset == source.path.stat().st_size
 
 
-def test_a_file_name_that_is_not_text_is_made_safe(tmp_path: Path) -> None:
+def test_a_file_name_that_is_not_text_is_skipped(tmp_path: Path) -> None:
     project = tmp_path / "projects" / "p"
     project.mkdir(parents=True)
-    path = project / os.fsdecode(b"bad\xff.jsonl")
-    path.write_text(json.dumps(record("user", "u1", message={"content": "hi"})) + "\n")
-    (source,) = discover(tmp_path)
-    (started,) = parse_source(source, 0, machine="desk").events
-    for value in (source.key, started.session, started.run):
-        value.encode()
+    (project / os.fsdecode(b"bad\xff.jsonl")).write_text("")
+    assert discover(tmp_path) == []
+
+
+def test_files_whose_names_are_not_ids_are_skipped(tmp_path: Path) -> None:
+    project = tmp_path / "projects" / "p"
+    for session in ("good", "my notes"):
+        subagents = project / session / "subagents"
+        subagents.mkdir(parents=True)
+        (project / f"{session}.jsonl").write_text("")
+        (subagents / "agent-ab12.jsonl").write_text("")
+        (subagents / "agent-my notes.jsonl").write_text("")
+        (subagents / "agent-.jsonl").write_text("")
+    assert [(s.session, s.run) for s in discover(tmp_path)] == [("good", "good"), ("good", "ab12")]
+
+
+@pytest.mark.parametrize(
+    ("cwd", "project"),
+    [
+        ("/home/user/src/app", "app"),
+        ("/home/user/src/app/", "app"),
+        ("C:\\Users\\person\\secret-client\\app", "app"),
+        ("\\\\wsl$\\distro\\home", "home"),
+        ("\\\\server\\share", None),
+        ("/", None),
+        ("/home/user/..", None),
+        ("", None),
+    ],
+)
+def test_the_project_is_one_folder_name(tmp_path: Path, cwd: str, project: str | None) -> None:
+    source = handmade_source(tmp_path, lines=[{**record("user", "u1"), "cwd": cwd}])
+    (started,) = parse(source, "session.started")
+    assert started.attrs.get("vigil.project") == project
+
+
+def test_a_fork_starts_from_its_first_record_with_a_cwd(tmp_path: Path) -> None:
+    copied = assistant_record(uuid="u1", request_session="s-orig")
+    source = handmade_source(
+        tmp_path, lines=[{**copied, "cwd": "/home/user/src/first"}, record("user", "u2")]
+    )
+    (started,) = parse(source, "session.started")
+    assert started.attrs["vigil.project"] == "first"
+
+
+@pytest.mark.parametrize("name", ["MCP__srv__x", " mcp__srv__x", "mcp__srv__x "])
+def test_near_misses_of_an_mcp_name_are_hashed(tmp_path: Path, name: str) -> None:
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
+    (tool,) = parse(source, "tool.started")
+    assert tool.attrs["gen_ai.tool.name"] == (
+        "mcp__" + hashlib.sha256(name.strip().encode()).hexdigest()[:8]
+    )
+
+
+@pytest.mark.parametrize("name", ["/home/user/secret.txt", "rm -rf /home/user", "", None])
+def test_a_tool_name_that_is_not_an_id_is_dropped(tmp_path: Path, name: str | None) -> None:
+    line = assistant_record(uuid="u1", tool_use=("t1", "Read"))
+    line["message"]["content"][-1]["name"] = name
+    (tool,) = parse(handmade_source(tmp_path, lines=[line]), "tool.started")
+    assert tool.attrs == {"gen_ai.tool.call.id": "t1", "vigil.tool.kind": "other"}
+
+
+@pytest.mark.parametrize("bad", ["", "/home/user/secret", "a b", None, 7])
+def test_a_bad_id_drops_the_event_and_is_counted(tmp_path: Path, bad: object) -> None:
+    call = assistant_record(uuid="u1", tool_use=("t1", "Read"), usage={"input_tokens": 1})
+    call["message"]["id"] = bad
+    call["message"]["content"][-1]["id"] = bad
+    result = tool_result_record(uuid="u2", call_id="t1")
+    result["message"]["content"][0]["tool_use_id"] = bad
+    parsed = parse_source(handmade_source(tmp_path, lines=[call, result]), 0, machine="desk")
+    assert [e.name for e in parsed.events] == ["session.started"]
+    assert parsed.drift == Counter({"bad_id": 3})
+
+
+def test_usage_with_no_count_is_not_an_event(tmp_path: Path) -> None:
+    source = handmade_source(
+        tmp_path,
+        lines=[
+            assistant_record(uuid="u1", message_id="m1", usage={"input_tokens": "5"}),
+            assistant_record(uuid="u2", message_id="m1", usage={"input_tokens": 5}),
+            assistant_record(uuid="u3", message_id="m2", usage={}),
+        ],
+    )
+    (usage,) = parse(source, "usage.recorded")
+    assert usage.attrs == {"gen_ai.usage.input_tokens": 5}
+
+
+def test_no_text_from_a_file_reaches_an_event(tmp_path: Path) -> None:
+    marker = "MARKER-7f3a"
+    path = f"/home/user/{marker}"
+    sentence = f"{marker} is a secret"
+    project = tmp_path / "projects" / "p"
+    subagents = project / "s1" / "subagents"
+    subagents.mkdir(parents=True)
+
+    def line(kind: str, uuid: str, **message: Any) -> dict[str, Any]:
+        return {
+            **record(kind, uuid, message=message),
+            "cwd": f"/{marker}/{marker}/app",
+            "version": sentence,
+        }
+
+    call = {"type": "tool_use", "id": "t1", "name": f"srv/{marker}", "input": {"c": marker}}
+    path_call = {"type": "tool_use", "id": path, "name": "Read", "input": {}}
+    lines = [
+        line("user", "u1", content=sentence),
+        line(
+            "assistant",
+            "u2",
+            id="m1",
+            model=path,
+            usage={"input_tokens": 1, "service_tier": marker},
+            content=[
+                {"type": "thinking", "thinking": marker},
+                {"type": "text", "text": marker},
+                call,
+                path_call,
+            ],
+        ),
+        line(
+            "user", "u3", content=[{"type": "tool_result", "tool_use_id": "t1", "content": marker}]
+        ),
+    ]
+    text = "".join(f"{json.dumps(x)}\n" for x in lines)
+    (project / "s1.jsonl").write_text(text)
+    (subagents / "agent-ab12.jsonl").write_text(text)
+    (subagents / "agent-ab12.meta.json").write_text(
+        json.dumps({"agentType": path, "model": path, "parentAgentId": path, "description": marker})
+    )
+    events = [e for s in discover(tmp_path) for e in parse_source(s, 0, machine="desk").events]
+    assert {e.name for e in events} == {
+        "session.started",
+        "agent.started",
+        "usage.recorded",
+        "tool.started",
+        "tool.finished",
+    }
+    for event in events:
+        assert marker not in json.dumps(to_wire(event))
+        assert parse_event(to_wire(event), "desk") == event
 
 
 def test_finish_event(claude_home: Path) -> None:

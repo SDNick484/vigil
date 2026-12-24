@@ -47,6 +47,10 @@ _MAX_COUNT = 2**53
 """The largest integer every JSON reader holds exactly."""
 _NAME = re.compile(r"[a-z]+(\.[a-z_]+)+")
 _ID = re.compile(r"[0-9a-f]{32}")
+_IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
+_MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@\[\]-]*(/[A-Za-z0-9_.:@\[\]-]+)?")
+VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
+"""What a `harness_version` may be."""
 
 
 def _is_printable(value: str) -> bool:
@@ -57,12 +61,48 @@ def _is_printable(value: str) -> bool:
 
 @dataclass(frozen=True, slots=True)
 class Name:
-    """A short string: an id, or the name of a model, tool, agent or project."""
+    """A short free label, such as a project's name. It can never be a path."""
 
     max_len: int = 120
 
     def accepts(self, value: object) -> bool:
-        return isinstance(value, str) and len(value) <= self.max_len and _is_printable(value)
+        return (
+            isinstance(value, str)
+            and len(value) <= self.max_len
+            and _is_printable(value)
+            and "/" not in value
+            and "\\" not in value
+            and value not in (".", "..")
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Ident:
+    """An id, or the name of a tool or agent: ASCII letters, digits, `_`, `.`, `:` and `-`,
+    starting with a letter or digit. No space or path fits."""
+
+    max_len: int = 120
+
+    def accepts(self, value: object) -> bool:
+        return (
+            isinstance(value, str)
+            and len(value) <= self.max_len
+            and _IDENT.fullmatch(value) is not None
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Model:
+    """A model's name, which may have a provider before one `/` or a suffix such as `[1m]`."""
+
+    max_len: int = 120
+
+    def accepts(self, value: object) -> bool:
+        return (
+            isinstance(value, str)
+            and len(value) <= self.max_len
+            and _MODEL.fullmatch(value) is not None
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,7 +132,7 @@ class Choice:
         return isinstance(value, str) and value in self.values
 
 
-type AttrKind = Name | Count | Flag | Choice
+type AttrKind = Name | Ident | Model | Count | Flag | Choice
 
 
 def _choice(*values: str) -> Choice:
@@ -107,26 +147,26 @@ ATTRS: Mapping[str, AttrKind] = {
     "vigil.waiting_on": _choice("permission", "question", "reply", "other"),
     "vigil.pending_background": Count(),
     "vigil.end.reason": Name(),
-    "gen_ai.agent.name": Name(),
-    "gen_ai.request.model": Name(),
+    "gen_ai.agent.name": Ident(),
+    "gen_ai.request.model": Model(),
     "vigil.agent.depth": Count(),
     "error.type": Name(),
     "vigil.duration_ms": Count(),
-    "gen_ai.response.model": Name(),
+    "gen_ai.response.model": Model(),
     "gen_ai.response.finish_reasons": Name(),
     "gen_ai.usage.input_tokens": Count(),
     "gen_ai.usage.output_tokens": Count(),
     "gen_ai.usage.cache_read.input_tokens": Count(),
     "gen_ai.usage.cache_write.input_tokens": Count(),
     "gen_ai.provider.name": Name(),
-    "gen_ai.tool.name": Name(),
-    "gen_ai.tool.call.id": Name(),
+    "gen_ai.tool.name": Ident(),
+    "gen_ai.tool.call.id": Ident(),
     "vigil.tool.kind": _choice("read", "edit", "execute", "search", "fetch", "agent", "other"),
     "vigil.tool.status": _choice("completed", "failed", "cancelled"),
-    "vigil.permission.id": Name(),
+    "vigil.permission.id": Ident(),
     "vigil.permission.outcome": Name(),
     "vigil.permission.decided_by": _choice("policy", "owner", "timeout"),
-    "vigil.handoff.id": Name(),
+    "vigil.handoff.id": Ident(),
     "vigil.handoff.state": _choice(
         "offered",
         "running",
@@ -139,13 +179,13 @@ ATTRS: Mapping[str, AttrKind] = {
         "discarded",
         "expired",
     ),
-    "gen_ai.transfer.target.name": Name(),
+    "gen_ai.transfer.target.name": Ident(),
     "vigil.handoff.kind": Name(),
-    "vigil.policy.hash": Name(),
+    "vigil.policy.hash": Ident(),
     "vigil.audit.action": Name(),
     "vigil.audit.actor": Name(),
     "vigil.audit.outcome": Name(),
-    "vigil.audit.hash": Name(),
+    "vigil.audit.hash": Ident(),
     "vigil.suspended_ms": Count(),
     "vigil.drift.kind": _choice("unknown_record", "missing_field"),
     "vigil.drift.name": Name(),
@@ -230,6 +270,24 @@ def _optional_string(data: Mapping[object, object], key: str) -> str | None:
     return None if _field(data, key) is None else _string(data, key)
 
 
+def _ident(data: Mapping[object, object], key: str) -> str:
+    value = _string(data, key)
+    if not Ident().accepts(value):
+        raise EventError(f"bad field: {key}")
+    return value
+
+
+def _optional_ident(data: Mapping[object, object], key: str) -> str | None:
+    return None if _field(data, key) is None else _ident(data, key)
+
+
+def _version(data: Mapping[object, object]) -> str | None:
+    value = _optional_string(data, "harness_version")
+    if value is not None and not VERSION.fullmatch(value):
+        raise EventError("bad field: harness_version")
+    return value
+
+
 def _time(data: Mapping[object, object]) -> datetime:
     text = _string(data, "t")
     try:
@@ -263,11 +321,11 @@ def parse_event(data: object, machine: str) -> Event:
         name=_string(data, "name"),
         observed_at=_time(data),
         machine=machine,
-        harness=_string(data, "harness"),
-        harness_version=_optional_string(data, "harness_version"),
-        session=_string(data, "session"),
-        run=_string(data, "run"),
-        parent_run=_optional_string(data, "parent_run"),
+        harness=_ident(data, "harness"),
+        harness_version=_version(data),
+        session=_ident(data, "session"),
+        run=_ident(data, "run"),
+        parent_run=_optional_ident(data, "parent_run"),
         source=_string(data, "source"),
         attrs=_attrs(data),
     )

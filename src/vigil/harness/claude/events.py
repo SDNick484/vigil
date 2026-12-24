@@ -1,13 +1,14 @@
 """Claude Code's transcript and subagent files as content-free fleet events.
 
-Every attribute goes through `clean_attrs`, and every other string an event carries is made safe
-to store and send. Files are only ever opened for reading.
+Every attribute goes through `clean_attrs`, and every other string an event carries has the shape
+a hub takes: a file whose ids do not is skipped. Files are only ever opened for reading.
 
 A forked session's file starts with copies of its source's records. A copied `assistant` record
 says so (`requestSessionId`) and emits nothing. A copied `user` record is not marked, so the ids
 of usage and tool events come from the message id or call id alone: the same call seen in two
 files is one event. What remains: a copied tool result whose original file is gone is counted for
-the fork."""
+the fork, and copied `system` records emit `turn.finished` and `context.compacted` again under the
+fork's key."""
 
 import hashlib
 import json
@@ -18,10 +19,10 @@ from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import islice
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PureWindowsPath
 from typing import IO, Any
 
-from vigil.fleet.events import Event, clean_attrs, event_id
+from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
 
 HARNESS = "claude-code"
 HEAD = 200
@@ -80,8 +81,7 @@ _TOKEN_ATTRS = {
 _SHARED_NAMES = frozenset({"usage.recorded", "tool.started", "tool.finished"})
 """Events whose id does not depend on the file they were read from (forks copy their records)."""
 _AGENT_FILES = (("agent-*.jsonl", "subagent"), ("workflows/wf_*/agent-*.jsonl", "workflow"))
-_MAX_FIELD = 200
-"""The longest string a hub takes outside the attributes."""
+_IDENT = Ident()
 
 type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
@@ -121,11 +121,18 @@ def _utf8(text: str) -> str:
     return text.encode(errors="replace").decode()
 
 
-def _field(text: str) -> str:
-    """`text` as a hub takes it in a field: no control character or surrogate, and not too long."""
+def _drift_name(value: object) -> str:
+    """A record type as drift names it: short, and with no control character or surrogate."""
+    if not isinstance(value, str):
+        return "?"
     return "".join(
-        "?" if unicodedata.category(char) in ("Cc", "Cs") else char for char in text[:_MAX_FIELD]
+        "?" if unicodedata.category(char) in ("Cc", "Cs") else char for char in value[:120]
     )
+
+
+def _id(value: object) -> str | None:
+    """`value` when it can be an id in an event, else None."""
+    return value if isinstance(value, str) and _IDENT.accepts(value) else None
 
 
 def _relative_key(claude_home: Path, path: Path) -> str:
@@ -145,16 +152,15 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _agent_source(claude_home: Path, path: Path, session: str, kind: str) -> SourceFile:
+def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: str) -> SourceFile:
     meta = _meta(path)
     depth = meta.get("spawnDepth")
-    parent = _text(meta.get("parentAgentId"))
     return SourceFile(
         key=_relative_key(claude_home, path),
         path=path,
-        session=_field(session),
-        run=_field(path.stem.removeprefix("agent-")),
-        parent_run=_field(parent or session),
+        session=session,
+        run=run,
+        parent_run=_id(meta.get("parentAgentId")) or session,
         kind=kind,
         label=_text(meta.get("agentType")),
         model=_text(meta.get("model")),
@@ -164,8 +170,9 @@ def _agent_source(claude_home: Path, path: Path, session: str, kind: str) -> Sou
 
 
 def discover_session(claude_home: Path, project_dir: Path, session: str) -> list[SourceFile]:
-    """The sources of one session in `project_dir`: its main transcript and its agents' files."""
-    if session.startswith(".") or "/" in session:
+    """The sources of one session in `project_dir`: its main transcript and its agents' files.
+    The ids come from file names, and a file whose name is not one is skipped."""
+    if _id(session) is None:
         return []
     sources: list[SourceFile] = []
     main = project_dir / f"{session}.jsonl"
@@ -174,8 +181,8 @@ def discover_session(claude_home: Path, project_dir: Path, session: str) -> list
             SourceFile(
                 key=_relative_key(claude_home, main),
                 path=main,
-                session=_field(session),
-                run=_field(session),
+                session=session,
+                run=session,
                 parent_run=None,
                 kind="main",
                 label=None,
@@ -186,11 +193,10 @@ def discover_session(claude_home: Path, project_dir: Path, session: str) -> list
         )
     subagents = project_dir / session / "subagents"
     for pattern, kind in _AGENT_FILES:
-        sources += [
-            _agent_source(claude_home, path, session, kind)
-            for path in sorted(subagents.glob(pattern))
-            if path.is_file()
-        ]
+        for path in sorted(subagents.glob(pattern)):
+            run = _id(path.stem.removeprefix("agent-"))
+            if run is not None and path.is_file():
+                sources.append(_agent_source(claude_home, path, session, run, kind))
     return sources
 
 
@@ -212,8 +218,9 @@ def tool_kind(name: str) -> str:
 
 def _tool_name(name: str) -> str:
     """An MCP tool's name holds its server's name, so it is sent as a hash."""
-    if name.startswith("mcp__"):
-        return "mcp__" + hashlib.sha256(_utf8(name).encode()).hexdigest()[:8]
+    stripped = name.strip()
+    if stripped.lower().startswith("mcp__"):
+        return "mcp__" + hashlib.sha256(_utf8(stripped).encode()).hexdigest()[:8]
     return name
 
 
@@ -242,13 +249,7 @@ def _is_copy(source: SourceFile, record: _Record) -> bool:
     )
 
 
-def _project_cwd(source: SourceFile, record: _Record) -> str | None:
-    """The `cwd` a main transcript's start can be taken from: a fork's copies do not count."""
-    cwd = record.get("cwd")
-    return cwd if isinstance(cwd, str) and not _is_copy(source, record) else None
-
-
-def _opening(source: SourceFile, handle: IO[bytes]) -> tuple[int | None, str | None] | None:
+def _opening(handle: IO[bytes]) -> tuple[int | None, str | None] | None:
     """Where a main transcript's `session.started` is taken from, as the record's byte offset and
     `cwd`: the first record with one in the first `HEAD` lines, else the first record. None when
     the file is still too short to tell. It depends on the file alone, not on how it is read."""
@@ -258,10 +259,11 @@ def _opening(source: SourceFile, handle: IO[bytes]) -> tuple[int | None, str | N
         lines += 1
         if record is None:
             continue
-        if (cwd := _project_cwd(source, record)) is not None:
+        if (cwd := _text(record.get("cwd"))) is not None:
             return start, cwd
         if first is None:
             first = start
+    # `first` is None when all `HEAD` lines are unreadable: that session never gets a start.
     return (first, None) if lines == HEAD else None
 
 
@@ -279,7 +281,8 @@ def _session_fact(cwd: str | None) -> _Fact:
     """`session.started`. Its record key is fixed, so its id does not depend on which record it
     was taken from."""
     attrs: dict[str, object] = {
-        "vigil.project": PurePosixPath(cwd or "").name or None,
+        # Splits on both separators, so no Windows or UNC path is sent whole.
+        "vigil.project": PureWindowsPath(cwd or "").name or None,
         "vigil.session.origin": "new",
         "vigil.run.kind": "main",
     }
@@ -304,32 +307,35 @@ def _blocks(message: _Record, kind: str) -> Iterator[_Record]:
                 yield block
 
 
-def _assistant_facts(message: _Record, counted: set[str]) -> Iterator[_Fact]:
-    message_id = message.get("id")
+def _assistant_facts(message: _Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
     usage = message.get("usage")
-    if (
-        isinstance(message_id, str)
-        and message_id not in counted
-        and isinstance(usage, dict)
-        and message.get("model") != "<synthetic>"
-    ):
-        counted.add(message_id)
-        yield "usage.recorded", message_id, {attr: usage.get(k) for k, attr in _TOKEN_ATTRS.items()}
+    if isinstance(usage, dict) and message.get("model") != "<synthetic>":
+        tokens = clean_attrs({attr: usage.get(key) for key, attr in _TOKEN_ATTRS.items()})
+        message_id = _id(message.get("id"))
+        if tokens and message_id is None:
+            drift["bad_id"] += 1
+        elif tokens and message_id is not None and message_id not in counted:
+            counted.add(message_id)
+            yield "usage.recorded", message_id, tokens
     for block in _blocks(message, "tool_use"):
-        call_id, name = block.get("id"), block.get("name")
-        if isinstance(call_id, str) and isinstance(name, str):
-            attrs = {
-                "gen_ai.tool.name": _tool_name(name),
-                "gen_ai.tool.call.id": call_id,
-                "vigil.tool.kind": tool_kind(name),
-            }
-            yield "tool.started", call_id, attrs
+        call_id = _id(block.get("id"))
+        if call_id is None:
+            drift["bad_id"] += 1
+            continue
+        name = _text(block.get("name")) or ""
+        attrs = {
+            "gen_ai.tool.name": _tool_name(name),
+            "gen_ai.tool.call.id": call_id,
+            "vigil.tool.kind": tool_kind(name),
+        }
+        yield "tool.started", call_id, attrs
 
 
-def _user_facts(record: _Record, message: _Record) -> Iterator[_Fact]:
+def _user_facts(record: _Record, message: _Record, drift: Counter[str]) -> Iterator[_Fact]:
     for block in _blocks(message, "tool_result"):
-        call_id = block.get("tool_use_id")
-        if not isinstance(call_id, str):
+        call_id = _id(block.get("tool_use_id"))
+        if call_id is None:
+            drift["bad_id"] += 1
             continue
         if record.get("toolDenialKind") is not None:
             status = "cancelled"
@@ -342,13 +348,13 @@ def _user_facts(record: _Record, message: _Record) -> Iterator[_Fact]:
         )
 
 
-def _record_facts(record: _Record, counted: set[str]) -> Iterator[_Fact]:
+def _record_facts(record: _Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
     kind = record.get("type")
     message = record.get("message")
     if kind == "assistant" and isinstance(message, dict):
-        yield from _assistant_facts(message, counted)
+        yield from _assistant_facts(message, counted, drift)
     elif kind == "user" and isinstance(message, dict):
-        yield from _user_facts(record, message)
+        yield from _user_facts(record, message, drift)
     elif kind == "system" and record.get("subtype") == "turn_duration":
         attrs = {
             "vigil.duration_ms": record.get("durationMs"),
@@ -416,7 +422,7 @@ def _record_event(
         name=name,
         record_key=key or (uuid if isinstance(uuid, str) else f"@{start}"),
         at=at,
-        version=_field(version) if isinstance(version, str) else None,
+        version=version if isinstance(version, str) and VERSION.fullmatch(version) else None,
         origin="transcript",
         attrs=attrs,
     )
@@ -441,7 +447,7 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
         if source.kind != "main":
             agent_started = offset > 0 and _held_record(handle, offset)
         elif offset == 0:
-            opening = _opening(source, handle)
+            opening = _opening(handle)
             if opening is None:
                 return Parsed([], 0, drift)
         for start, line_end, record in _lines(handle, offset):
@@ -451,8 +457,7 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
                 continue
             kind = record.get("type")
             if not isinstance(kind, str) or kind not in _KNOWN_TYPES:
-                name = _field(kind) if isinstance(kind, str) else "?"
-                drift[f"unknown_record:{name}"] += 1
+                drift[f"unknown_record:{_drift_name(kind)}"] += 1
             at = _time(record.get("timestamp"))
             last = at or last
             facts: list[_Fact] = []
@@ -462,7 +467,7 @@ def parse_source(source: SourceFile, offset: int, *, machine: str) -> Parsed:
             elif opening is not None and start == opening[0]:
                 facts.append(_session_fact(opening[1]))
             if not _is_copy(source, record):
-                facts += _record_facts(record, counted)
+                facts += _record_facts(record, counted, drift)
             events += [
                 _record_event(
                     source,
