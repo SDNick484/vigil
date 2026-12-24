@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import NO_JOB, VigilEnv, freeze_tree, thaw_tree
-from vigil import __version__
+from vigil import __version__, claude_cli
 from vigil.claude_cli import LiveSession
 from vigil.config import load_config
 from vigil.index.db import connect
@@ -104,8 +104,10 @@ def test_sessions_list_and_filters(vigil_env: VigilEnv, web_client: TestClient) 
     assert NAMED in ids(web_client.get("/api/v1/sessions", params={"all": "true"}))
 
 
-def test_sessions_status_from_live_sessions(vigil_env: VigilEnv, web_client: TestClient) -> None:
-    vigil_env.bin.install("claude", stdout=CLAUDE_BG)
+def test_sessions_status_from_live_sessions(
+    vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path
+) -> None:
+    install_claude(vigil_env, transcript=tmp_path / "x", link=None, live=[])
     sessions = web_client.get("/api/v1/sessions").json()
     assert {s["status"] for s in sessions} == {"idle"}
     assert len(ids(web_client.get("/api/v1/sessions", params={"status": "idle"}))) == 7
@@ -1068,6 +1070,7 @@ def test_live_status_checked_at_and_peek(vigil_env: VigilEnv, tmp_path: Path) ->
     assert vigil_env.bin.calls("claude") == []
 
     caps, sessions = status.get()
+    assert sessions is not None
     assert caps.has_agents_json and sessions[NAMED].busy
     assert status.checked_at == wall
     calls = len(vigil_env.bin.calls("claude"))
@@ -1163,3 +1166,53 @@ def test_serving_unaffected_by_unreachable_hub(
         health = client.get("/api/v1/health").json()
         assert "cannot reach the hub" in health["hub"]["last_error"]
         assert health["hub"]["last_push_at"] is None
+
+
+# A probe that fails means `unknown`, never `idle`.
+
+
+@pytest.mark.parametrize("how", ["fails", "times out", "bad JSON"])
+def test_a_failed_probe_is_unknown_not_idle(
+    vigil_env: VigilEnv,
+    web_client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    how: str,
+) -> None:
+    vigil_env.bin.install("claude")
+    script = vigil_env.bin.directory / "claude"
+    agents = {
+        "fails": "sys.exit(1)",
+        "times out": "time.sleep(30)",
+        "bad JSON": "print('[{')",
+    }[how]
+    script.write_text(
+        f"#!{sys.executable}\n"
+        "import sys, time\n"
+        "if sys.argv[1:] == ['--version']:\n    print('2.1.355')\n"
+        "elif sys.argv[1:] == ['--help']:\n    print('  agents  List agents')\n"
+        f"else:\n    {agents}\n"
+    )
+    monkeypatch.setattr(claude_cli, "_LIVE_TIMEOUT", 0.3)
+    claude_cli.clear_cache()
+
+    sessions = web_client.get("/api/v1/sessions").json()
+    assert sessions and {item["status"] for item in sessions} == {"unknown"}
+    assert web_client.get(f"/api/v1/sessions/{NAMED}").json()["status"] == "unknown"
+    page = web_client.get("/").text
+    assert "<strong>0</strong> idle" in page
+    assert f"</span><strong>{len(sessions)}</strong> unknown" in page
+
+
+def test_live_status_reports_a_failed_probe(vigil_env: VigilEnv) -> None:
+    vigil_env.bin.install("claude", stdout="  agents  List agents\n")  # not a JSON list
+    claude_cli.clear_cache()
+    wall = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)
+    status = LiveStatus(clock=lambda: 100.0, wall=lambda: wall)
+    caps, sessions = status.get()
+    assert caps.has_agents_json and sessions is None
+    calls = len(vigil_env.bin.calls("claude"))
+    assert status.get() == (caps, None)  # cached for the TTL, as a good answer is
+    assert len(vigil_env.bin.calls("claude")) == calls
+    # The push loop sees that there is something new to send.
+    assert status.checked_at == wall
+    assert status.peek() == (caps, None, wall)

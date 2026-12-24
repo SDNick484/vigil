@@ -191,6 +191,8 @@ class ProjectGroup:
     """How many of the sessions are not active."""
     need_you: int = 0
     """How many of the sessions need a person (`needs_person`)."""
+    unknown_count: int = 0
+    """How many of the sessions that are not active have the status `unknown`."""
 
     @property
     def running(self) -> int:
@@ -203,15 +205,21 @@ class ProjectGroup:
 
 @dataclass(frozen=True)
 class StatusCounts:
-    """What the sessions page's summary line shows. `idle` is every session that is not active,
-    `unknown` ones included; `need_you` counts the active ones stopped at a permission prompt or a
-    question (`needs_person`), which are also counted as running or background."""
+    """What the sessions page's summary line shows. `unknown` is the sessions whose status is not
+    known and `idle` every other session that is not active; `need_you` counts the active ones
+    stopped at a permission prompt or a question (`needs_person`), which are also counted as
+    running or background."""
 
     running: int
     background: int
     idle: int
     projects: int
     need_you: int = 0
+    unknown: int = 0
+
+
+def _unknown(row: SessionRow) -> bool:
+    return row.status == "unknown" and not is_active(row)
 
 
 def group_by_project(rows: list[SessionRow]) -> list[ProjectGroup]:
@@ -229,6 +237,7 @@ def group_by_project(rows: list[SessionRow]) -> list[ProjectGroup]:
             active=any(is_active(s) for s in sessions),
             idle_count=sum(1 for s in sessions if not is_active(s)),
             need_you=sum(1 for s in sessions if needs_person(s)),
+            unknown_count=sum(1 for s in sessions if _unknown(s)),
         )
         for key, sessions in grouped.items()
     ]
@@ -241,16 +250,18 @@ def split_groups(groups: list[ProjectGroup]) -> tuple[list[ProjectGroup], list[P
 
 
 def count_statuses(rows: list[SessionRow]) -> StatusCounts:
-    """The running, background and idle sessions in `rows`, how many projects they span, and how
-    many need a person."""
+    """The running, background, idle, and unknown sessions in `rows`, how many projects they span,
+    and how many need a person."""
     running = sum(1 for r in rows if is_active(r) and r.status == "running")
     background = sum(1 for r in rows if is_active(r) and r.status == "background")
+    unknown = sum(1 for r in rows if _unknown(r))
     return StatusCounts(
         running,
         background,
-        len(rows) - running - background,
+        len(rows) - running - background - unknown,
         len({r.project_key for r in rows}),
         sum(1 for r in rows if needs_person(r)),
+        unknown,
     )
 
 

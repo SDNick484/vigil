@@ -1,6 +1,7 @@
 import json
 import shlex
 import sqlite3
+import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -131,10 +132,22 @@ def test_ls_json_shape(vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]) 
 def test_ls_json_status_from_live_sessions(
     vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    vigil_env.bin.install("claude", stdout=CLAUDE_BG)
-    # The fake prints the same text for every call, so `agents --json` is not JSON: none live.
+    vigil_env.bin.install("claude")
+    (vigil_env.bin.directory / "claude").write_text(
+        f"#!{sys.executable}\nimport sys\n"
+        f"print('[]' if sys.argv[1:] == ['agents', '--json'] else {CLAUDE_BG!r})\n"
+    )
     sessions = json.loads(run(capsys, "ls", "--json")[1])
     assert {s["status"] for s in sessions} == {"idle"}
+
+
+def test_ls_json_status_is_unknown_after_bad_json(
+    vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]
+) -> None:
+    vigil_env.bin.install("claude", stdout=CLAUDE_BG)
+    # The fake prints the same text for every call, so `agents --json` is not JSON.
+    sessions = json.loads(run(capsys, "ls", "--json")[1])
+    assert {s["status"] for s in sessions} == {"unknown"}
 
 
 def test_show_prints_resume_command(

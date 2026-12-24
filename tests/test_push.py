@@ -687,3 +687,23 @@ def test_push_to_a_hub_that_predates_waiting_on(
     assert pusher.status().last_error is None
     rows = {row.session_id: row for row in hub_store(hub_app).sessions()}
     assert rows[body["sessions"][0]["id"]].waiting_on == "permission"
+
+
+# A probe that failed (vigil#107).
+
+
+def test_snapshot_after_a_failed_probe_is_unknown(
+    index_db: sqlite3.Connection, fake_bin: FakeBin
+) -> None:
+    agents = install_agents_claude(fake_bin, [])
+    wall = datetime(2026, 11, 17, 15, 9, tzinfo=UTC)
+    live = LiveStatus(wall=lambda: wall)
+    live.get()
+    before = build_snapshot(index_db, LAPTOP, live, JUST_AFTER)
+    assert {s["status"] for s in before["sessions"]} == {"idle"}
+
+    agents.write_text("[{")
+    live.get(fresh=True)
+    after = build_snapshot(index_db, LAPTOP, live, JUST_AFTER)
+    assert {s["status"] for s in after["sessions"]} == {"unknown"}
+    assert after["live_checked_at"] == "2026-11-17T15:09:00.000000+00:00"

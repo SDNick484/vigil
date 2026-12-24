@@ -125,7 +125,8 @@ it for now with:
 
 You should see your sessions grouped by project, with a search box and a **Resume** button on
 each row. The summary line above them counts the sessions that need you (stopped at a permission
-prompt or a question; shown only when there are any), then the running, background and idle ones;
+prompt or a question; shown only when there are any), then the running, background, and idle ones (and
+the unknown ones, when there are any: vigil could not ask `claude` which sessions are live);
 those sessions, and their projects, come first, and a live session that has stopped says what it
 waits for: "needs permission", "asked a question" or "waiting for your reply". Press `Ctrl-C` in the terminal to stop `vigil serve`. vigil only listens on
 `127.0.0.1`, so other machines can't reach it (see [Remote access](#remote-access) if you want
@@ -408,8 +409,8 @@ Each session has the same fields as `vigil ls --json` (and `vigil show --json` f
 | `remote_urls` | Every Remote Control link the transcript recorded for the session, oldest first, at most 50 (a link seen again moves to the end; empty if none). |
 | `open_url` | The link to join the session by right now: `remote_url` when the session is live and the link is from its current run; else null (also when live sessions are not known). |
 | `busy` | `true` when the session is live and working on something right now. |
-| `waiting_on` | What a live session that is not busy waits for from a person: `permission` (stopped at a permission prompt), `question` (asked a question) or `reply` (its turn ended). Read from the end of its transcript, and `permission` and `question` only while `claude agents --json` reports it `waiting` (a dialog is open; Claude Code 2.1.325 and later report this). Null when it is busy, not live, or that cannot be told; when in doubt it is null. |
-| `status` | `running` (open in a terminal), `background`, `idle`, or `unknown` when the installed `claude` cannot list live sessions. Refreshed at most every 5 seconds. |
+| `waiting_on` | What a live session that is not busy waits for from a person: `permission` (stopped at a permission prompt), `question` (asked a question), or `reply` (its turn ended). `permission` and `question` come from `waitingFor` in Claude Code's registry file for the session (a menu you opened, such as `/model`, is not a wait). When the file does not say, they are read from the end of the transcript, and only while `claude agents --json` reports the session `waiting` (a dialog is open; Claude Code 2.1.325 and later report this). `reply` is read from the transcript. Null when it is busy, not live, or that cannot be told; when in doubt it is null. |
+| `status` | `running` (open in a terminal), `background`, `idle`, or `unknown` when the live sessions could not be listed (the installed `claude` cannot, or asking it failed, took over 5 seconds, or gave something unreadable). Refreshed at most every 5 seconds. |
 | `stale` | `true` when the machine the session is on could not be reached (a [peer](#peers)) or heard from lately (a hub's machine): the session is then its last-known state. Always `false` on a vigil with no peers or hub machines. |
 | `received_at` | On a hub, when it accepted the snapshot the session came from (ISO 8601 in UTC); null elsewhere. |
 | `resume_url` | On a hub with `hub_mode.public_url`, the session's page on the hub (`<public_url>/machines/<name>/sessions/<id>`); null elsewhere. |

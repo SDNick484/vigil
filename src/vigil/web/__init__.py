@@ -12,10 +12,11 @@ depend on `local_only` (404 on a hub), and the hub's own routes on `hub_only` (4
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import cast
 
 from fastapi import HTTPException, Request
@@ -24,16 +25,17 @@ from vigil.claude_cli import (
     Capabilities,
     LiveSession,
     capabilities,
-    live_sessions,
     live_sessions_or_none,
 )
 from vigil.config import Config, load_config
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.service import FleetTasks
+from vigil.harness.claude.live import LiveRun
 from vigil.hub import HubStore
 from vigil.peers import PeerHub
 from vigil.push import HubPusher
 from vigil.review.runner import ReviewSlot
+from vigil.waiting import with_registry
 
 LIVE_TTL = 5.0
 """How long (seconds) live-session status is reused before `claude agents --json` runs again."""
@@ -43,38 +45,57 @@ class LiveStatus:
     """The installed claude's capabilities and its live sessions, cached for `ttl` seconds so a
     burst of requests runs `claude` once. Safe to use from several threads.
 
-    `checked_at` is the wall time (`wall`) of the last successful probe, and `peek` gives the
-    cached value with that time whatever its age: the push loop (`vigil.push`) uses a probe a
-    page made rather than run `claude` again."""
+    Live sessions of None mean they could not be listed: every status is then unknown, never
+    idle. With `claude_home`, each live session also says what its registry file says it waits
+    for (`vigil.waiting.with_registry`).
+
+    `checked_at` is the wall time (`wall`) of the last probe, and `peek` gives the cached value
+    with that time whatever its age: the push loop (`vigil.push`) uses a probe a page made rather
+    than run `claude` again."""
 
     def __init__(
         self,
         ttl: float = LIVE_TTL,
         clock: Callable[[], float] = time.monotonic,
         wall: Callable[[], datetime] = lambda: datetime.now(UTC),
+        *,
+        claude_home: Path | None = None,
     ) -> None:
         self._ttl = ttl
         self._clock = clock
         self._wall = wall
+        self._claude_home = claude_home
+        self._runs: Mapping[str, LiveRun] | None = None
         self._lock = threading.Lock()
-        self._value: tuple[Capabilities, dict[str, LiveSession]] | None = None
+        self._value: tuple[Capabilities, dict[str, LiveSession] | None] | None = None
         self._at = 0.0
         self._checked_at: datetime | None = None
-        """Wall time of the probe that gave `_value`; kept when a later probe fails."""
+        """Wall time of the last probe that left a value in `_value`."""
 
     @property
     def checked_at(self) -> datetime | None:
-        """Wall time of the last successful probe by `get` or `probe`; None before the first."""
+        """Wall time of the last probe by `get`, or successful one by `probe`; None before the
+        first."""
         with self._lock:
             return self._checked_at
 
-    def get(self, *, fresh: bool = False) -> tuple[Capabilities, dict[str, LiveSession]]:
-        """`(capabilities, live sessions)`; with `fresh`, probed now rather than from the cache."""
+    def _list(self, caps: Capabilities) -> dict[str, LiveSession] | None:
+        """The live sessions, probed now; None when they could not be listed. The caller holds
+        the lock."""
+        live = live_sessions_or_none(caps)
+        if live is None or self._claude_home is None:
+            return live
+        live, self._runs = with_registry(self._claude_home, live, self._runs)
+        return live
+
+    def get(self, *, fresh: bool = False) -> tuple[Capabilities, dict[str, LiveSession] | None]:
+        """`(capabilities, live sessions)`; with `fresh`, probed now rather than from the cache.
+        The sessions are None when they could not be listed, which is cached for `ttl` too."""
         with self._lock:
             now = self._clock()
             if fresh or self._value is None or now - self._at >= self._ttl:
                 caps = capabilities()
-                self._value = (caps, live_sessions(caps))
+                self._value = (caps, self._list(caps))
                 self._at = now
                 self._checked_at = self._wall()
             return self._value
@@ -84,14 +105,14 @@ class LiveStatus:
         then dropped, not replaced by an empty one)."""
         with self._lock:
             caps = capabilities()
-            live = live_sessions_or_none(caps)
+            live = self._list(caps)
             self._value = (caps, live) if live is not None else None
             self._at = self._clock()
             if live is not None:
                 self._checked_at = self._wall()
             return live
 
-    def peek(self) -> tuple[Capabilities, dict[str, LiveSession], datetime] | None:
+    def peek(self) -> tuple[Capabilities, dict[str, LiveSession] | None, datetime] | None:
         """The cached `(capabilities, live sessions, checked_at)`, however old; None when nothing
         is cached. Never runs `claude`."""
         with self._lock:

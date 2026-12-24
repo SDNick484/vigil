@@ -84,14 +84,15 @@ def session_to_dict(row: SessionRow) -> dict[str, object]:
 
 
 def apply_status(
-    rows: Iterable[SessionRow], caps: Capabilities, live: dict[str, LiveSession]
+    rows: Iterable[SessionRow], caps: Capabilities, live: dict[str, LiveSession] | None
 ) -> list[SessionRow]:
     """`rows` with `status` set from the live sessions: `running` (open in a terminal),
     `background`, else `idle`, `open_url` from `open_link`, `busy`, and `waiting_on`
     (`vigil.waiting.waiting_on`, which reads the end of the transcript of each live session that
-    is not busy, once per call). When the installed claude cannot list live sessions every status
-    stays `unknown`."""
-    if not caps.has_agents_json:
+    is not busy, once per call). When the installed claude cannot list live sessions, or `live` is
+    None (listing them failed, was too slow, or gave something unparseable), every status stays
+    `unknown`."""
+    if not caps.has_agents_json or live is None:
         return list(rows)
     result: list[SessionRow] = []
     for row in rows:

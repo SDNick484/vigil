@@ -4,12 +4,13 @@ import argparse
 import json
 from datetime import datetime
 
-from vigil.claude_cli import capabilities, live_sessions
+from vigil.claude_cli import capabilities, live_sessions_or_none
 from vigil.commands import find_session, open_index, resume_command
 from vigil.config import Config
 from vigil.index.queries import SessionRow, chain
 from vigil.resume import short_id
 from vigil.serialize import apply_status, display_name, session_to_dict
+from vigil.waiting import with_registry
 
 
 def _time(at: datetime | None) -> str:
@@ -70,7 +71,9 @@ class ShowCommand:
         finally:
             conn.close()
         caps = capabilities()
-        live = live_sessions(caps)
+        live = live_sessions_or_none(caps)
+        if live is not None:
+            live, _ = with_registry(config.claude_home, live)
         row, *_ = apply_status([row], caps, live)
         links = apply_status(links, caps, live)
         if args.json:

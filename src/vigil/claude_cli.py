@@ -53,6 +53,10 @@ class LiveSession:
     """A dialog is open in the session and holds it until a person answers (`status` is
     `waiting`): a permission prompt or a question, for example. Found in the `claude` 2.1.325
     binary; older versions may never report it."""
+    waiting_for: str | None = None
+    """While Claude Code's registry file says the session is waiting, what for: `permission`,
+    `question`, or `other` (not a wait on a person, such as a menu the owner opened). None
+    otherwise, and when the file does not say (`vigil.waiting.with_registry`)."""
 
 
 _NONE = Capabilities(version=None, has_bg=False, has_attach=False, has_agents_json=False)
