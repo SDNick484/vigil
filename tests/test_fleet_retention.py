@@ -242,6 +242,35 @@ def test_a_run_that_goes_on_after_its_detail_expired_keeps_its_totals(
     assert again["states"] == {"running": 1.5 * 86400}
 
 
+def test_an_event_that_reopens_a_run_during_a_pass_stays(fleet_db: sqlite3.Connection) -> None:
+    """It is old enough to go, and it arrives after the fold, which knew nothing of it."""
+    append(fleet_db, [tool(ago(40)), ended(ago(39))])
+    late = tool(ago(35))
+    deleted = 0
+    for count in sweep(fleet_db, ON_HUB, NOW):
+        deleted += count
+        folded = fleet_db.execute("SELECT folded_to FROM rollups").fetchone()[0]
+        if folded is not None and deleted == 0:
+            append(fleet_db, [late])
+    assert deleted == 1
+    assert left(fleet_db) == [("session.ended", ago(39)), ("tool.started", ago(35))]
+    append(fleet_db, [ended(ago(34))])
+    assert rolled(fleet_db)["tools"] == {"read": 2}
+
+
+def test_an_event_that_first_arrives_after_the_fold_is_not_counted(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    """A limit: nothing tells it from one that was counted, deleted, and sent again."""
+    append(fleet_db, [tool(ago(40)), ended(ago(39))], received_at=NOW)
+    sweep_hub(fleet_db)
+    before = rolled(fleet_db)
+    append(fleet_db, [tool(ago(39.5), kind="edit")], received_at=NOW)
+    assert len(left(fleet_db)) == 2 and rolled(fleet_db) == before
+    assert sweep_hub(fleet_db) == 1
+    assert left(fleet_db) == [("session.ended", ago(39))] and rolled(fleet_db) == before
+
+
 def test_an_event_that_comes_back_is_not_counted_twice(fleet_db: sqlite3.Connection) -> None:
     events = [state_event("s1", ago(40), "running"), tool(ago(40)), usage(ago(39.5), 5)]
     append(fleet_db, [*events, ended(ago(39))], received_at=NOW)

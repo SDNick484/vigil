@@ -8,7 +8,10 @@ another event. A run that is reopened keeps the one it has until it ends again.
 Before events are deleted, `fold` moves the run's `folded_to` past them and keeps what they add to
 the totals in `folded`. From then on an event from before `folded_to` counts as already counted,
 whether it is still stored or arrives once more. So a rollup can be written again at any time, and
-nothing in it is lost or counted twice."""
+nothing in it is lost or counted twice.
+
+A limit: one that arrives for the first time only then is not counted either, and expires with the
+next pass. Its id is as unknown as that of an event that was counted and deleted."""
 
 import json
 import sqlite3

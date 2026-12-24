@@ -143,6 +143,7 @@ def _delete(
 ) -> int:
     """Delete up to `BATCH` expired events of `run`, only such as its rollup no longer needs.
     Returns how many. An event too far ahead of the hub's clock was never in the rollup."""
+    # `folded_to` is not the cutoff: an old event that reopens the run can arrive after the fold.
     marks = ", ".join("?" * len(kept))
     return conn.execute(
         "DELETE FROM events WHERE seq IN (SELECT seq FROM events "
