@@ -75,6 +75,9 @@ MAX_AHEAD = timedelta(days=1)
 taken, and changes nothing else: the store takes only a later state, so it would freeze its run
 until then. A collector has no other clock to hold its own events against."""
 
+NOT_OF_A_RUN = frozenset({"adapter.drift"})
+"""The events that are about an adapter, not about a run. They are stored and draw no run."""
+
 _opening = threading.Lock()
 """Held while a store is created (`open_store`)."""
 
@@ -159,7 +162,8 @@ def append(
                 ),
             )
             if cursor.rowcount:
-                if received_at is None or event.observed_at <= received_at + MAX_AHEAD:
+                in_time = received_at is None or event.observed_at <= received_at + MAX_AHEAD
+                if event.name not in NOT_OF_A_RUN and in_time:
                     _update_run(conn, event)
                 added += 1
     return added
