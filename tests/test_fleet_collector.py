@@ -488,21 +488,186 @@ def test_run_reads_the_last_lines_of_a_session_that_just_ended(loop: Loop) -> No
     loop.run(body)
 
 
-def test_a_live_session_with_no_folder_causes_one_sweep_in_five_seconds(loop: Loop) -> None:
+def test_a_live_session_with_no_transcript_causes_no_sweep(loop: Loop) -> None:
+    install_one_transcript(loop.claude_home, 2, session="s1")
     write_registry(loop.claude_home, SESSION)
 
     async def body() -> None:
-        await until(lambda: loop.sweeps == 2)  # the one at start, and one to look for it
-        await loop.passes(5)
-        assert loop.sweeps == 2
-        install_one_transcript(loop.claude_home, lines=2)
-        loop.clock.ahead += 5
         await until(lambda: loop.count("tool.started") == 1)
-        loop.clock.ahead += 5
-        await loop.passes(5)
-        assert loop.sweeps == 3  # found, so no more
+        for _ in range(20):
+            loop.clock.ahead += 1
+            await loop.passes(2)
+        assert loop.sweeps == 1
 
     loop.run(body)
+
+
+@pytest.mark.parametrize("project", ["-home-user-src-app", "-home-user-src-new"])
+def test_a_new_transcript_is_found_without_a_sweep(loop: Loop, project: str) -> None:
+    other = install_one_transcript(loop.claude_home, 2, session="s1")
+    write_registry(loop.claude_home, SESSION)
+
+    async def body() -> None:
+        await until(lambda: loop.count("tool.started") == 1)
+        await loop.passes()
+        folder = other.parent.with_name(project)
+        folder.mkdir(exist_ok=True)
+        text = other.read_text().replace("s1-t", "new-t").replace("u-", "v-")
+        (folder / f"{SESSION}.jsonl").write_text(text)
+        await loop.passes()
+        assert loop.count("tool.started") == 1  # the next lookup is not due yet
+        loop.clock.ahead += 5
+        await until(lambda: loop.count("tool.started") == 2)
+        assert loop.sweeps == 1
+
+    loop.run(body)
+
+
+def test_scans_close_together_cause_one_sweep_and_one_after_the_gap(loop: Loop) -> None:
+    install_one_transcript(loop.claude_home, lines=2)
+
+    async def body() -> None:
+        await until(lambda: loop.count("tool.started") == 1)
+        for _ in range(5):
+            loop.scanned.set()
+            await loop.passes()
+            loop.clock.ahead += 2
+        assert loop.sweeps == 2  # the one at start, and one for the five
+        assert loop.scanned.is_set()  # remembered
+        loop.clock.ahead += 21
+        await until(lambda: loop.sweeps == 3)
+        loop.clock.ahead += 31
+        await loop.passes()
+        assert loop.sweeps == 3
+
+    loop.run(body)
+
+
+# Looking for a session's folder, with a clock that only the test moves.
+
+
+class Stepped:
+    """The worker side of `run` on a clock that only the test moves."""
+
+    def __init__(self, claude_home: Path, db: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 0.0
+        self.lookups: list[float] = []
+        self.listings: list[float] = []
+        self.passes = collector._Passes(
+            lambda: open_store(db), claude_home, "desk", clock=lambda: self.now
+        )
+        find, list_folders = collector._find_folder, collector._project_folders
+
+        def counted_find(folders: Sequence[Path], session: str) -> Path | None:
+            if not self.lookups or self.lookups[-1] != self.now:
+                self.lookups.append(self.now)
+            return find(folders, session)
+
+        def counted_list(home: Path) -> list[Path] | None:
+            self.listings.append(self.now)
+            return list_folders(home)
+
+        monkeypatch.setattr(collector, "_find_folder", counted_find)
+        monkeypatch.setattr(collector, "_project_folders", counted_list)
+
+    def until(self, end: float) -> None:
+        """One live pass a second, up to `end`."""
+        while self.now < end:
+            self.now += 1
+            self.passes.live()
+
+
+@pytest.fixture
+def stepped(claude_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stepped:
+    return Stepped(claude_home, tmp_path / "fleet.db", monkeypatch)
+
+
+def test_lookups_back_off_and_start_again_when_the_session_leaves(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    install_one_transcript(claude_home, 2, session="s1")
+    registry = write_registry(claude_home, SESSION)
+    stepped.passes.live()
+    stepped.until(200)
+    gaps = [b - a for a, b in zip(stepped.lookups, stepped.lookups[1:], strict=False)]
+    assert stepped.lookups[0] == 0 and gaps == [5, 10, 20, 40, 60, 60]
+    registry.unlink()
+    stepped.until(201)
+    write_registry(claude_home, SESSION)
+    stepped.until(207)
+    assert stepped.lookups[-2:] == [202, 207]
+
+
+def test_the_project_folders_are_listed_at_most_once_in_five_seconds(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    write_registry(claude_home, SESSION)
+    stepped.passes.live()
+    stepped.until(2)
+    write_registry(claude_home, "s2")  # new at 3: looked up, but too soon to list again
+    stepped.until(7)
+    assert stepped.lookups == [0, 3] and stepped.listings == [0]
+    stepped.until(8)
+    assert stepped.lookups == [0, 3, 8] and stepped.listings == [0, 8]
+
+
+# Repeated failures.
+
+
+def test_a_repeated_failure_is_logged_once_a_minute(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    failed = 0
+
+    def fail(*args: Any, **kwargs: Any) -> tuple[dict[str, LiveRun], int]:
+        nonlocal failed
+        failed += 1
+        loop.clock.ahead += 0.5
+        raise RuntimeError("placeholder")
+
+    monkeypatch.setattr(collector, "collect_live", fail)
+
+    async def body() -> None:
+        await until(lambda: failed >= 100)
+
+    loop.run(body)
+    assert caplog.text.count("a live pass failed: RuntimeError") <= 2
+
+
+def test_failure_log_counts_what_it_left_out(caplog: pytest.LogCaptureFixture) -> None:
+    now = 0.0
+    failures = collector.FailureLog(clock=lambda: now)
+    for second in range(61):
+        now = float(second)
+        failures.report("a live pass failed", RuntimeError())
+    failures.report("a live pass failed", ValueError())
+    failures.report("cannot read placeholder", OSError())
+    assert [record.getMessage() for record in caplog.records] == [
+        "fleet: a live pass failed: RuntimeError",
+        "fleet: a live pass failed: RuntimeError (and 59 more times since the last such line)",
+        "fleet: a live pass failed: ValueError",
+        "fleet: cannot read placeholder: OSError",
+    ]
+
+
+def test_an_unreadable_live_file_is_not_logged_by_every_pass(
+    stepped: Stepped,
+    claude_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+
+    def refuse(source: SourceFile, offset: int, *, machine: str) -> Parsed:
+        raise PermissionError("placeholder")
+
+    monkeypatch.setattr(collector, "parse_source", refuse)
+    stepped.until(60)
+    assert caplog.text.count("cannot read") == 1
+
+
+# What `run` does when a pass fails or is cancelled.
 
 
 def test_run_corrects_a_state_left_by_an_earlier_run(loop: Loop) -> None:
@@ -566,10 +731,11 @@ def test_a_source_that_cannot_be_stored_does_not_stop_the_sweep(
         home: Path,
         machine: str,
         sources: Sequence[SourceFile] | None = None,
+        **kwargs: Any,
     ) -> CollectStats:
         if sources and sources[0].session == "s0":
             raise sqlite3.OperationalError("placeholder")
-        return collect_files(conn, home, machine, sources)
+        return collect_files(conn, home, machine, sources, **kwargs)
 
     monkeypatch.setattr(collector, "collect_files", collect)
 

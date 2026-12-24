@@ -10,6 +10,7 @@ type of an exception: an exception's own text can hold a path or a transcript li
 import asyncio
 import contextlib
 import logging
+import os
 import sqlite3
 import time
 from collections import Counter, deque
@@ -40,10 +41,41 @@ from vigil.harness.claude.live import LiveRun, advance, read_registry, state_eve
 
 log = logging.getLogger(__name__)
 
-SEARCH_EVERY = 5.0
-"""The least time (s) between two sweeps made to look for a live session's folder."""
+LOOKUP_FIRST = 5.0
+"""Seconds before a live session's folder is looked for again; doubled after each miss."""
+LOOKUP_MOST = 60.0
+"""The most seconds between two lookups for one session."""
+FOLDERS_EVERY = 5.0
+"""The least time (s) between two listings of `projects/` made for lookups that missed."""
+LOG_EVERY = 60.0
+"""The least time (s) between two log lines about the same failure."""
 SLICE_SECONDS = 0.1
 """How long one slice of a sweep may hold up a live pass; the file it is reading is finished."""
+
+
+class FailureLog:
+    """Logs failures by name and exception type only, and the same one at most once in
+    `LOG_EVERY` seconds: a pass that keeps failing does so twice a second."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._seen: dict[tuple[str, str], tuple[float, int]] = {}
+        """When each failure was last logged, and how often it was left out since."""
+
+    def report(self, what: str, error: Exception) -> None:
+        """Log that `what` happened because of `error`, unless it was logged a moment ago."""
+        key = (what, type(error).__name__)
+        now = self._clock()
+        last = self._seen.get(key)
+        if last is not None and now - last[0] < LOG_EVERY:
+            self._seen[key] = (last[0], last[1] + 1)
+            return
+        self._seen[key] = (now, 0)
+        if last is not None and last[1]:
+            more = f" (and {last[1]} more times since the last such line)"
+        else:
+            more = ""
+        log.warning("fleet: %s: %s%s", *key, more)
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,12 +93,15 @@ def collect_files(
     claude_home: Path,
     machine: str,
     sources: Sequence[SourceFile] | None = None,
+    *,
+    failures: FailureLog | None = None,
 ) -> CollectStats:
     """Read what is new in `sources` (default: every source under `claude_home`) into the store.
 
     A source is read when its size or modification time differs from what is recorded, from the
     recorded offset, or from 0 when the file is now shorter than that. A file that cannot be read
-    is logged by its key and skipped."""
+    is logged by its key (in `failures`) and skipped."""
+    failures = failures or FailureLog()
     files_read = events_new = 0
     drift: Counter[str] = Counter()
     for source in discover(claude_home) if sources is None else sources:
@@ -81,11 +116,13 @@ def collect_files(
             if known is None and source.finished:
                 known = get_source(conn, source.key)
             offset = 0 if known is None or known[2] > stat.st_size else known[2]
+            # A known limit: a file is read to its end in one go, so the first read of a very
+            # large one holds up live passes until it is parsed (about 2 s for 90 MB).
             parsed = parse_source(source, offset, machine=machine)
         except sqlite3.Error:
             raise
         except Exception as error:  # one bad file must not hide the ones after it
-            log.warning("fleet: cannot read %s: %s", source.key, type(error).__name__)
+            failures.report(f"cannot read {source.key}", error)
             continue
         events = parsed.events
         if source.finished:
@@ -117,6 +154,20 @@ def live_sources(
         else:
             sources += discover_session(claude_home, folder, session)
     return sources, missing
+
+
+def _project_folders(claude_home: Path) -> list[Path] | None:
+    """The folders directly under `projects/`, or None when it cannot be listed."""
+    try:
+        with os.scandir(claude_home / "projects") as entries:
+            return sorted(Path(entry.path) for entry in entries if entry.is_dir())
+    except OSError:
+        return None
+
+
+def _find_folder(folders: Sequence[Path], session: str) -> Path | None:
+    """The one of `folders` that holds the main transcript of `session`: one `stat` for each."""
+    return next((folder for folder in folders if (folder / f"{session}.jsonl").is_file()), None)
 
 
 def _recorded(row: RunRow) -> LiveRun:
@@ -163,13 +214,21 @@ class _Passes:
     store: Callable[[], sqlite3.Connection]
     claude_home: Path
     machine: str
+    clock: Callable[[], float] = time.monotonic
+    failures: FailureLog = field(default_factory=FailureLog)
     folders: dict[str, Path] = field(default_factory=dict)
+    """The project folder of each session known to have one."""
+    projects: list[Path] = field(default_factory=list)
+    """Every project folder, as last listed."""
+    projects_due: float = float("-inf")
+    """When a lookup that misses may list the project folders again."""
+    lookups: dict[str, tuple[float, float]] = field(default_factory=dict)
+    """For each running session with no known folder: when to look again, and how long that
+    wait was."""
     pending: deque[SourceFile] = field(default_factory=deque)
     """The sources the sweep under way has not looked at yet."""
     runs: dict[str, LiveRun] | None = None
     """What was last recorded for each session; None until it was read from the store."""
-    lost: bool = False
-    """Whether the last live pass saw a running session whose folder is not known."""
 
     def live(self) -> int:
         """One live pass. Returns the store's last `seq`."""
@@ -185,9 +244,49 @@ class _Passes:
             running = {session for session, run in self.runs.items() if run.pid}
             ended = {session for session, run in before.items() if run.pid} - running
             sources, missing = live_sources(self.claude_home, self.folders, running | ended)
-            self.lost = not missing.isdisjoint(running)
-            collect_files(conn, self.claude_home, self.machine, sources)
+            sources += self._look_up(missing & running)
+            collect_files(conn, self.claude_home, self.machine, sources, failures=self.failures)
             return last_seq(conn)
+
+    def _look_up(self, missing: set[str]) -> list[SourceFile]:
+        """The sources of those of `missing`, all the running sessions with no known folder, whose
+        transcript a lookup finds now. A session with no prompt yet has none, maybe for hours, so
+        each miss doubles the wait before the next lookup."""
+        self.lookups = {session: self.lookups[session] for session in missing & set(self.lookups)}
+        sources: list[SourceFile] = []
+        for session in sorted(missing):
+            now = self.clock()
+            due, wait = self.lookups.get(session, (now, 0.0))
+            if now < due:
+                continue
+            folder = _find_folder(self.projects, session)
+            if folder is None and now >= self.projects_due:
+                self.projects_due = now + FOLDERS_EVERY
+                listed = _project_folders(self.claude_home)
+                if listed is not None:
+                    new = sorted(set(listed).difference(self.projects))
+                    self.projects = listed
+                    folder = _find_folder(new, session)
+            if folder is None:
+                wait = min(max(LOOKUP_FIRST, wait * 2), LOOKUP_MOST)
+                self.lookups[session] = (now + wait, wait)
+            else:
+                self.lookups.pop(session, None)
+                self.folders[session] = folder
+                sources += discover_session(self.claude_home, folder, session)
+        return sources
+
+    def list_sources(self) -> tuple[list[SourceFile], list[Path] | None]:
+        """Every source, and every project folder. It opens no connection and changes nothing
+        here, so it may run beside the other calls."""
+        return discover(self.claude_home), _project_folders(self.claude_home)
+
+    def start_sweep(self, sources: Sequence[SourceFile], projects: list[Path] | None) -> None:
+        """Take what `list_sources` returned as the sweep to do."""
+        self.folders = session_folders(sources)
+        if projects is not None:
+            self.projects = projects
+        self.pending.extend(sources)
 
     def sweep_slice(self) -> int:
         """Collect pending sources for `SLICE_SECONDS`. Returns the store's last `seq`."""
@@ -196,7 +295,9 @@ class _Passes:
             while self.pending and time.monotonic() < deadline:
                 # Taken off first, so one that cannot be stored is not tried again and again.
                 source = self.pending.popleft()
-                collect_files(conn, self.claude_home, self.machine, [source])
+                collect_files(
+                    conn, self.claude_home, self.machine, [source], failures=self.failures
+                )
             return last_seq(conn)
 
 
@@ -215,10 +316,6 @@ async def _in_thread(work: Callable[[], int]) -> int:
         raise
 
 
-def _log_failure(kind: str, error: BaseException) -> None:
-    log.error("fleet: a %s pass failed: %s", kind, type(error).__name__)
-
-
 async def run(
     store: Callable[[], sqlite3.Connection],
     claude_home: Path,
@@ -228,11 +325,12 @@ async def run(
     *,
     live_every: float = 0.5,
     sweep_every: float = 300.0,
+    sweep_gap: float = 30.0,
     clock: Callable[[], float] = time.monotonic,
 ) -> None:
-    """Collect until cancelled: a live pass every `live_every` seconds, and a sweep at start, when
-    `scanned` is set (it is cleared), `sweep_every` seconds after the last one, and to look for a
-    live session's folder, at most once in `SEARCH_EVERY` seconds.
+    """Collect until cancelled: a live pass every `live_every` seconds, and a sweep at start,
+    `sweep_every` seconds after the last one, and when `scanned` is set. A sweep clears `scanned`.
+    When it is set again within `sweep_gap` seconds of a sweep that did, it stays set until then.
 
     `store` opens the fleet store, and is called in worker threads. `feed` gets the store's last
     `seq` when it moves. `clock` tells the seconds that pace the loop.
@@ -240,42 +338,39 @@ async def run(
     Listing the files of a sweep touches no database, so live passes go on beside it. Reading them
     is done in slices between live passes, so the store has one writer. A pass that fails is
     logged, and the loop goes on at its normal pace."""
-    passes = _Passes(store, claude_home, machine)
-    listing: asyncio.Task[list[SourceFile]] | None = None
-    searching = False  # the sweep under way was made to look for a session's folder
-    next_live = next_sweep = next_search = next_slice = clock()
+    failures = FailureLog(clock)
+    passes = _Passes(store, claude_home, machine, clock, failures)
+    listing: asyncio.Task[tuple[list[SourceFile], list[Path] | None]] | None = None
+    after_scan = False  # the sweep under way cleared `scanned`
+    next_live = next_sweep = next_scanned = next_slice = clock()
     try:
         while True:
             if listing is not None and listing.done():
                 try:
-                    sources = listing.result()
+                    passes.start_sweep(*listing.result())
                 except Exception as error:
-                    _log_failure("sweep", error)
-                else:
-                    passes.folders = session_folders(sources)
-                    passes.pending.extend(sources)
-                    passes.lost = False  # until a live pass has looked in the new folders
+                    failures.report("a sweep pass failed", error)
                 listing = None
                 next_sweep = clock() + sweep_every
-                if searching:
-                    next_search = clock() + SEARCH_EVERY
+                if after_scan:
+                    next_scanned = clock() + sweep_gap
             elif listing is None and not passes.pending:
-                searching = passes.lost and clock() >= next_search
-                if scanned.is_set() or searching or clock() >= next_sweep:
+                if clock() >= next_sweep or (scanned.is_set() and clock() >= next_scanned):
+                    after_scan = scanned.is_set()
                     scanned.clear()
-                    listing = asyncio.create_task(asyncio.to_thread(discover, claude_home))
+                    listing = asyncio.create_task(asyncio.to_thread(passes.list_sources))
 
             if clock() >= next_live:
                 try:
                     feed.publish(await _in_thread(passes.live))
                 except Exception as error:
-                    _log_failure("live", error)
+                    failures.report("a live pass failed", error)
                 next_live = clock() + live_every
             elif passes.pending and clock() >= next_slice:
                 try:
                     feed.publish(await _in_thread(passes.sweep_slice))
                 except Exception as error:
-                    _log_failure("sweep", error)
+                    failures.report("a sweep pass failed", error)
                     next_slice = next_live
             elif listing is not None:
                 await asyncio.wait({listing}, timeout=max(0.0, next_live - clock()))
