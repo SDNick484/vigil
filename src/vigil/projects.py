@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 UNKNOWN_LABEL = "(unknown)"
 
-_KEPT_GIT_ENV = frozenset({"GIT_CEILING_DIRECTORIES", "GIT_CONFIG_NOSYSTEM"})
+KEPT_GIT_ENV = frozenset({"GIT_CEILING_DIRECTORIES", "GIT_CONFIG_NOSYSTEM"})
 
 _DEFAULT_PORTS = {"ssh": 22, "git+ssh": 22, "ssh+git": 22, "https": 443, "http": 80, "git": 9418}
 
@@ -75,7 +75,7 @@ def _last_component(path: str) -> str:
 
 def _origin_url(cwd: str) -> str | None:
     # Ignore GIT_DIR, GIT_WORK_TREE and the like from our own environment: ask about `cwd` only.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _KEPT_GIT_ENV}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in KEPT_GIT_ENV}
     try:
         inside = _git(cwd, env, "rev-parse", "--is-inside-work-tree")
         if inside != "true":

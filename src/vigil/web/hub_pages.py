@@ -13,7 +13,7 @@ from fastapi.responses import HTMLResponse
 
 from vigil.hub import find_hub_session, hub_rows
 from vigil.web import hub_only, state
-from vigil.web.pages import _render
+from vigil.web.pages import render
 
 router = APIRouter(tags=["hub"], dependencies=[Depends(hub_only)])
 
@@ -26,7 +26,7 @@ def hub_session_page(request: Request, name: str, session_id: str) -> Any:
     hub = web.hub
     row = find_hub_session(hub_rows(hub, web.config), session_id, name) if hub else None
     if hub is None or row is None:
-        return _render(request, "hub_session.html", {"row": None, "ident": session_id}, 404)
+        return render(request, "hub_session.html", {"row": None, "ident": session_id}, 404)
     seen = next((m.last_seen_at for m in hub.machines() if m.name == row.machine), None)
     context = {"row": row, "last_seen": seen or row.received_at}
-    return _render(request, "hub_session.html", context)
+    return render(request, "hub_session.html", context)

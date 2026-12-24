@@ -25,7 +25,7 @@ from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
 from vigil.harness.claude.events import HARNESS, is_verified
 from vigil.index.db import to_db
 from vigil.web import state
-from vigil.web.pages import _render
+from vigil.web.pages import render
 
 KEEPALIVE = 15.0
 """Seconds of silence before the stream sends a comment, so that no proxy closes it."""
@@ -173,6 +173,6 @@ async def stream(request: Request, after: str | None = None) -> StreamingRespons
 def live_page(request: Request) -> Any:
     """The page. It holds no data: its script asks the API, and says so when the live view is
     off."""
-    page = _render(request, "live.html", {})
+    page = render(request, "live.html", {})
     page.headers["Content-Security-Policy"] = LIVE_CSP
     return page
