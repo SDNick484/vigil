@@ -50,6 +50,8 @@ DISCOVER_EVERY = 30.0
 """The most seconds a live session's files are taken from memory before they are listed again."""
 CHANGED_EVERY = 1.0
 """The least time (s) between two such listings made because one of the files changed."""
+FINISHED_EVERY = 5.0
+"""The least time (s) between two looks at whether a live session's finished agents run again."""
 FOLDERS_EVERY = 5.0
 """The least time (s) between two listings of `projects/` made for lookups that missed."""
 LOG_EVERY = 60.0
@@ -99,12 +101,17 @@ class CollectStats:
     drift: Counter[str]
 
 
+def _row_key(key: str, *, finished: bool) -> str:
+    """What the source `key` is recorded under. The meta file can say "finished" after the
+    transcript's last line was read: a finished source is recorded under a key of its own, so that
+    change alone causes one more read."""
+    return f"{key}#finished" if finished else key
+
+
 def _collect_source(conn: sqlite3.Connection, source: SourceFile, machine: str) -> CollectStats:
     """Read what is new in `source` into the store. Raises what `stat`, the parser, or the store
     raises."""
-    # The meta file can say "finished" after the transcript's last line was read. A finished
-    # source is recorded under a key of its own, so that change alone causes one more read.
-    key = f"{source.key}#finished" if source.finished else source.key
+    key = _row_key(source.key, finished=source.finished)
     known = get_source(conn, key)
     status = source.path.stat()
     if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
@@ -271,9 +278,11 @@ class _Tracked:
     folder: Path
     sources: list[SourceFile]
     listed_at: float
-    settled: set[str]
+    settled_at: float
+    """When `settled` was last checked."""
+    settled: dict[str, Path] = field(default_factory=dict)
     """The finished agents, by key, that were found unchanged since they were read. Live passes
-    leave them alone, until a sweep reads something new in one."""
+    leave them alone until one changes: a finished agent runs again when it is sent a message."""
     changed: bool = False
     """Whether something new was read: a new agent is announced by a line of its parent."""
 
@@ -339,12 +348,12 @@ class _Passes:
         if tracked is None or now >= tracked.listed_at + (
             CHANGED_EVERY if tracked.changed else DISCOVER_EVERY
         ):
-            settled = set() if tracked is None else tracked.settled
+            settled, settled_at = ({}, now) if tracked is None else self._settled(conn, tracked)
             sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
             if folder is None or missing:
                 self._forget(session)
                 return False
-            tracked = _Tracked(folder, sources, now, settled)
+            tracked = _Tracked(folder, sources, now, settled_at, settled)
             self.tracked[session] = tracked
         for source in tracked.sources:
             if source.key in tracked.settled:
@@ -364,8 +373,27 @@ class _Passes:
                 if stats.files_read:
                     tracked.changed = True
                 elif source.finished:
-                    tracked.settled.add(source.key)
+                    tracked.settled[source.key] = source.path
         return True
+
+    def _settled(
+        self, conn: sqlite3.Connection, tracked: _Tracked
+    ) -> tuple[dict[str, Path], float]:
+        """The agents of `tracked` that are still settled, and when that was checked: one `stat`
+        each, at most once in `FINISHED_EVERY` seconds."""
+        now = self.clock()
+        if now < tracked.settled_at + FINISHED_EVERY:
+            return tracked.settled, tracked.settled_at
+        settled: dict[str, Path] = {}
+        for key, path in tracked.settled.items():
+            try:
+                status = path.stat()
+            except OSError:
+                continue  # if it is still there, reading it reports what is wrong
+            known = get_source(conn, _row_key(key, finished=True))
+            if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
+                settled[key] = path
+        return settled, now
 
     def _forget(self, session: str) -> None:
         self.folders.pop(session, None)
@@ -425,7 +453,7 @@ class _Passes:
                 tracked = self.tracked.get(source.session)
                 if stats.files_read and tracked is not None:
                     tracked.changed = True  # the next live pass will not see that change
-                    tracked.settled.discard(source.key)  # a finished agent that ran again
+                    tracked.settled.pop(source.key, None)  # a finished agent that ran again
             return last_seq(conn)
 
 

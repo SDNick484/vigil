@@ -805,13 +805,31 @@ def test_a_finished_agent_that_runs_again_is_read(stepped: Stepped, claude_home:
     append_tool_call(agent, "again", "Read")
     append_tool_call(main, "t9", "Agent")
     stepped.until(6)
-    assert stepped.count("tool.started") == 3  # live passes leave a finished agent alone
-    stepped.sweep()
     assert stepped.count("tool.started") == 4
-    stepped.until(7)
     append_tool_call(agent, "and-again", "Read")
-    stepped.until(8)  # and follow it once a sweep saw it run
+    stepped.until(7)  # now read by every pass
     assert stepped.count("tool.started") == 5
+    agent.with_suffix(".meta.json").write_text('{"finished": true}')
+    append_tool_call(main, "t10", "Agent")
+    stepped.until(10)
+    (tracked,) = stepped.passes.tracked.values()
+    assert list(tracked.settled) == [next(s.key for s in tracked.sources if s.run == "done0")]
+
+
+def test_a_sweep_that_reads_a_finished_agent_makes_it_live_again(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (agent,) = install_agents(main, 1)
+    write_registry(claude_home, SESSION)
+    stepped.until(4)
+    agent.with_suffix(".meta.json").write_text('{"finished": false}')
+    append_tool_call(agent, "again", "Read")
+    stepped.sweep()
+    stepped.until(5)
+    append_tool_call(agent, "and-again", "Read")
+    stepped.until(6)
+    assert stepped.count("tool.started") == 4
 
 
 def test_a_writing_session_opens_no_meta_file_of_a_finished_agent(
@@ -840,7 +858,38 @@ def test_a_writing_session_opens_no_meta_file_of_a_finished_agent(
     opened = Counter(Path(path).name for path in calls.opens if path.endswith(".meta.json"))
     assert set(opened) == {f"agent-open{number}.meta.json" for number in range(3)}
     assert max(opened.values()) <= 11
-    assert not [path for path in calls.stats if "agent-done" in path]
+    finished = Counter(path for path in calls.stats if "agent-done" in path)
+    assert len(finished) == 300 and max(finished.values()) <= 3
+
+
+@pytest.mark.parametrize("finished", [True, False])
+def test_a_finished_agent_that_writes_again_is_read_within_five_seconds(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch, finished: bool
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    agent = install_agents(main, 300)[7]
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    lines = 0
+
+    def write() -> None:
+        nonlocal lines
+        lines += 1
+        append_tool_call(main, f"more{lines}", "Read")
+
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(7, step=0.5, each=write)
+        # Its meta file may go on saying "finished" while it runs again.
+        agent.with_suffix(".meta.json").write_text(json.dumps({"finished": finished}))
+        append_tool_call(agent, "again", "Grep")
+        stepped.until(12, step=0.5, each=write)
+        assert stepped.count("tool.started") == 1 + 300 + lines + 1
+        stepped.until(13, step=0.5, each=write)
+    opened = {Path(path).name for path in calls.opens if path.endswith(".meta.json")}
+    assert opened == {f"{agent.stem}.meta.json"}
+    others = Counter(path for path in calls.stats if "agent-done" in path and path != str(agent))
+    assert len(others) == 299 and max(others.values()) <= 3
 
 
 def test_a_live_session_that_moves_is_followed(
