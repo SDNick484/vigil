@@ -21,9 +21,10 @@ from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session, list_sessions
 from vigil.index.scanner import link_chains, scan
 from vigil.resume import stop_session
-from vigil.serialize import open_link, session_to_dict
+from vigil.serialize import open_link
 from vigil.web.api import SessionOut
 from vigil.web.app import create_app
+from vigil.wire import session_to_dict
 
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"  # titled "fixture-named"
 NEWEST = "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594"
@@ -65,7 +66,7 @@ def row_of(env: VigilEnv, session_id: str) -> SessionRow:
 
 
 def test_session_out_matches_session_to_dict(vigil_env: VigilEnv, web_client: TestClient) -> None:
-    assert set(SessionOut.model_fields) == set(stored(vigil_env, NAMED))
+    assert SessionOut.__required_keys__ == set(stored(vigil_env, NAMED))
 
 
 def test_sessions_list_and_filters(vigil_env: VigilEnv, web_client: TestClient) -> None:

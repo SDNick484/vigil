@@ -45,7 +45,7 @@ import httpx
 
 from vigil.config import Config, Peer
 from vigil.index.db import from_db, to_db
-from vigil.index.queries import SessionRow, Status, WaitingOn
+from vigil.index.queries import SessionRow
 from vigil.paths import data_dir
 from vigil.review.numbers import TOP_TOOL_OUTPUTS, SessionNumbers, ToolOutput, TurnTokens
 from vigil.review.schema import (
@@ -57,8 +57,8 @@ from vigil.review.schema import (
     parse_verdict,
 )
 from vigil.review.store import Review, ReviewStatus
-from vigil.serialize import session_to_dict
-from vigil.transcript import MAX_REMOTE_URLS, REMOTE_URL
+from vigil.transcript import REMOTE_URL
+from vigil.wire import SESSION_ID, read_session, session_row, session_to_dict
 
 PEER_TIMEOUT = 3.0
 """Seconds a sessions fetch may spend connecting, and waiting for each read; the whole answer
@@ -93,13 +93,6 @@ meanwhile), so an offline peer does not slow every page down."""
 CACHE_DIR = "peers"
 """Where, in the data dir, the last-known sessions of each peer are kept."""
 
-TEXT_LIMIT = 500
-"""Longest transcript snippet kept from a peer (the index's own limit)."""
-
-_SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
-_STATUSES: frozenset[str] = frozenset(get_args(Status))
-_WAITING_ON: frozenset[str] = frozenset(get_args(WaitingOn))
-_SNIPPETS = ("first_prompt", "last_user", "last_assistant")
 _REVIEW_STATUSES: frozenset[str] = frozenset(get_args(ReviewStatus))
 
 
@@ -224,13 +217,6 @@ def _get_sessions(peer: Peer, transport: httpx.BaseTransport | None) -> list[dic
     return [item for item in data[:FETCH_LIMIT] if isinstance(item, dict)]
 
 
-def _text(data: dict[str, Any], key: str, limit: int | None = None) -> str | None:
-    value = data.get(key)
-    if not isinstance(value, str):
-        return None
-    return value[:limit] if limit is not None else value
-
-
 def _time(data: dict[str, Any], key: str) -> datetime | None:
     value = data.get(key)
     if not isinstance(value, str):
@@ -245,69 +231,15 @@ def _time(data: dict[str, Any], key: str) -> datetime | None:
 def session_from_dict(
     data: dict[str, Any], peer: str, *, stale: bool = False
 ) -> PeerSession | None:
-    """A session as a peer's API serves it (`vigil.serialize.session_to_dict`), or None when it
-    has no usable id. Anything else malformed is dropped or defaulted; snippets are cut to
-    `TEXT_LIMIT` characters. A stale session's status is `unknown`, and it is neither busy nor
-    waiting on anyone. `waiting_on` other than the known labels, beside `busy`, or from a peer
-    that predates it reads as null."""
-    session_id = data.get("id")
-    if not isinstance(session_id, str) or not _SESSION_ID.fullmatch(session_id):
+    """A session as a peer's API serves it (`vigil.wire.session_to_dict`), or None when it has no
+    usable id. Anything else malformed is dropped or defaulted (`vigil.wire.read_session`). A
+    stale session's status is `unknown`, and it is neither busy nor waiting on anyone."""
+    record = read_session(data, peer)
+    if record is None:
         return None
-    count = data.get("message_count")
-    models = data.get("models")
-    status = data.get("status")
-    busy = data.get("busy") is True and not stale
-    waiting = data.get("waiting_on")
-    if not isinstance(waiting, str) or waiting not in _WAITING_ON or stale or busy:
-        waiting = None
-    remote_url = data.get("remote_url")
-    if not isinstance(remote_url, str) or not REMOTE_URL.fullmatch(remote_url):
-        remote_url = None
-    open_url = data.get("open_url")
-    if not isinstance(open_url, str) or not REMOTE_URL.fullmatch(open_url):
-        open_url = None
-    urls = data.get("remote_urls")
-    remote_urls = (
-        tuple(u for u in urls if isinstance(u, str) and REMOTE_URL.fullmatch(u))[:MAX_REMOTE_URLS]
-        if isinstance(urls, list)
-        else ()
-    )
-    snippets = {key: _text(data, key, TEXT_LIMIT) for key in _SNIPPETS}
-    return PeerSession(
-        session_id=session_id,
-        cwd=_text(data, "cwd"),
-        git_branch=_text(data, "git_branch"),
-        version=_text(data, "version"),
-        title=_text(data, "title"),
-        first_prompt=snippets["first_prompt"],
-        last_user=snippets["last_user"],
-        last_assistant=snippets["last_assistant"],
-        started_at=_time(data, "started_at"),
-        last_activity_at=_time(data, "last_activity_at"),
-        message_count=count if isinstance(count, int) and not isinstance(count, bool) else 0,
-        previous_session_id=_text(data, "previous_id"),
-        machine=peer,
-        project_key=_text(data, "project_key") or "",
-        project_label=_text(data, "project_label") or _text(data, "project_key") or "",
-        chain_id=_text(data, "chain_id") or session_id,
-        transcript_path=_text(data, "transcript_path") or "",
-        label=_text(data, "label"),
-        pinned=data.get("pinned") is True,
-        archived=data.get("archived") is True,
-        note=_text(data, "note"),
-        models=tuple(sorted(m for m in models if isinstance(m, str)))
-        if isinstance(models, list)
-        else (),
-        status=cast(Status, status) if status in _STATUSES and not stale else "unknown",
-        remote_url=remote_url,
-        remote_url_at=_time(data, "remote_url_at") if remote_url else None,
-        remote_urls=remote_urls,
-        open_url=open_url,
-        busy=busy,
-        waiting_on=cast(WaitingOn | None, waiting),
-        peer=peer,
-        stale=stale,
-    )
+    if stale:
+        record |= {"status": "unknown", "busy": False, "waiting_on": None}
+    return session_row(PeerSession, record, peer=peer, stale=stale)
 
 
 def _sessions(items: Iterable[dict[str, Any]], peer: str, stale: bool) -> list[PeerSession]:
@@ -544,7 +476,7 @@ def forward(
 
 def is_session_id(value: str) -> bool:
     """Whether `value` can be a session id, to put in a path sent to a peer."""
-    return _SESSION_ID.fullmatch(value) is not None
+    return SESSION_ID.fullmatch(value) is not None
 
 
 @dataclass(frozen=True)

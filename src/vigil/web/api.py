@@ -1,8 +1,8 @@
 """The JSON API (`router`, read-only, under `/api/v1`) and the state-changing actions (`actions`:
 resume and metadata edits, POST only, outside `/api`).
 
-Sessions are served exactly as `vigil.serialize.session_to_dict` makes them (`SessionOut` mirrors
-it), so `vigil ls --json` and `vigil show --json` print the same shapes. Every session served has
+Sessions are served exactly as `vigil.wire.session_to_dict` makes them (`vigil.wire.SessionRecord`),
+so `vigil ls --json` and `vigil show --json` print the same shapes. Every session served has
 its status from the live sessions, cached for a few seconds (`vigil.web.LiveStatus`).
 """
 
@@ -28,7 +28,6 @@ from vigil.index.queries import (
     UNSET,
     SessionRow,
     Status,
-    WaitingOn,
     _Unset,
     chain,
     get_session,
@@ -50,9 +49,10 @@ from vigil.resume import (
     session_lock,
     stop_session,
 )
-from vigil.serialize import apply_status, session_to_dict
+from vigil.serialize import apply_status
 from vigil.usage import build_report, catalog_entry_to_dict, refresh_sources, report_to_dict
 from vigil.web import WebState, connection, local_only, state
+from vigil.wire import SessionRecord, session_to_dict
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 actions = APIRouter(tags=["actions"], dependencies=[Depends(local_only)])
@@ -61,44 +61,8 @@ _ALL_ROWS = -1
 """SQLite reads a negative LIMIT as "no limit"; used when rows are filtered after the query."""
 
 
-class SessionOut(BaseModel):
-    """One session, as `vigil.serialize.session_to_dict` makes it."""
-
-    id: str
-    short_id: str
-    name: str | None
-    title: str | None
-    label: str | None
-    note: str | None
-    pinned: bool
-    archived: bool
-    cwd: str | None
-    git_branch: str | None
-    version: str | None
-    first_prompt: str | None
-    last_user: str | None
-    last_assistant: str | None
-    started_at: str | None
-    last_activity_at: str | None
-    message_count: int
-    models: list[str]
-    previous_id: str | None
-    chain_id: str
-    machine: str
-    project_key: str
-    project_label: str
-    transcript_path: str
-    status: Status
-    remote_url: str | None
-    remote_url_at: str | None
-    remote_urls: list[str]
-    open_url: str | None
-    busy: bool
-    waiting_on: WaitingOn | None
-    stale: bool
-    received_at: str | None
-    resume_url: str | None
-    machine_url: str | None
+class SessionOut(SessionRecord):
+    """One session, as `vigil.wire.session_to_dict` makes it."""
 
 
 class SessionDetailOut(SessionOut):

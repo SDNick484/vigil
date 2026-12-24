@@ -19,13 +19,22 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import vigil
-from tests.conftest import PUSH_LAPTOP, READ, HubEnv
+from tests.conftest import PUSH_LAPTOP, READ, HubEnv, snapshot_body
 from vigil.config import Config, Peer
 from vigil.hub import HubStore
 from vigil.index.queries import SessionRow
 from vigil.peers import fetch_peer_sessions
 from vigil.push import build_snapshot
+from vigil.transcript import MAX_REMOTE_URLS
 from vigil.web import LiveStatus
+from vigil.wire import (
+    FIELDS,
+    Kind,
+    canonical_digest,
+    parse_session,
+    read_session,
+    session_to_dict,
+)
 
 ClientFor = Callable[..., TestClient]
 WIRE = Path(__file__).parent / "fixtures" / "wire"
@@ -218,3 +227,74 @@ def test_a_peer_on_the_previous_release_is_read(tmp_path: Path) -> None:
     cache = tmp_path / "peers"
     assert fetch_peer_sessions(peer, transport=answering, cache_dir=cache).error is None
     same_as_stored("peer_cache", json.loads((cache / "peer-b.json").read_bytes())["sessions"])
+
+
+# Reading what another release sends.
+
+
+def push_with(client: TestClient, **fields: Any) -> Any:
+    body = snapshot_body()
+    body["sessions"][0].update(fields)
+    return client.put("/ingest/laptop/sessions", json=body)
+
+
+def test_a_hub_takes_a_status_it_does_not_know_as_unknown(
+    hub_app: FastAPI, hub_client_for: ClientFor
+) -> None:
+    response = push_with(hub_client_for(PUSH_LAPTOP), status="parked", newer_field={"a": 1})
+    assert response.status_code == 200, response.text
+    first, second = hub_store(hub_app).sessions()
+    assert (first.status, second.status) == ("unknown", "idle")
+    [kept, _] = json.loads((hub_store(hub_app).directory / "laptop.json").read_bytes())["sessions"]
+    assert kept["status"] == "unknown" and "newer_field" not in kept
+    # The heartbeat is answered over what was sent, so the machine need not push again.
+    sent = snapshot_body()["sessions"]
+    sent[0].update(status="parked", newer_field={"a": 1})
+    heartbeat = {"generated_at": "2026-11-25T18:05:00Z", "digest": canonical_digest(sent)}
+    answer = hub_client_for(PUSH_LAPTOP).post("/ingest/laptop/heartbeat", json=heartbeat)
+    assert answer.status_code == 200, answer.text
+
+
+@pytest.mark.parametrize(
+    ("fields", "problem"),
+    [
+        ({"status": None}, "status: must be a string"),
+        ({"status": ["idle"]}, "status: must be a string"),
+        ({"status": {"a": 1}}, "status: must be a string"),
+        ({"pinned": 1}, "pinned: must be true or false"),
+        ({"remote_urls": [LINK, "https://evil.example/"]}, "remote_urls[1]: must be null or a"),
+    ],
+)
+def test_a_hub_stays_strict_about_types_and_links(
+    hub_app: FastAPI, hub_client_for: ClientFor, fields: dict[str, Any], problem: str
+) -> None:
+    response = push_with(hub_client_for(PUSH_LAPTOP), **fields)
+    assert response.status_code == 422
+    assert response.json()["reason"].startswith(f"sessions[0].{problem}")
+    assert hub_store(hub_app).sessions() == []
+
+
+def test_a_peer_with_values_this_vigil_does_not_know() -> None:
+    record = session_to_dict(FULL_ROW)
+    for status in ("parked", None, ["idle"], {"a": 1}):
+        read = read_session({**record, "status": status, "newer_field": 1}, "peer-b")
+        assert read is not None and read.get("status", "unknown") == "unknown"
+        assert "newer_field" not in read
+    links = [f"{LINK}{number}" for number in range(MAX_REMOTE_URLS + 5)]
+    read = read_session({**record, "message_count": -1, "remote_urls": links}, "peer-b")
+    assert read is not None and "message_count" not in read
+    assert read["remote_urls"] == links[5:]  # the newest, as a hub keeps
+
+
+def test_the_fields_the_reader_sets_are_never_taken() -> None:
+    record = session_to_dict(FULL_ROW)
+    set_here = {name for name, kind in FIELDS.items() if kind is Kind.READER}
+    assert set_here == {"stale", "received_at", "resume_url", "machine_url"}
+    assert all(record[name] for name in set_here)
+    read = read_session(record, "peer-b")
+    assert read is not None and not set_here & set(read)
+    assert not set_here & set(parse_session(record, "sessions[0]", "laptop"))
+
+
+def test_every_field_is_written_in_the_order_of_the_record() -> None:
+    assert list(session_to_dict(BARE_ROW)) == list(FIELDS)

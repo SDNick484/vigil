@@ -24,8 +24,9 @@ from tests.conftest import (
     snapshot_body,
 )
 from vigil.config import load_config
-from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore, canonical_digest
+from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore
 from vigil.web.app import create_app
+from vigil.wire import canonical_digest
 
 ClientFor = Callable[..., TestClient]
 SESSIONS = "/ingest/laptop/sessions"

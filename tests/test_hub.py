@@ -7,15 +7,16 @@ from typing import Any
 
 import pytest
 
-from vigil.hub import (
+from vigil.hub import session_from_snapshot
+from vigil.index.queries import list_sessions
+from vigil.wire import (
     MAX_SNAPSHOT_SESSIONS,
+    Snapshot,
     SnapshotError,
     canonical_digest,
     parse_snapshot,
-    session_from_snapshot,
+    session_to_dict,
 )
-from vigil.index.queries import list_sessions
-from vigil.serialize import session_to_dict
 
 SESSION_ID = "0f1e2d3c-4b5a-4968-8776-655443322110"
 
@@ -147,7 +148,7 @@ _MANY = [placeholder_session(f"s{number}") for number in range(MAX_SNAPSHOT_SESS
             "sessions[0].remote_urls",
         ),
         (snapshot([placeholder_session(models=[1])]), "sessions[0].models"),
-        (snapshot([placeholder_session(status="asleep")]), "sessions[0].status"),
+        (snapshot([placeholder_session(status=None)]), "sessions[0].status"),
         (snapshot([placeholder_session(title=3)]), "sessions[0].title"),
         (snapshot([placeholder_session(started_at="noon")]), "sessions[0].started_at"),
         (snapshot(_MANY), "at most 500"),
@@ -194,7 +195,7 @@ from datetime import UTC, datetime, timedelta  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from vigil.config import HubMachine  # noqa: E402
-from vigil.hub import HubStore, Snapshot  # noqa: E402
+from vigil.hub import HubStore  # noqa: E402
 
 MACHINES = (HubMachine("laptop", "http://laptop.example.com:7787"), HubMachine("desk"))
 START = datetime(2026, 11, 25, 18, 0, tzinfo=UTC)

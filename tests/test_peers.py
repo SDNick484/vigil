@@ -54,9 +54,9 @@ from vigil.peers import (
 from vigil.review.numbers import numbers_to_dict
 from vigil.review.schema import Suggestion
 from vigil.review.store import finish, insert_running
-from vigil.serialize import session_to_dict
 from vigil.web import WebState
 from vigil.web.app import create_app
+from vigil.wire import session_to_dict
 
 # Placeholders, not real secrets; each at least 32 characters, and all different.
 TOKEN_B = "peer-b-token-" + "0123456789abcdef" * 2

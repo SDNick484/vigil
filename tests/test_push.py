@@ -115,7 +115,7 @@ from fastapi import FastAPI  # noqa: E402
 
 from tests.conftest import PUSH_LAPTOP, FakeHub, HubEnv, HubRelay, snapshot_body  # noqa: E402
 from vigil.config import HubClientConfig, load_config  # noqa: E402
-from vigil.hub import HubStore, canonical_digest  # noqa: E402
+from vigil.hub import HubStore  # noqa: E402
 from vigil.index.db import to_db  # noqa: E402
 from vigil.push import (  # noqa: E402
     BACKOFF_MAX,
@@ -125,6 +125,7 @@ from vigil.push import (  # noqa: E402
     HubPusher,
 )
 from vigil.web.app import create_app  # noqa: E402
+from vigil.wire import canonical_digest  # noqa: E402
 
 HUB = "https://hub.example.com"
 WALL = datetime(2026, 11, 25, 18, 5, tzinfo=UTC)
@@ -618,7 +619,7 @@ def test_loop_survives_build_error(
 
 
 # What a live session waits for from a person (`waiting_on`).
-import vigil.hub  # noqa: E402
+import vigil.wire  # noqa: E402
 
 PENDING_TOOL = (
     '{"type": "user", "message": {"role": "user", "content": "placeholder prompt"}}\n'
@@ -664,13 +665,13 @@ def test_push_to_a_hub_that_predates_waiting_on(
     assert body["format"] == 1  # the field needs no new snapshot format
 
     # An older hub knows nothing of the field: like any key it does not know, it never reads it.
-    current = vigil.hub.check_session
+    current = vigil.wire.parse_session
 
     def older(data: Any, where: str, machine: str) -> dict[str, Any]:
         known = {k: v for k, v in data.items() if k != "waiting_on"}
         return current(known, where, machine)
 
-    monkeypatch.setattr(vigil.hub, "check_session", older)
+    monkeypatch.setattr(vigil.wire, "parse_session", older)
     clock = FakeClock()
     pusher = HubPusher(bearer(tmp_path), "laptop", transport=hub_transport, clock=clock)
     pusher.offer(body)
@@ -679,7 +680,7 @@ def test_push_to_a_hub_that_predates_waiting_on(
     assert {row.waiting_on for row in hub_store(hub_app).sessions()} == {None}
 
     # This hub keeps it.
-    monkeypatch.setattr(vigil.hub, "check_session", current)
+    monkeypatch.setattr(vigil.wire, "parse_session", current)
     body["sessions"][0]["title"] = "placeholder changed"
     pusher.offer(body)
     clock.advance(PUSH_MIN_INTERVAL)

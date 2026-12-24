@@ -17,8 +17,9 @@ from tests.conftest import (
     snapshot_body,
 )
 from vigil.config import load_config
-from vigil.hub import HubStore, canonical_digest
+from vigil.hub import HubStore
 from vigil.web.app import create_app
+from vigil.wire import canonical_digest
 
 ClientFor = Callable[..., TestClient]
 LAPTOP_URL = "http://laptop.example.com:7787"

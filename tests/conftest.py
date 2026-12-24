@@ -396,7 +396,7 @@ from datetime import UTC, datetime, timedelta  # noqa: E402
 
 import vigil  # noqa: E402
 from vigil.index.queries import SessionRow  # noqa: E402
-from vigil.serialize import session_to_dict  # noqa: E402
+from vigil.wire import session_to_dict  # noqa: E402
 
 HUB_REMOTE_PEER = ("192.0.2.10", 50000)  # TEST-NET-1: never a real client
 HUB_URL = f"http://{HUB_HOST}"

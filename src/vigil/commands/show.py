@@ -9,8 +9,9 @@ from vigil.commands import find_session, open_index, resume_command
 from vigil.config import Config
 from vigil.index.queries import SessionRow, chain
 from vigil.resume import short_id
-from vigil.serialize import apply_status, display_name, session_to_dict
+from vigil.serialize import apply_status
 from vigil.waiting import with_registry
+from vigil.wire import display_name, session_to_dict
 
 
 def _time(at: datetime | None) -> str:
