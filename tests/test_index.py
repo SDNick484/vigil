@@ -62,10 +62,10 @@ def test_migrations_are_numbered_in_order() -> None:
 def test_failed_migration_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     good = db.migrations()
     bad = [*good, (9999, "9999_broken.sql", "CREATE TABLE half (x);\nNOT SQL;")]
-    monkeypatch.setattr(db, "migrations", lambda: bad)
+    monkeypatch.setattr(db, "migrations", lambda package: bad)
     with pytest.raises(sqlite3.OperationalError):
         connect(tmp_path / "index.db")
-    monkeypatch.setattr(db, "migrations", lambda: good)
+    monkeypatch.setattr(db, "migrations", lambda package: good)
     conn = connect(tmp_path / "index.db")
     try:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}

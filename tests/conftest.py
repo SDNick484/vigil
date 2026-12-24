@@ -607,3 +607,40 @@ def make_event(
         source=source,
         attrs=dict(attrs or {}),
     )
+
+
+# Fleet store (fleet walking skeleton, Task 2).
+from vigil.fleet.store import open_store  # noqa: E402
+
+
+def state_event(
+    run: str,
+    at: datetime,
+    state: str,
+    *,
+    waiting_on: str | None = None,
+    source: str = "registry",
+    machine: str = "desk",
+) -> Event:
+    """A `session.state_changed` event for the main run `run`, one per state and time."""
+    attrs: dict[str, AttrValue] = {"vigil.state": state}
+    if waiting_on is not None:
+        attrs["vigil.waiting_on"] = waiting_on
+    return make_event(
+        name="session.state_changed",
+        attrs=attrs,
+        at=at,
+        record=f"{state}@{at.isoformat()}",
+        run=run,
+        session=run,
+        machine=machine,
+        source=source,
+    )
+
+
+@pytest.fixture
+def fleet_db(tmp_path: Path) -> Iterator[sqlite3.Connection]:
+    """An empty fleet store at `tmp_path / "fleet.db"`."""
+    conn = open_store(tmp_path / "fleet.db")
+    yield conn
+    conn.close()

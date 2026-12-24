@@ -1,0 +1,328 @@
+"""The fleet store, `fleet.db` (`vigil.paths.fleet_path`): the same schema on a collector and a hub.
+
+It holds the events, one `runs` row derived from them for each agent run, a hub's cursor into each
+machine's events and a collector's offset into each source. An event is stored once per
+`(machine, id)`, and a run comes out the same whatever order its events arrive in. Every function
+that writes commits before it returns."""
+
+import json
+import secrets
+import sqlite3
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from vigil.fleet.events import SEMCONV, Event, to_wire
+from vigil.index.db import connect, from_db, to_db
+
+
+@dataclass(frozen=True, slots=True)
+class RunRow:
+    """One agent run, as its events so far describe it."""
+
+    machine: str
+    run: str
+    session: str
+    parent_run: str | None
+    harness: str
+    label: str | None
+    kind: str
+    depth: int
+    model: str | None
+    started_at: datetime
+    ended_at: datetime | None
+    last_event_at: datetime
+    state: str
+    waiting_on: str | None
+    state_source: str
+    state_at: datetime
+    """When `state` was observed; `started_at` while no state event has arrived."""
+
+
+@dataclass(frozen=True, slots=True)
+class StateChange:
+    """One `session.state_changed` event."""
+
+    machine: str
+    run: str
+    at: datetime
+    state: str
+    waiting_on: str | None
+    source: str
+
+
+def open_store(path: Path) -> sqlite3.Connection:
+    """Open (creating if needed) the fleet store at `path`, as `vigil.index.db.connect` does."""
+    conn = connect(path, package="vigil.fleet")
+    conn.execute("PRAGMA cache_size = -8192")  # 8 MiB
+    with conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', ?)", (secrets.token_hex(8),)
+        )
+    return conn
+
+
+def epoch(conn: sqlite3.Connection) -> str:
+    """The id of this store, made with it: a new file numbers its events afresh under a new one."""
+    return str(conn.execute("SELECT value FROM meta WHERE key = 'epoch'").fetchone()[0])
+
+
+def append(
+    conn: sqlite3.Connection, events: Iterable[Event], *, received_at: datetime | None = None
+) -> int:
+    """Store the events not already stored and bring their runs up to date, in one transaction.
+    Returns how many were new. A hub passes `received_at`."""
+    added = 0
+    with conn:
+        for event in events:
+            cursor = conn.execute(
+                "INSERT OR IGNORE INTO events (machine, id, name, observed_at, received_at, "
+                "harness, harness_version, session, run, parent_run, source, semconv, attrs) "
+                # Not left to OR IGNORE alone: an ignored row still uses up a `seq`, and a hub's
+                # cursor stops at a gap.
+                "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? "
+                "WHERE NOT EXISTS (SELECT 1 FROM events WHERE machine = ? AND id = ?)",
+                (
+                    event.machine,
+                    event.id,
+                    event.name,
+                    to_db(event.observed_at),
+                    to_db(received_at),
+                    event.harness,
+                    event.harness_version,
+                    event.session,
+                    event.run,
+                    event.parent_run,
+                    event.source,
+                    SEMCONV,
+                    json.dumps(dict(event.attrs)),
+                    event.machine,
+                    event.id,
+                ),
+            )
+            if cursor.rowcount:
+                _update_run(conn, event)
+                added += 1
+    return added
+
+
+def _update_run(conn: sqlite3.Connection, event: Event) -> None:
+    at = to_db(event.observed_at)
+    key = (event.machine, event.run)
+    main = event.run == event.session
+    conn.execute(
+        "INSERT OR IGNORE INTO runs (machine, run, session, parent_run, harness, kind, depth, "
+        "started_at, last_event_at, state, state_source, state_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'inferred', '')",
+        (
+            *key,
+            event.session,
+            event.parent_run,
+            event.harness,
+            "main" if main else "subagent",
+            0 if main else 1,
+            at,
+            at,
+        ),
+    )
+    conn.execute(
+        "UPDATE runs SET started_at = min(started_at, ?), last_event_at = max(last_event_at, ?), "
+        "parent_run = coalesce(parent_run, ?) WHERE machine = ? AND run = ?",
+        (at, at, event.parent_run, *key),
+    )
+    attrs = event.attrs
+    match event.name:
+        case "session.started":
+            conn.execute(
+                "UPDATE runs SET kind = ?, label = coalesce(?, label) "
+                "WHERE machine = ? AND run = ?",
+                (attrs.get("vigil.run.kind", "main"), attrs.get("vigil.project"), *key),
+            )
+        case "agent.started":
+            conn.execute(
+                "UPDATE runs SET kind = ?, label = coalesce(?, label), "
+                "model = coalesce(?, model), depth = coalesce(?, depth) "
+                "WHERE machine = ? AND run = ?",
+                (
+                    attrs.get("vigil.run.kind", "subagent"),
+                    attrs.get("gen_ai.agent.name"),
+                    attrs.get("gen_ai.request.model"),
+                    attrs.get("vigil.agent.depth"),
+                    *key,
+                ),
+            )
+        case "agent.finished" | "session.ended":
+            conn.execute(
+                "UPDATE runs SET ended_at = max(coalesce(ended_at, ''), ?) "
+                "WHERE machine = ? AND run = ?",
+                (at, *key),
+            )
+        case "session.state_changed":
+            conn.execute(
+                "UPDATE runs SET state = ?, waiting_on = ?, state_source = ?, state_at = ? "
+                "WHERE machine = ? AND run = ? AND state_at < ?",
+                (
+                    attrs.get("vigil.state", "unknown"),
+                    attrs.get("vigil.waiting_on"),
+                    event.source,
+                    at,
+                    *key,
+                    at,
+                ),
+            )
+
+
+def batch_after(
+    conn: sqlite3.Connection, seq: int, *, limit: int = 500, max_bytes: int = 262_144
+) -> list[tuple[int, Event]]:
+    """The events stored after `seq`, in order, each with its own `seq`: at most `limit`, and no
+    more than `max_bytes` of wire JSON, except that the first is returned whatever its size."""
+    batch: list[tuple[int, Event]] = []
+    size = 0
+    rows = conn.execute("SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?", (seq, limit))
+    for row in rows:
+        event = Event(
+            id=row["id"],
+            name=row["name"],
+            observed_at=_time(row["observed_at"]),
+            machine=row["machine"],
+            harness=row["harness"],
+            harness_version=row["harness_version"],
+            session=row["session"],
+            run=row["run"],
+            parent_run=row["parent_run"],
+            source=row["source"],
+            attrs=json.loads(row["attrs"]),
+        )
+        size += len(json.dumps(to_wire(event)).encode())
+        if batch and size > max_bytes:
+            break
+        batch.append((row["seq"], event))
+    return batch
+
+
+def last_seq(conn: sqlite3.Connection) -> int:
+    """The `seq` of the newest event, or 0 when there is none."""
+    return int(conn.execute("SELECT coalesce(max(seq), 0) FROM events").fetchone()[0])
+
+
+def get_cursor(conn: sqlite3.Connection, machine: str, epoch: str) -> int:
+    """The last `seq` taken from `machine`'s store `epoch`, or 0."""
+    row = conn.execute(
+        "SELECT seq FROM cursors WHERE machine = ? AND epoch = ?", (machine, epoch)
+    ).fetchone()
+    return 0 if row is None else int(row["seq"])
+
+
+def set_cursor(conn: sqlite3.Connection, machine: str, epoch: str, seq: int) -> None:
+    """Record `seq` as the last one taken from `machine`'s store `epoch`."""
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO cursors (machine, epoch, seq, updated_at) VALUES (?, ?, ?, ?)",
+            (machine, epoch, seq, to_db(datetime.now(UTC))),
+        )
+
+
+def ingest(
+    conn: sqlite3.Connection,
+    machine: str,
+    epoch: str,
+    first_seq: int,
+    events: Sequence[Event],
+    *,
+    received_at: datetime,
+) -> int:
+    """A hub's side of a batch: store `events`, which `machine` numbers from `first_seq` in its
+    store `epoch`, and return the cursor. It moves only when the batch leaves no gap after it, so
+    the machine sends again from there; events past a gap are kept all the same."""
+    append(conn, events, received_at=received_at)
+    acked = get_cursor(conn, machine, epoch)
+    if first_seq > acked + 1:
+        return acked
+    cursor = max(acked, first_seq + len(events) - 1)
+    set_cursor(conn, machine, epoch, cursor)
+    return cursor
+
+
+def get_source(conn: sqlite3.Connection, key: str) -> tuple[int, int, int] | None:
+    """The `(size, mtime_ns, offset)` recorded for the source `key`, or None."""
+    row = conn.execute(
+        'SELECT size, mtime_ns, "offset" FROM sources WHERE key = ?', (key,)
+    ).fetchone()
+    return None if row is None else (row["size"], row["mtime_ns"], row["offset"])
+
+
+def set_source(conn: sqlite3.Connection, key: str, size: int, mtime_ns: int, offset: int) -> None:
+    """Record how far the source `key` has been read."""
+    with conn:
+        conn.execute(
+            'INSERT OR REPLACE INTO sources (key, size, mtime_ns, "offset") VALUES (?, ?, ?, ?)',
+            (key, size, mtime_ns, offset),
+        )
+
+
+def runs_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[RunRow]:
+    """The runs that overlap the window from `start` to `end`, oldest first."""
+    rows = conn.execute(
+        "SELECT * FROM runs WHERE started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) "
+        "ORDER BY started_at, machine, run",
+        (to_db(end), to_db(start)),
+    )
+    return [
+        RunRow(
+            machine=row["machine"],
+            run=row["run"],
+            session=row["session"],
+            parent_run=row["parent_run"],
+            harness=row["harness"],
+            label=row["label"],
+            kind=row["kind"],
+            depth=row["depth"],
+            model=row["model"],
+            started_at=_time(row["started_at"]),
+            ended_at=from_db(row["ended_at"]),
+            last_event_at=_time(row["last_event_at"]),
+            state=row["state"],
+            waiting_on=row["waiting_on"],
+            state_source=row["state_source"],
+            state_at=_time(row["state_at"] or row["started_at"]),
+        )
+        for row in rows
+    ]
+
+
+def state_changes(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[StateChange]:
+    """The state changes in the window from `start` to `end`, after the last one before `start` of
+    each run (the state it entered the window in), ordered by time and then by arrival."""
+    rows = conn.execute(
+        "SELECT seq, machine, run, observed_at, source, attrs FROM ("
+        "SELECT *, row_number() OVER ("
+        "PARTITION BY machine, run ORDER BY observed_at DESC, seq DESC) AS newest "
+        "FROM events WHERE name = 'session.state_changed' AND observed_at < :start"
+        ") WHERE newest = 1 "
+        "UNION ALL "
+        "SELECT seq, machine, run, observed_at, source, attrs FROM events "
+        "WHERE name = 'session.state_changed' AND observed_at BETWEEN :start AND :end "
+        "ORDER BY observed_at, seq",
+        {"start": to_db(start), "end": to_db(end)},
+    )
+    changes = []
+    for row in rows:
+        attrs = json.loads(row["attrs"])
+        changes.append(
+            StateChange(
+                machine=row["machine"],
+                run=row["run"],
+                at=_time(row["observed_at"]),
+                state=attrs.get("vigil.state", "unknown"),
+                waiting_on=attrs.get("vigil.waiting_on"),
+                source=row["source"],
+            )
+        )
+    return changes
+
+
+def _time(value: str) -> datetime:
+    """Decode a timestamp column that is never NULL."""
+    return datetime.fromisoformat(value)

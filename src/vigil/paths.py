@@ -30,3 +30,8 @@ def data_dir() -> Path:
 def index_path() -> Path:
     """The SQLite index: ``$XDG_DATA_HOME/vigil/index.db``."""
     return data_dir() / "index.db"
+
+
+def fleet_path() -> Path:
+    """The fleet store: ``$XDG_DATA_HOME/vigil/fleet.db``."""
+    return data_dir() / "fleet.db"
