@@ -2,10 +2,17 @@
 
 import asyncio
 import contextlib
+import json
 import re
+import socket
 import sqlite3
+import subprocess
+import sys
+import threading
+import time
 from collections.abc import AsyncGenerator, Callable, MutableMapping
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -23,10 +30,13 @@ from tests.conftest import (
     HubEnv,
     batch,
     make_event,
+    snapshot_body,
     state_event,
 )
+from vigil.commands.serve import STOP_WITHIN
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import append, open_store
+from vigil.hub import parse_snapshot
 from vigil.web.fleet import LIVE_CSP, stream_events
 
 ClientFor = Callable[..., TestClient]
@@ -80,6 +90,55 @@ def test_lanes_carry_states_and_links(hub_env: HubEnv, hub_client_for: ClientFor
     assert main["segments"][-1]["end"] == data["now"]
     assert (sub["run"], sub["parent"]) == ("a1", "s1")
     assert [(link["parent"], link["child"]) for link in data["links"]] == [("s1", "a1")]
+
+
+def heartbeat(hub_app: FastAPI, name: str, ago: timedelta) -> datetime:
+    """Machine `name` pushed its sessions `ago`. Returns when."""
+    store = hub_app.state.vigil.hub
+    at = datetime.now(UTC) - ago
+    store._clock = lambda: at
+    try:
+        store.replace(parse_snapshot(json.dumps(snapshot_body(name, [])).encode(), name))
+    finally:
+        store._clock = lambda: datetime.now(UTC)
+    return at
+
+
+def test_lanes_say_when_each_machine_was_last_heard_from(
+    hub_env: HubEnv, hub_app: FastAPI, hub_client_for: ClientFor
+) -> None:
+    client = hub_client_for(READ)
+    now = datetime.now(UTC)
+    with contextlib.closing(open_store(hub_env.data_dir / "fleet.db")) as conn:
+        for machine in ("desk", "laptop", "removed"):
+            append(conn, [state_event("s1", now, "running", machine=machine)])
+    fresh = heartbeat(hub_app, "desk", timedelta(seconds=5))
+    silent = heartbeat(hub_app, "laptop", timedelta(minutes=20))
+    data = client.get("/api/v1/lanes").json()
+    assert data["contact"] == {
+        "desk": {"at": fresh.isoformat(), "silent": False},
+        "laptop": {"at": silent.isoformat(), "silent": True},
+        "removed": {"at": None, "silent": True},  # no longer in the hub's config
+    }
+    # What a silent machine's run was doing is still told, and never turned into idle.
+    assert [lane["segments"][-1]["state"] for lane in data["lanes"]] == ["running"] * 3
+
+
+def test_a_machine_with_no_runs_in_the_window_has_no_contact(
+    hub_app: FastAPI, hub_client_for: ClientFor
+) -> None:
+    client = hub_client_for(READ)
+    heartbeat(hub_app, "desk", timedelta(0))
+    assert client.get("/api/v1/lanes").json()["contact"] == {}
+
+
+def test_a_local_vigil_says_nothing_of_contact(web_client: TestClient, tmp_path: Path) -> None:
+    app = cast(FastAPI, web_client.app)
+    app.state.vigil.fleet = lambda: open_store(tmp_path / "fleet.db")
+    with contextlib.closing(open_store(tmp_path / "fleet.db")) as conn:
+        append(conn, [make_event(at=datetime.now(UTC))])
+    data = web_client.get("/api/v1/lanes").json()
+    assert data["machines"] == ["desk"] and data["contact"] == {}
 
 
 @pytest.mark.parametrize("minutes", ["0", "1441", "x"])
@@ -180,6 +239,68 @@ def test_a_closed_stream_leaves_nothing_waiting() -> None:
         assert asyncio.all_tasks() == {asyncio.current_task()}
 
     asyncio.run(close())
+
+
+def test_closing_the_feed_ends_a_waiting_stream() -> None:
+    async def close() -> list[bytes]:
+        feed = FleetFeed()
+
+        async def read() -> list[bytes]:
+            return [chunk async for chunk in stream_events(feed, 0)]
+
+        reading = asyncio.create_task(read())
+        while not feed._waiters:
+            await asyncio.sleep(0)
+        threading.Thread(target=feed.close).start()  # from any thread
+        async with asyncio.timeout(1):
+            chunks = await reading
+        assert not feed._waiters
+        return chunks + await read()  # and one opened after it ends as well
+
+    assert asyncio.run(close()) == []
+
+
+def test_a_closed_feed_can_be_closed_again_and_published_to() -> None:
+    async def main() -> None:
+        feed = FleetFeed()
+        feed.close()
+        feed.close()
+        assert feed.closed
+        async with asyncio.timeout(1):
+            assert await feed.wait(0, 60) is None
+            feed.publish(3)
+            assert await feed.wait(0, 60) == 3
+
+    asyncio.run(main())
+
+
+def test_serve_stops_at_once_with_a_stream_open(hub_env: HubEnv) -> None:
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    command = [sys.executable, "-m", "vigil", "serve", "--port", str(port)]
+    with subprocess.Popen(command, stderr=subprocess.PIPE, stdout=subprocess.PIPE) as serving:
+        try:
+            deadline = time.monotonic() + 20
+            while True:
+                try:
+                    page = socket.create_connection(("127.0.0.1", port), timeout=5)
+                    break
+                except ConnectionRefusedError:
+                    assert serving.poll() is None and time.monotonic() < deadline
+                    time.sleep(0.05)
+            with page:
+                page.sendall(
+                    f"GET /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
+                )
+                assert page.recv(4096).startswith(b"HTTP/1.1 200")
+                asked = time.monotonic()
+                serving.terminate()
+                _, log = serving.communicate(timeout=10)
+                assert time.monotonic() - asked < STOP_WITHIN - 0.5  # not by the backstop
+        finally:
+            serving.kill()
+    assert b"Application shutdown complete" in log
+    assert b"Traceback" not in log and b"Cancel" not in log
 
 
 def read_stream(

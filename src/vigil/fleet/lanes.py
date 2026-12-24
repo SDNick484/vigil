@@ -7,7 +7,7 @@ import dataclasses
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from vigil.fleet.store import RunRow, StateChange
@@ -15,6 +15,9 @@ from vigil.fleet.store import RunRow, StateChange
 MAX_FINISHED_CHILDREN = 8
 """How many of a parent's finished children get a lane, the newest ones, not counting those with a
 descendant still running."""
+WORKING_FOR = timedelta(seconds=120)
+"""How long after its last event a subagent still counts as running: one long tool call, or a long
+reply, sends nothing until it is over."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -170,6 +173,8 @@ def _spans(
     if ended is not None:
         return [(run.started_at, ended, "running", None, True)]
     seen = max(run.last_event_at, run.started_at)
+    if run.kind != "main":  # Only main runs report their state.
+        seen += WORKING_FOR
     return [
         (run.started_at, seen, "running", None, True),
         (seen, end, "unknown", None, True),

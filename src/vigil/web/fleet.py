@@ -12,7 +12,7 @@ import asyncio
 import contextlib
 import re
 import sqlite3
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 
@@ -51,7 +51,9 @@ def _store(request: Request) -> Callable[[], sqlite3.Connection]:
 @router.get("/api/v1/lanes")
 def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180) -> dict[str, Any]:
     """The runs of the last `minutes` as lanes, segments, and links, with the `cursor` they were
-    read at. `now` is this service's clock, and the end of the window."""
+    read at. `now` is this service's clock, and the end of the window. On a hub, `contact` says of
+    each machine when it was last heard from, and whether it has been silent for too long to say
+    that its runs still are as drawn. Elsewhere it is empty: the machine is this one."""
     now = datetime.now(UTC)
     start = now - timedelta(minutes=minutes)
     with contextlib.closing(_store(request)()) as conn:
@@ -60,7 +62,25 @@ def lanes(request: Request, minutes: Annotated[int, Query(ge=1, le=1440)] = 180)
         result = layout(
             runs_between(conn, start, now), state_changes(conn, start, now), start=start, end=now
         )
-    return to_json(result, cursor=cursor) | {"now": now.isoformat()}
+    contact = _contact(request, result.machines)
+    return to_json(result, cursor=cursor) | {"now": now.isoformat(), "contact": contact}
+
+
+def _contact(request: Request, machines: Sequence[str]) -> dict[str, dict[str, Any]]:
+    hub = state(request).hub
+    if hub is None:
+        return {}
+    known = {machine.name: machine for machine in hub.machines()}
+    contact = {}
+    for name in machines:
+        # One that is no longer in the config is not heard from.
+        machine = known.get(name)
+        seen = machine.last_seen_at if machine else None
+        contact[name] = {
+            "at": seen.isoformat() if seen else None,
+            "silent": machine is None or machine.stale,
+        }
+    return contact
 
 
 @router.get("/api/v1/fleet/cursor")
@@ -74,9 +94,12 @@ async def stream_events(
     feed: FleetFeed, after: int, *, keepalive: float = KEEPALIVE
 ) -> AsyncIterator[bytes]:
     """A message each time `feed` passes `after` and then the last cursor sent, and a comment when
-    `keepalive` seconds pass without one. Nothing is queued: a slow reader gets the newest."""
-    while True:
+    `keepalive` seconds pass without one. Nothing is queued: a slow reader gets the newest. It
+    ends when `feed` is closed."""
+    while not feed.closed:
         cursor = await feed.wait(after, keepalive)
+        if feed.closed:
+            return
         if cursor is None:
             yield b": keepalive\n\n"
         else:

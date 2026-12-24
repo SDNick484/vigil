@@ -18,7 +18,10 @@ const WAITING = {
 const LIT = { running: "clear", stop: "stop", reply: "caution", unknown: "caution" };
 
 const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dated = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const at = (time) => clock.format(time);
+// With the date once the time alone could be taken for today's.
+const when = (time, now) => (now - time > 12 * 60 * MIN ? dated : clock).format(time);
 const keyOf = (machine, run) => JSON.stringify([machine, run]);
 
 function lasted(ms) {
@@ -50,10 +53,26 @@ function present(segments, end) {
   return { ...last, from: segments[first].from, lit: first };
 }
 
+// What a run of a silent machine was last known to be doing. Its line goes no further than
+// `heard`. A subagent turns unknown some time after its last event: when that is only because the
+// machine went silent, it is left out, and what came before it is told.
+function lastKnown(segments, heard) {
+  const last = segments.at(-1);
+  const lapsed = segments.length > 1 && last.kind === "unknown" && last.guess && heard !== null && last.from > heard;
+  const kept = lapsed ? segments.slice(0, -1) : segments;
+  const state = present(kept, null);
+  const words = state.kind === "unknown" ? state.words : [`was ${state.words[0]}`, `was ${state.words[0]}`];
+  return { segments: kept, state: { ...state, words, past: state.lit, lit: Infinity, silent: true } };
+}
+
 function read(raw) {
   const data = {
     cursor: Number(raw.cursor), start: Date.parse(raw.start), now: Date.parse(raw.now),
-    machines: raw.machines.map((name) => ({ name: String(name), lanes: [] })),
+    machines: raw.machines.map((name) => {
+      const contact = Object.hasOwn(raw.contact ?? {}, name) ? raw.contact[name] : {};
+      const heard = Date.parse(contact.at ?? "");
+      return { name: String(name), lanes: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
+    }),
   };
   if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
   const machines = new Map(data.machines.map((machine) => [machine.name, machine]));
@@ -64,37 +83,61 @@ function read(raw) {
     const end = lane.end === null ? null : Date.parse(lane.end);
     const start = Date.parse(lane.start);
     if (!Number.isFinite(start) || (end !== null && !Number.isFinite(end))) continue;
+    const machine = machines.get(lane.machine);
+    if (!machine) continue;
+    const known = machine.silent && end === null ? lastKnown(segments, machine.heard)
+      : { segments, state: present(segments, end) };
     const entry = {
       key: keyOf(lane.machine, lane.run), machine: lane.machine, label: String(lane.label),
       id: String(lane.run).slice(0, 8), child: lane.depth > 0 || lane.parent !== null, parent: null,
-      start, end, segments, more: Number(lane.hidden_children) || 0, state: present(segments, end),
+      start, end, more: Number(lane.hidden_children) || 0, ...known,
     };
     lanes.set(entry.key, entry);
-    machines.get(lane.machine)?.lanes.push(entry);
+    machine.lanes.push(entry);
   }
   for (const link of raw.links) {
     const child = lanes.get(keyOf(link.machine, link.child));
     if (child) child.parent = lanes.get(keyOf(link.machine, link.parent)) ?? null;
+  }
+  for (const machine of data.machines) {
+    // How far a silent machine's lines go. A state can arrive a moment after the last contact.
+    const latest = machine.lanes.map((lane) => lane.segments.at(-1)?.from ?? data.start);
+    machine.until = machine.silent && machine.heard !== null ? Math.max(machine.heard, ...latest) : null;
+    for (const lane of machine.lanes) lane.until = lane.end === null ? machine.until : null;
   }
   data.lanes = [...lanes.values()];
   return data;
 }
 
 function sinceText(state, data) {
-  if (state.from === null) return "";
+  if (state.from === null || state.silent) return "";
   if (state.kind === "closed") return ` ${at(state.from)}`;
   return ` ${state.from <= data.start ? "over " : ""}${lasted(data.now - state.from)}`;
 }
 
-function summary(lanes) {
-  const count = (kind) => lanes.filter((lane) => lane.state.kind === kind).length;
-  const needed = lanes.filter((lane) => lane.state.kind === "stop");
-  const rest = [["running", "running"], ["reply", "waiting on a reply"], ["idle", "idle"], ["unknown", "not known"]]
-    .filter(([kind]) => count(kind)).map(([kind, word]) => `${count(kind)} ${word}`).join(", ");
-  if (needed.length === 0) return rest || "Nothing is running";
-  const who = needed.length === 1 ? `${needed[0].label} on ${needed[0].machine} needs you` : `${needed.length} agents need you`;
-  return rest ? `${who}. ${rest}` : who;
+// Reported and probable states are counted apart, so that a guess is never told as a fact.
+const COUNTED = [
+  ["running", false, "running"], ["running", true, "probably running"],
+  ["reply", false, "waiting on a reply"], ["reply", true, "probably waiting"],
+  ["idle", false, "idle"], ["idle", true, "probably idle"], ["unknown", true, "not known"],
+];
+
+function summary(data) {
+  const heard = data.machines.filter((machine) => !machine.silent).flatMap((machine) => machine.lanes);
+  const needed = heard.filter((lane) => lane.state.kind === "stop");
+  const counts = COUNTED.map(([kind, guess, words]) => {
+    const count = heard.filter(({ state }) => state.kind === kind && (kind === "unknown" || state.guess === guess)).length;
+    return count ? `${count} ${words}` : "";
+  }).filter(Boolean).join(", ");
+  const silent = data.machines
+    .filter((machine) => machine.silent && machine.lanes.some((lane) => lane.end === null))
+    .map(({ name, heard: last }) => `${name} has not been heard from${last === null ? "" : ` since ${when(last, data.now)}`}`);
+  const who = needed.length === 0 ? "" : needed.length === 1
+    ? `${needed[0].label} on ${needed[0].machine} needs you` : `${needed.length} agents need you`;
+  return [who, counts, ...silent].filter(Boolean).join(". ") || "Nothing is running";
 }
+
+const needsYou = (data) => data.machines.some((machine) => !machine.silent && machine.lanes.some((lane) => lane.state.kind === "stop"));
 
 // ---- 2. Drawing
 
@@ -144,11 +187,12 @@ function track(parent, d, kind, guess, color) {
   if (kind === "stop") svg(parent, "path", { ...line, "stroke-width": 11, "stroke-dasharray": "2 6" });
 }
 
-function lamp(parent, { kind, guess }, x, y, r) {
-  const look = { class: `lamp ${LIT[kind] ?? ""}${guess ? " guess" : ""}` };
+function lamp(parent, { kind, guess, silent }, x, y, r) {
+  const look = silent ? { class: "husk", fill: "url(#hatch)" }
+    : { class: `lamp ${LIT[kind] ?? ""}${guess ? " guess" : ""}` };
   if (kind === "stop" || kind === "reply") {
     svg(parent, "rect", { ...look, x: x - r, y: y - r, width: 2 * r, height: 2 * r });
-    if (kind === "stop") svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
+    if (kind === "stop" && !silent) svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
   } else if (kind === "unknown") {
     const s = r + 2;
     svg(parent, "path", { ...look, d: path`M${x} ${y - s}l${s} ${s}l${-s} ${s}l${-s} ${-s}z` });
@@ -202,6 +246,7 @@ function draw(data) {
       rows.set(lane, { y: y + height / 2, order: rows.size });
       y += height;
     }
+    machine.bottom = y;
     y += size.pad;
   }
   panel.style.minHeight = rows.size ? `${px(y + 4)}px` : "";
@@ -238,9 +283,24 @@ function draw(data) {
   svg(art, "path", { class: "now", d: path`M${plot} ${size.head - 6}V${tall}` });
   svg(art, "text", { class: size.clock, x: plot + (phone ? 8 : 12), y: phone ? 40 : 44 }, at(data.now));
 
+  const hatch = svg(svg(art, "defs", {}), "pattern", {
+    id: "hatch", width: 7, height: 7, patternUnits: "userSpaceOnUse", patternTransform: "rotate(45)",
+  });
+  svg(hatch, "path", { class: "hatch", d: "M0 0V7" });
+
   data.machines.forEach((machine, index) => {
     if (index) svg(art, "path", { class: "border", d: path`M0 ${machine.top}H${width}` });
-    fit(art, { class: "t16 over", x: size.left, y: machine.top + size.machine / 2 + 6 }, machine.name, plot - size.left);
+    const line = machine.top + size.machine / 2 + 6;
+    const took = fit(art, { class: "t16 over", x: size.left, y: line }, machine.name, (plot - size.left) * (machine.silent ? 0.4 : 1));
+    if (!machine.silent) return;
+    const x = size.left + took + (phone ? 8 : 14);
+    const last = machine.heard === null ? "not heard from" : `last heard ${when(machine.heard, data.now)}`;
+    fit(art, { class: `${phone ? "t11" : "t13"} quiet over`, x, y: line }, last, plot - 4 - x);
+    if (machine.until === null) return;
+    // From the last contact on there is nothing to draw, and the hatching says so.
+    const from = Math.max(size.left, X(machine.until));
+    const top = machine.top + size.machine;
+    svg(art, "rect", { fill: "url(#hatch)", x: from, y: top, width: Math.max(3, plot - from), height: machine.bottom - top });
   });
 
   const under = svg(art, "g", {});
@@ -265,7 +325,7 @@ function draw(data) {
     if (!seen.has(lane.key)) seen.set(lane.key, branches ? performance.now() : -Infinity);
     const age = performance.now() - seen.get(lane.key);
     const branch = svg(under, "path", {
-      class: `line ${lane.state.kind === "closed" ? "closed" : ""}${age < 600 ? " fresh" : ""}`,
+      class: `line ${lane.state.kind === "closed" || lane.state.silent ? "closed" : ""}${age < 600 ? " fresh" : ""}`,
       d: path`M${x} ${up.y}l${c} ${c}V${row.y - c}l${c} ${c}H${head}`, "stroke-width": 2,
     });
     if (age < 600) {
@@ -275,7 +335,7 @@ function draw(data) {
     // A break where it passes under the line of another run, so that it does not seem to join it.
     for (const [other, { y: line, order }] of rows) {
       if (order <= up.order || order >= row.order || heads.get(other) === undefined) continue;
-      const stop = other.end === null ? lampX : X(other.end);
+      const stop = X(other.end ?? other.until ?? data.now);
       if (heads.get(other) < x + c && stop > x + c) {
         svg(under, "path", { class: "gap", d: path`M${x + c - 5} ${line}h10`, "stroke-width": 14 });
       }
@@ -286,12 +346,14 @@ function draw(data) {
   for (const [lane, { y: line }] of rows) {
     const { state } = lane;
     const closed = state.kind === "closed";
+    const dim = closed || state.silent;
     const head = heads.get(lane);
     lane.segments.forEach((segment, index) => {
-      const color = closed ? "closed" : index >= state.lit ? LIT[segment.kind] ?? "" : "";
+      const color = dim ? "closed" : index >= state.lit ? LIT[segment.kind] ?? "" : "";
       const from = Math.max(head, X(segment.from));
       const live = !closed && index === lane.segments.length - 1;
-      const to = live ? lampX : Math.max(X(segment.to), from + 1);
+      const to = live && lane.until === null ? lampX
+        : Math.max(X(live ? lane.until : segment.to), from + 1);
       track(lines, path`M${from} ${line}H${to}`, segment.kind, segment.guess, color);
       if (segment.kind === "stop" || segment.kind === "reply") {
         svg(marks, "rect", { class: `mark ${color}`, x: from - 4.5, y: line - 4.5, width: 9, height: 9 });
@@ -310,7 +372,7 @@ function name(art, lane, data, { x, y, room, phone }) {
   const closed = lane.state.kind === "closed";
   const more = lane.more ? (phone ? `, +${lane.more} done` : `, ${lane.more} more finished`) : "";
   const words = lane.state.words[lane.child || phone ? 1 : 0] + sinceText(lane.state, data) + more;
-  const quiet = closed ? " quiet" : "";
+  const quiet = closed || lane.state.silent ? " quiet" : "";
   let top = y;
   let left = room;
   if (phone || (!lane.child && !closed)) {
@@ -332,10 +394,17 @@ function drawKey() {
     ["Running", "running", false], ["Idle", "idle", false], ["Needs you", "stop", false],
     ["Waiting on a reply", "reply", false], ["Not known", "unknown", true],
     ["Dashed: probably, not reported", "running", true],
+    ["Hatched: machine not heard from", null, false],
   ];
   for (const [text, kind, guess] of entries) {
     const item = document.createElement("li");
     const picture = svg(item, "svg", { viewBox: "0 0 44 18", "aria-hidden": "true" });
+    if (kind === null) {
+      svg(picture, "rect", { fill: "url(#hatch)", x: 0, y: 2, width: 44, height: 14 });
+      item.append(text);
+      byId("key").append(item);
+      continue;
+    }
     track(picture, "M0 9H32", kind, guess, LIT[kind] ?? "");
     lamp(picture, { kind, guess }, 34, 9, 6.5);
     item.append(text);
@@ -348,13 +417,15 @@ function drawKey() {
 let written = "";
 
 function write(data) {
+  const silent = new Map(data.machines.filter((machine) => machine.silent)
+    .map(({ name, heard }) => [name, heard === null ? ", not heard from" : `, last heard ${when(heard, data.now)}`]));
   const cells = data.lanes.map((lane) => [
-    lane.machine,
+    lane.machine + (silent.get(lane.machine) ?? ""),
     `${lane.label} ${lane.id}`,
     lane.parent ? `${lane.parent.label} ${lane.parent.id}` : "",
     lane.state.words[0] + (lane.more ? `, ${lane.more} more finished` : ""),
     lane.state.from === null ? "" : (lane.state.kind !== "closed" && lane.state.from <= data.start ? "before " : "") + at(Math.max(lane.state.from, data.start)),
-    lane.segments.slice(0, lane.state.lit).map((segment) => `${segment.words[0]} from ${at(segment.from)}`).join(", "),
+    lane.segments.slice(0, lane.state.past ?? lane.state.lit).map((segment) => `${segment.words[0]} from ${at(segment.from)}`).join(", "),
   ]);
   const text = JSON.stringify(cells);
   if (text === written) return; // Left alone, so that a reader keeps its place.
@@ -385,7 +456,7 @@ let data = null;
 function show(title, notice, state) {
   if (byId("summary").textContent !== title) byId("summary").textContent = title;
   if (byId("notice").textContent !== notice) byId("notice").textContent = notice;
-  byId("summary").classList.toggle("needed", state === "live" && data.lanes.some((lane) => lane.state.kind === "stop"));
+  byId("summary").classList.toggle("needed", state === "live" && needsYou(data));
   byId("panel").classList.toggle("stale", state === "stale");
   byId("panel").hidden = byId("key").hidden = data === null;
   if (data !== null) {
@@ -405,7 +476,7 @@ async function load() {
     answer = null;
   }
   if (answer?.ok) {
-    show(summary(data.lanes), "", "live");
+    show(summary(data), "", "live");
     listen(data.cursor);
     return IDLE;
   }

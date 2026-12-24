@@ -3,14 +3,18 @@ remote access is configured (`server.bind` with `server.token_file`, `[[server.t
 `[server.access]`; see `vigil.web.security`)."""
 
 import argparse
+import contextlib
 import dataclasses
+import socket
 import sys
 
 from vigil.config import Config
 
 STOP_WITHIN = 3
 """Seconds that open requests get to finish when the service stops. A live page's stream
-(`vigil.web.fleet`) never does, and would keep the service from stopping."""
+(`vigil.web.fleet`) ends by itself then; this is for what does not."""
+STARTUP_FAILURE = 3
+"""The exit status when the service could not start (its port is taken, say), as uvicorn's own."""
 
 
 def _port(value: str) -> int:
@@ -61,7 +65,7 @@ class ServeCommand:
         drop_start_queries()
         # proxy_headers=False: the guard decides who is local from the address the connection
         # really comes from, so uvicorn must not replace it with one from X-Forwarded-For.
-        uvicorn.run(
+        server_config = uvicorn.Config(
             app,
             host=host,
             port=port,
@@ -69,6 +73,22 @@ class ServeCommand:
             proxy_headers=False,
             timeout_graceful_shutdown=STOP_WITHIN,
         )
+        feed = app.state.vigil.feed
+
+        class Server(uvicorn.Server):
+            async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
+                # Before uvicorn waits for open requests, which it does before the application's
+                # own shutdown. Not in `handle_exit`: a signal handler could interrupt this thread
+                # while it holds the feed's lock.
+                feed.close()
+                await super().shutdown(sockets)
+
+        server = Server(server_config)
+        # The rest is what `uvicorn.run` does, which cannot be given a server.
+        with contextlib.suppress(KeyboardInterrupt):
+            server.run()
+        if not server.started:
+            return STARTUP_FAILURE
         return 0
 
 

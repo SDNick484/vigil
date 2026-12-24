@@ -150,6 +150,8 @@ html { height: 100%; }
 .lamp.stop { fill: var(--stop); }
 .lamp.caution { fill: var(--caution); }
 .lamp.guess { stroke-dasharray: 3 2.2; }
+.husk { stroke: var(--possession); stroke-width: 2; }
+.hatch { stroke: var(--possession); stroke-width: 1.5; }
 .glyph { stroke: var(--on-stop); stroke-width: 2.5; }
 
 /* The one motion: a branch is drawn once, when it first appears. */

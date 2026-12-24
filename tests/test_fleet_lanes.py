@@ -7,6 +7,7 @@ from datetime import timedelta
 from tests.conftest import T0
 from vigil.fleet.lanes import (
     MAX_FINISHED_CHILDREN,
+    WORKING_FOR,
     Layout,
     Link,
     Segment,
@@ -82,6 +83,38 @@ def test_a_run_with_no_state_is_running_until_its_last_event() -> None:
         Segment(T0 + minute(10), T0 + minute(40), "running", None, True),
         Segment(T0 + minute(40), W1, "unknown", None, True),
     )
+
+
+def last_heard(run: RunRow, before_end: timedelta) -> RunRow:
+    return replace(run, last_event_at=W1 - before_end)
+
+
+def test_a_subagent_with_a_recent_event_is_probably_running() -> None:
+    run = last_heard(run_row("a1", parent="s1", at=10), timedelta(seconds=10))
+    (lane,) = layout([run], [], start=W0, end=W1).lanes
+    assert lane.segments == (Segment(T0 + minute(10), W1, "running", None, True),)
+
+
+def test_a_subagent_is_unknown_once_it_has_been_quiet_for_long() -> None:
+    run = last_heard(run_row("a1", parent="s1", at=10), minute(5))
+    (lane,) = layout([run], [], start=W0, end=W1).lanes
+    quiet = W1 - minute(5) + WORKING_FOR
+    assert lane.segments == (
+        Segment(T0 + minute(10), quiet, "running", None, True),
+        Segment(quiet, W1, "unknown", None, True),
+    )
+
+
+def test_a_subagent_that_ended_ran_to_its_end_and_no_longer() -> None:
+    run = replace(run_row("a1", parent="s1", at=10, ended=119), last_event_at=T0 + minute(119))
+    (lane,) = layout([run], [], start=W0, end=W1).lanes
+    assert lane.segments == (Segment(T0 + minute(10), T0 + minute(119), "running", None, True),)
+
+
+def test_a_main_run_with_no_state_gets_no_such_grace() -> None:
+    run = last_heard(run_row("s1", at=10), timedelta(seconds=10))
+    (lane,) = layout([run], [], start=W0, end=W1).lanes
+    assert lane.segments[-1] == Segment(W1 - timedelta(seconds=10), W1, "unknown", None, True)
 
 
 def test_an_ended_run_with_no_state_was_running_to_its_end() -> None:

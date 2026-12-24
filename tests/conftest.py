@@ -697,3 +697,31 @@ def pusher_answering(
     return pusher_over(
         httpx.MockTransport(lambda _: httpx.Response(status, content=content, headers=headers))
     )
+
+
+# The live page (fleet walking skeleton, Task 8).
+import uvicorn  # noqa: E402
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch) -> list[uvicorn.Server]:
+    """The servers `vigil serve` starts, none of which listens: each returns at once, as if it had
+    been told to stop."""
+    servers: list[uvicorn.Server] = []
+
+    def run(self: uvicorn.Server, sockets: Any = None) -> None:
+        self.started = True
+        servers.append(self)
+
+    monkeypatch.setattr(uvicorn.Server, "run", run)
+    return servers
+
+
+from vigil import claude_cli  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_capabilities() -> None:
+    """Forget what an earlier test's fake `claude` could do: every fake says the same version, by
+    which it is remembered."""
+    claude_cli.clear_cache()
