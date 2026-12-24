@@ -59,12 +59,18 @@ those that turn the reading direction, which could reorder the text around a lab
 that are unassigned or private, lone surrogates (which SQLite and UTF-8 cannot hold), and the line
 and paragraph separators."""
 
+JOINERS = frozenset({"\u200c", "\u200d"})
+"""The two format characters that are allowed all the same: Persian and Indic names are written with
+them, and joined emoji. They change the shape of the letters beside them, never their order."""
+
 
 def _is_printable(value: str) -> bool:
-    """True when `value` has no character of a category in `REFUSED_CATEGORIES`. Letters of any
-    script pass, those written from right to left too. A name with a refused character is not
-    cleaned: a collector drops the attribute, and a hub drops the event."""
-    return not any(unicodedata.category(char) in REFUSED_CATEGORIES for char in value)
+    """True when `value` has no character of a category in `REFUSED_CATEGORIES`, except the
+    `JOINERS`. Letters of any script pass, those written from right to left too. A name with a
+    refused character is not cleaned: a collector drops the attribute, and a hub drops the event."""
+    return not any(
+        unicodedata.category(char) in REFUSED_CATEGORIES and char not in JOINERS for char in value
+    )
 
 
 @dataclass(frozen=True, slots=True)

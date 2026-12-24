@@ -58,7 +58,12 @@ def _migrate(path: Path, package: str) -> None:
             "CREATE TABLE IF NOT EXISTS schema_migrations ("
             "version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)"
         )
+        # Read without a lock first, so that opening an up-to-date database writes nothing and does
+        # not wait for one that does.
+        applied = {row[0] for row in conn.execute("SELECT version FROM schema_migrations")}
         for version, name, sql in migrations(package):
+            if version in applied:
+                continue
             conn.execute("BEGIN IMMEDIATE")
             try:
                 done = conn.execute(

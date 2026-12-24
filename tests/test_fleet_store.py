@@ -5,7 +5,9 @@ import json
 import re
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import ThreadPoolExecutor, wait
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -45,6 +47,11 @@ def minutes(count: int) -> timedelta:
 def only_run(conn: sqlite3.Connection) -> RunRow:
     (row,) = runs_between(conn, T0 - HOUR, T0 + HOUR)
     return row
+
+
+def opened_epoch(path: Path) -> str:
+    with contextlib.closing(open_store(path)) as conn:
+        return epoch(conn)
 
 
 def test_fleet_path_is_beside_the_index(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -92,12 +99,34 @@ def test_first_opens_at_the_same_moment_all_work(tmp_path: Path, threads: int, f
 
         def first_open(path: Path = path, together: threading.Barrier = together) -> str:
             together.wait()
-            with contextlib.closing(open_store(path)) as conn:
-                return epoch(conn)
+            return opened_epoch(path)
 
         with ThreadPoolExecutor(threads) as pool:
             opened = [pool.submit(first_open) for _ in range(threads)]
         assert len({one.result() for one in opened}) == 1
+
+
+def test_opening_an_existing_store_writes_nothing_and_waits_for_no_one(tmp_path: Path) -> None:
+    path = tmp_path / "fleet.db"
+    open_store(path).close()
+    with contextlib.closing(sqlite3.connect(path, autocommit=True)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        # Nor does it wait for another store that is being created.
+        with ThreadPoolExecutor(3) as pool, store._opening:
+            began = time.monotonic()
+            epochs = [pool.submit(opened_epoch, path) for _ in range(3)]
+            wait(epochs, timeout=5)
+            took = time.monotonic() - began
+        writer.execute("ROLLBACK")
+    assert len({one.result() for one in epochs}) == 1
+    assert took < 1
+
+
+def test_a_store_left_with_no_epoch_gets_one(tmp_path: Path) -> None:
+    path = tmp_path / "fleet.db"
+    with contextlib.closing(open_store(path)) as conn, conn:
+        conn.execute("DELETE FROM meta")
+    assert len(opened_epoch(path)) == 16
 
 
 @pytest.mark.parametrize("failing", ["PRAGMA cache_size", "INSERT OR IGNORE INTO meta"])
@@ -110,6 +139,8 @@ def test_a_failed_open_closes_its_connection(
                 raise sqlite3.OperationalError("placeholder")
             return super().execute(sql, *args)
 
+    with contextlib.closing(open_store(tmp_path / "fleet.db")) as conn, conn:
+        conn.execute("DELETE FROM meta")  # as a stop between making the file and this row leaves it
     made: list[sqlite3.Connection] = []
 
     def connect(path: Path, package: str) -> sqlite3.Connection:
@@ -206,6 +237,19 @@ def test_the_newest_state_wins_in_any_order(fleet_db: sqlite3.Connection) -> Non
     assert (row.state, row.waiting_on) == ("idle", None)
 
 
+def test_of_two_states_at_one_time_the_last_to_arrive_wins(fleet_db: sqlite3.Connection) -> None:
+    idle = state_event("s1", T0, "idle")
+    waits = state_event("s1", T0, "requires_action", waiting_on="question")
+    append(fleet_db, [idle])
+    append(fleet_db, [waits])
+    append(fleet_db, [idle])  # a repeat changes nothing
+    later = (T0 + 9 * HOUR, T0 + 10 * HOUR)
+    (row,) = runs_between(fleet_db, *later)
+    assert (row.state, row.waiting_on, row.state_at) == ("requires_action", "question", T0)
+    (entered,) = state_changes(fleet_db, [row], *later)
+    assert entered.state == row.state
+
+
 def test_runs_between_returns_the_runs_that_overlap(fleet_db: sqlite3.Connection) -> None:
     for run, start, end in [
         ("before", 0, 5),
@@ -283,6 +327,42 @@ def test_a_window_costs_what_is_in_it(fleet_db: sqlite3.Connection) -> None:
     assert "SEARCH runs USING INDEX runs_ended (ended_at=? AND last_event_at>?)" in of_runs
     assert "SEARCH runs USING INDEX runs_state (ended_at=? AND state=?)" in of_runs
     assert all(step.startswith("SEARCH ") for step in of_runs)
+    found = fleet_db.execute("EXPLAIN QUERY PLAN " + store._RUNS_NAMED, ("[]",))
+    (of_named,) = [row["detail"] for row in found if "runs" in row["detail"]]
+    assert of_named.startswith("SEARCH runs USING ") and "(machine=? AND run=?)" in of_named
+
+
+def test_the_ancestors_of_a_run_in_the_window_belong_too(fleet_db: sqlite3.Connection) -> None:
+    old = T0 - 5 * HOUR
+    events = [state_event("s1", old, "idle"), state_event("s2", old, "idle")]
+    events += [
+        make_event(run="a1", parent_run="s1", at=old),
+        make_event(name="agent.finished", run="a1", parent_run="s1", at=old + minutes(1)),
+        make_event(run="b1", parent_run="a1", at=T0),
+        make_event(run="b2", parent_run="a1", at=T0),
+        make_event(run="quiet", parent_run="s1", at=old),
+        make_event(run="orphan", parent_run="never seen", at=T0),
+    ]
+    append(fleet_db, events)
+    # The same names on another machine are other runs.
+    append(fleet_db, [replace(make_event(run="s1", at=old), machine="other", id="other1")])
+    asked: list[str] = []
+    fleet_db.set_trace_callback(asked.append)
+    rows = runs_between(fleet_db, T0, T0 + HOUR)
+    fleet_db.set_trace_callback(None)
+    assert [row.run for row in rows] == ["a1", "s1", "b1", "b2", "orphan"]
+    assert {row.machine for row in rows} == {rows[0].machine} != {"other"}
+    assert len(asked) == 3  # the window, the parents, and theirs
+
+
+def test_ancestors_are_followed_to_the_depth_limit(fleet_db: sqlite3.Connection) -> None:
+    old = T0 - 5 * HOUR
+    chain = [make_event(run=f"a{n}", parent_run=f"a{n + 1}", at=old) for n in range(1, 30)]
+    loop = [make_event(run="l1", parent_run="l2", at=T0), make_event(run="l2", parent_run="l1")]
+    append(fleet_db, [make_event(run="a0", parent_run="a1", at=T0), *chain, *loop])
+    rows = runs_between(fleet_db, T0, T0 + HOUR)
+    expected = {f"a{n}" for n in range(store.MAX_DEPTH + 1)} | {"l1", "l2"}
+    assert {row.run for row in rows} == expected
 
 
 def test_the_query_names_the_lasting_states() -> None:

@@ -58,18 +58,24 @@ def test_the_names_and_attribute_keys_of_the_design() -> None:
     assert models == {"gen_ai.request.model", "gen_ai.response.model"}
 
 
-REFUSED_CHARACTERS = {
-    "Cc": "\x07",
-    "Cf": "\u202e",
-    "Cn": "\u0378",
-    "Co": "\ue000",
-    "Cs": "\ud800",
-    "Zl": "\u2028",
-    "Zp": "\u2029",
-}
+REFUSED_CHARACTERS = [
+    ("Cc", "\x07"),
+    ("Cf", "\u202e"),
+    # The neighbours of the two joiners, which are allowed.
+    ("Cf", "\u200b"),
+    ("Cf", "\u200e"),
+    ("Cf", "\u200f"),
+    ("Cf", "\u2066"),
+    ("Cf", "\ufeff"),
+    ("Cn", "\u0378"),
+    ("Co", "\ue000"),
+    ("Cs", "\ud800"),
+    ("Zl", "\u2028"),
+    ("Zp", "\u2029"),
+]
 
 
-@pytest.mark.parametrize(("category", "char"), REFUSED_CHARACTERS.items())
+@pytest.mark.parametrize(("category", "char"), REFUSED_CHARACTERS)
 def test_a_name_with_an_invisible_character_is_dropped_and_refused(
     category: str, char: str
 ) -> None:
@@ -89,6 +95,9 @@ def test_a_name_with_an_invisible_character_is_dropped_and_refused(
         "\u0623\u062f\u0648\u0627\u062a 2",
         "\u5de5\u5177",
         "a \U0001f527",
+        "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645",  # a non-joiner, as Persian writes it
+        "\u0915\u094d\u200d\u0937",  # a joiner, as Hindi does
+        "\U0001f468\u200d\U0001f4bb",  # a joined emoji
     ],
 )
 def test_a_name_in_any_script_passes(name: str) -> None:

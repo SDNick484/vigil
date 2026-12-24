@@ -2,8 +2,9 @@
 
 It holds the events, one `runs` row derived from them for each agent run, a hub's cursor into each
 machine's events and a collector's offset into each source. An event is stored once per
-`(machine, id)`, and a run comes out the same whatever order its events arrive in. Every function
-that writes commits before it returns."""
+`(machine, id)`, and a run comes out the same whatever order its events arrive in, except that of
+two states with the same time it keeps the last to arrive. Every function that writes commits
+before it returns."""
 
 import json
 import secrets
@@ -54,28 +55,48 @@ class StateChange:
 
 
 _opening = threading.Lock()
-"""Held while a store is opened (`open_store`)."""
+"""Held while a store is created (`open_store`)."""
 
 
 def open_store(path: Path) -> sqlite3.Connection:
     """Open (creating if needed) the fleet store at `path`, as `vigil.index.db.connect` does.
+    Opening one that exists writes nothing, and waits for nobody who writes.
 
-    One open at a time in this process: two connections that create the same file together can fail
-    with "database is locked", whatever their timeout. That is enough, since only one process, the
-    service, opens a given `fleet.db`."""
-    with _opening:
-        conn = connect(path, package="vigil.fleet")
-        try:
-            conn.execute("PRAGMA cache_size = -8192")  # 8 MiB
+    A new one is created by one thread of this process at a time: two connections that create the
+    same file together can fail with "database is locked", whatever their timeout. That is enough,
+    since only one process, the service, opens a given `fleet.db`."""
+    if not _has_content(path):
+        with _opening:
+            if not _has_content(path):
+                return _open(path)
+    return _open(path)
+
+
+def _has_content(path: Path) -> bool:
+    """Whether anything was written to the file at `path`. The first write is the switch to WAL
+    mode, which is the one that two connections cannot make together; what comes after it waits
+    its turn. The file is not opened to look: closing it again would drop SQLite's own locks."""
+    try:
+        return path.stat().st_size > 0
+    except FileNotFoundError:
+        return False
+
+
+def _open(path: Path) -> sqlite3.Connection:
+    conn = connect(path, package="vigil.fleet")
+    try:
+        conn.execute("PRAGMA cache_size = -8192")  # 8 MiB
+        if conn.execute("SELECT 1 FROM meta WHERE key = 'epoch'").fetchone() is None:
             with conn:
+                # Another connection may have made one since: the first stays.
                 conn.execute(
                     "INSERT OR IGNORE INTO meta (key, value) VALUES ('epoch', ?)",
                     (secrets.token_hex(8),),
                 )
-        except BaseException:
-            conn.close()
-            raise
-        return conn
+    except BaseException:
+        conn.close()
+        raise
+    return conn
 
 
 def epoch(conn: sqlite3.Connection) -> str:
@@ -174,9 +195,10 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
                 (at, *key),
             )
         case "session.state_changed":
+            # `<=`: of two states at one time the last to arrive counts, as in `state_changes`.
             conn.execute(
                 "UPDATE runs SET state = ?, waiting_on = ?, state_source = ?, state_at = ? "
-                "WHERE machine = ? AND run = ? AND state_at < ?",
+                "WHERE machine = ? AND run = ? AND state_at <= ?",
                 (
                     attrs.get("vigil.state", "unknown"),
                     attrs.get("vigil.waiting_on"),
@@ -281,6 +303,10 @@ def set_source(conn: sqlite3.Connection, key: str, size: int, mtime_ns: int, off
         )
 
 
+MAX_DEPTH = 16
+"""How many levels of ancestors `runs_between` follows, and the most a lane's `depth` says: that is
+a count that a machine sends, so it can be anything."""
+
 LASTING = frozenset({"running", "requires_action"})
 """The states that a run stays in however long ago it entered them. One that has been idle, or
 unknown, for longer than the window is not in it."""
@@ -290,18 +316,33 @@ SELECT * FROM runs WHERE started_at <= :end AND (
     ended_at >= :start
     OR (ended_at IS NULL AND last_event_at >= :start)
     OR (ended_at IS NULL AND state IN ('running', 'requires_action'))
-) ORDER BY started_at, machine, run
+)
+"""
+_RUNS_NAMED = """
+SELECT runs.* FROM json_each(?) AS named CROSS JOIN runs
+ON runs.machine = named.value ->> 0 AND runs.run = named.value ->> 1
 """
 
 
 def runs_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[RunRow]:
     """The runs that belong to the window from `start` to `end`, oldest first: those that overlap
     it and ended, and of those with no end, the ones with an event in or after it, and the ones
-    last reported in one of the `LASTING` states, at any age."""
+    last reported in one of the `LASTING` states, at any age. The ancestors of a run that belongs
+    do too, up to `MAX_DEPTH` levels above it, or a child at work under a parent that has long been
+    idle would have nothing to hang from."""
     # A state change is an event, so `state_at` is never after `last_event_at`. A run with no
     # state event has the state `unknown`.
-    rows = conn.execute(_RUNS_BETWEEN, {"start": to_db(start), "end": to_db(end)})
-    return [_run_row(row) for row in rows]
+    window = {"start": to_db(start), "end": to_db(end)}
+    level = [_run_row(row) for row in conn.execute(_RUNS_BETWEEN, window)]
+    found = {(run.machine, run.run): run for run in level}
+    for _ in range(MAX_DEPTH):
+        named = {(run.machine, run.parent_run) for run in level if run.parent_run is not None}
+        wanted = sorted(named - found.keys())
+        if not wanted:
+            break
+        level = [_run_row(row) for row in conn.execute(_RUNS_NAMED, (json.dumps(wanted),))]
+        found.update({(run.machine, run.run): run for run in level})
+    return sorted(found.values(), key=lambda run: (run.started_at, run.machine, run.run))
 
 
 def live_states(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:

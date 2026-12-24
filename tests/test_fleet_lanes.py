@@ -6,7 +6,6 @@ from datetime import timedelta
 
 from tests.conftest import T0
 from vigil.fleet.lanes import (
-    MAX_DEPTH,
     MAX_FINISHED_CHILDREN,
     WORKING_FOR,
     Layout,
@@ -15,7 +14,7 @@ from vigil.fleet.lanes import (
     layout,
     to_json,
 )
-from vigil.fleet.store import RunRow, StateChange
+from vigil.fleet.store import MAX_DEPTH, RunRow, StateChange
 
 W0, W1 = T0, T0 + timedelta(hours=2)
 
@@ -272,6 +271,36 @@ def test_clocks_far_off_are_clamped_and_never_fail() -> None:
     assert spans.segments == (Segment(W0, W1, "running", None, False),)
     assert backwards.start == backwards.end == T0 + minute(30)
     assert backwards.segments == ()
+
+
+def test_a_working_child_is_drawn_below_its_long_idle_parent() -> None:
+    old = [
+        replace(run_row("s1", at=-600), state="idle"),
+        run_row("a1", parent="s1", at=-600, ended=-500),
+        run_row("quiet", parent="s1", at=-600),
+        run_row("s2", at=-600),
+    ]
+    runs = [*old, run_row("b1", parent="a1", at=5)]
+    result = layout(runs, [change("s1", -600, "idle")], start=W0, end=W1)
+    assert [lane.run for lane in result.lanes] == ["s1", "a1", "b1"]
+    assert [(link.parent, link.child) for link in result.links] == [("s1", "a1"), ("a1", "b1")]
+    assert result.lanes[0].segments == (Segment(W0, W1, "idle", None, False),)
+    assert (result.lanes[1].start, result.lanes[1].end, result.lanes[1].segments) == (W0, W0, ())
+
+
+def test_a_parent_whose_clock_is_ahead_is_kept_inside_the_window() -> None:
+    runs = [run_row("s1", at=10_000), run_row("a1", parent="s1", at=5)]
+    result = layout(runs, [], start=W0, end=W1)
+    assert [(lane.run, lane.start, lane.segments == ()) for lane in result.lanes] == [
+        ("s1", W1, True),
+        ("a1", T0 + minute(5), False),
+    ]
+
+
+def test_ancestors_are_kept_to_the_depth_limit() -> None:
+    chain = [run_row(f"a{n}", parent=f"a{n + 1}", at=-600) for n in range(1, 30)]
+    result = layout([run_row("a0", parent="a1"), *chain], [], start=W0, end=W1)
+    assert {lane.run for lane in result.lanes} == {f"a{n}" for n in range(MAX_DEPTH + 1)}
 
 
 def test_two_machines_are_separate_blocks() -> None:

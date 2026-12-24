@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from vigil.fleet.store import LASTING, RunRow, StateChange
+from vigil.fleet.store import LASTING, MAX_DEPTH, RunRow, StateChange
 
 MAX_FINISHED_CHILDREN = 8
 """How many of a parent's finished children get a lane, the newest ones, not counting those with a
@@ -18,8 +18,6 @@ descendant still running."""
 WORKING_FOR = timedelta(seconds=120)
 """How long after its last event a subagent still counts as running: one long tool call, or a long
 reply, sends nothing until it is over."""
-MAX_DEPTH = 16
-"""The most a lane's `depth` says. It is a count that a machine sends, so it can be anything."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -87,9 +85,8 @@ def layout(
     for change in sorted(changes, key=lambda change: change.at):
         history[change.machine, change.run].append(change)
     machines: defaultdict[str, list[RunRow]] = defaultdict(list)
-    for run in runs:
-        if run.started_at <= end and _reaches(run, start):
-            machines[run.machine].append(run)
+    for run in _belonging(runs, start, end):
+        machines[run.machine].append(run)
 
     lanes: list[Lane] = []
     for machine in sorted(machines):
@@ -158,6 +155,19 @@ def _reaches(run: RunRow, start: datetime) -> bool:
     if ended is not None:
         return ended >= start
     return max(run.last_event_at, run.state_at) >= start or run.state in LASTING
+
+
+def _belonging(runs: Sequence[RunRow], start: datetime, end: datetime) -> list[RunRow]:
+    """Those of `runs` that belong to the window, and their ancestors, up to `MAX_DEPTH` levels
+    above them."""
+    given = {(run.machine, run.run): run for run in runs}
+    level = {key for key, run in given.items() if run.started_at <= end and _reaches(run, start)}
+    kept = set(level)
+    for _ in range(MAX_DEPTH):
+        above = {(machine, given[machine, run].parent_run) for machine, run in level}
+        level = {key for key in given if key in above} - kept
+        kept |= level
+    return [run for key, run in given.items() if key in kept]
 
 
 def _spans(

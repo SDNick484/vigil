@@ -771,7 +771,7 @@ failed.
 
 That is about the events only. The sessions list that `[hub]` pushes, with titles and short texts,
 is the same with the live view on or off. A project, agent, or tool name that holds an invisible
-formatting character (a text direction mark or a zero width joiner, for example) is left out of the
+formatting character (a text direction mark, for example) is left out of the
 event, and the run is then shown by its kind.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
