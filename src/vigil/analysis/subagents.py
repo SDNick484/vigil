@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from vigil.analysis.records import Rec, clean_id, integer, iso, ms_between, read_records
-from vigil.analysis.session import AGENT_TOOLS, Call, MainChain, _Reader
+from vigil.analysis.session import AGENT_TOOLS, Call, MainChain, Reader
 
 AGENT_FILE = re.compile(r"agent-([A-Za-z0-9_-]+)\.jsonl")
 TASK_ID = re.compile(r"<task-id>([A-Za-z0-9_-]{1,64})</task-id>")
@@ -48,7 +48,7 @@ def read_subagents(path: Path, main: MainChain) -> tuple[list[dict[str, Any]], i
         call = call or by_agent_id.get(agent_id)
         if call is not None:
             matched.add(call.n)
-        reader = _Reader()
+        reader = Reader()
         for rec in records:
             reader.feed(rec)
         chain = reader.finish(records, source, agent_id)

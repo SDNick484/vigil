@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from vigil.index.db import to_db
-from vigil.transcript import _decode, _timestamp
+from vigil.transcript import decode_record, parse_timestamp
 
 FORMAT = 1
 """The report format. It rises when a field's meaning changes; adding a field does not raise it."""
@@ -57,7 +57,7 @@ def read_records(path: Path) -> tuple[list[Rec], Source]:
     records: list[Rec] = []
     skipped = 0
     for number, line in enumerate(complete, start=1):
-        record = _decode(line)
+        record = decode_record(line)
         if record is not None:
             records.append(Rec(line=number, data=record))
         elif line.strip():
@@ -93,7 +93,7 @@ def clean_id(value: Any) -> str | None:
 def when(value: Any) -> datetime | None:
     """A record's `timestamp` as an aware datetime, or None when it is missing or not a valid
     ISO 8601 string (a naive one is taken to be UTC)."""
-    return _timestamp(value)
+    return parse_timestamp(value)
 
 
 def iso(at: datetime | None) -> str | None:

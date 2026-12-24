@@ -70,10 +70,10 @@ FeatureKind = Literal[
     "tool", "slash_command", "skill", "subagent", "mcp_server", "mcp_tool", "plan_mode", "model"
 ]
 
-_COMMAND_NAME = re.compile(r"<command-name>\s*([^<]+?)\s*</command-name>")
+COMMAND_NAME = re.compile(r"<command-name>\s*([^<]+?)\s*</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
 _BASH_INPUT = re.compile(r"<bash-input>(.*?)</bash-input>", re.DOTALL)
-_COMMAND_OUTPUT = re.compile(r"\s*<(?:local-command|bash)-(?:stdout|stderr)>")
+COMMAND_OUTPUT = re.compile(r"\s*<(?:local-command|bash)-(?:stdout|stderr)>")
 _SUBAGENT_TOOLS = frozenset({"Agent", "Task"})
 
 REMOTE_URL = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]{1,128}")
@@ -125,13 +125,13 @@ def parse_transcript(
         data = handle.read()
     complete = data.rfind(b"\n") + 1
     for line in data[:complete].split(b"\n"):
-        record = _decode(line)
+        record = decode_record(line)
         if record is not None:
             _apply(facts, record, path.stem)
     return ParseResult(facts=facts, end_offset=start_offset + complete)
 
 
-def _decode(line: bytes) -> dict[str, Any] | None:
+def decode_record(line: bytes) -> dict[str, Any] | None:
     if not line.strip():
         return None
     try:
@@ -149,7 +149,7 @@ def _apply(facts: SessionFacts, record: dict[str, Any], stem: str) -> None:
         facts.cwd = _str(record.get("cwd"))
     facts.git_branch = _str(record.get("gitBranch")) or facts.git_branch
     facts.version = _str(record.get("version")) or facts.version
-    at = _timestamp(record.get("timestamp"))
+    at = parse_timestamp(record.get("timestamp"))
     if at is not None:
         if facts.started_at is None or at < facts.started_at:
             facts.started_at = at
@@ -205,13 +205,13 @@ def find_remote_url(path: Path, after: datetime) -> str | None:
     newest: tuple[datetime, str] | None = None
     data = path.read_bytes()
     for line in data.split(b"\n"):
-        record = _decode(line)
+        record = decode_record(line)
         if record is None or record.get("type") != "system":
             continue
         if record.get("subtype") != "bridge_status":
             continue
         url = _bridge_url(record)
-        at = _timestamp(record.get("timestamp"))
+        at = parse_timestamp(record.get("timestamp"))
         if url is None or at is None or at <= after:
             continue
         if newest is None or at >= newest[0]:
@@ -222,10 +222,10 @@ def find_remote_url(path: Path, after: datetime) -> str | None:
 def _apply_user(facts: SessionFacts, record: dict[str, Any], content: Any) -> None:
     if record.get("promptSource") == "system":
         return
-    text = _prompt_text(content)
-    if text is None or _COMMAND_OUTPUT.match(text):
+    text = prompt_text(content)
+    if text is None or COMMAND_OUTPUT.match(text):
         return
-    command = _COMMAND_NAME.search(text)
+    command = COMMAND_NAME.search(text)
     bash = _BASH_INPUT.search(text)
     if command is not None:
         name = command.group(1)
@@ -292,7 +292,7 @@ def _count_tool(facts: SessionFacts, name: str, tool_input: dict[str, Any]) -> N
             facts.features["subagent", subagent] += 1
 
 
-def _prompt_text(content: Any) -> str | None:
+def prompt_text(content: Any) -> str | None:
     """The text of a user prompt, or None for tool results and other non-prompt content."""
     if isinstance(content, str):
         return content if content.strip() else None
@@ -312,7 +312,7 @@ def _prompt_text(content: Any) -> str | None:
     return joined if joined.strip() else None
 
 
-def _timestamp(value: Any) -> datetime | None:
+def parse_timestamp(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None
     try:

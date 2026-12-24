@@ -28,7 +28,7 @@ from vigil.index.queries import (
     UNSET,
     SessionRow,
     Status,
-    _Unset,
+    Unset,
     chain,
     get_session,
     list_projects,
@@ -673,7 +673,7 @@ async def _meta_form(request: Request) -> dict[str, str]:
     return fields
 
 
-def _flag(fields: dict[str, str], name: str) -> bool | Literal[_Unset.UNSET]:
+def _flag(fields: dict[str, str], name: str) -> bool | Literal[Unset.UNSET]:
     if name not in fields:
         return UNSET
     value = fields[name].strip().lower()
@@ -686,7 +686,7 @@ def _flag(fields: dict[str, str], name: str) -> bool | Literal[_Unset.UNSET]:
     )
 
 
-def _text(fields: dict[str, str], name: str) -> str | None | Literal[_Unset.UNSET]:
+def _text(fields: dict[str, str], name: str) -> str | None | Literal[Unset.UNSET]:
     if name not in fields:
         return UNSET
     return fields[name].strip() or None

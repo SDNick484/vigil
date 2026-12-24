@@ -42,7 +42,7 @@ import vigil
 from vigil.config import Config, HubClientConfig
 from vigil.index.db import to_db
 from vigil.index.queries import list_sessions
-from vigil.peers import _client, local_machine, with_machine
+from vigil.peers import http_client, local_machine, with_machine
 from vigil.serialize import apply_status
 from vigil.wire import (
     MAX_SNAPSHOT_SESSIONS,
@@ -304,7 +304,7 @@ class HubPusher:
                 response.close()
 
     def _client(self) -> httpx.Client:
-        return _client(httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT), self._transport)
+        return http_client(httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT), self._transport)
 
     def _request(
         self,

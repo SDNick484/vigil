@@ -711,7 +711,7 @@ def test_peer_token_never_sent_to_other_peers(
 
 
 def test_requests_go_to_the_peer_only(tmp_path: Path) -> None:
-    client = peers._client(httpx.Timeout(1.0), None)
+    client = peers.http_client(httpx.Timeout(1.0), None)
     assert client.trust_env is False  # no proxy or .netrc from the environment
     assert client.follow_redirects is False
     client.close()

@@ -129,7 +129,7 @@ def local_machine(config: Config) -> str:
     return config.machine or socket.gethostname()
 
 
-def _client(timeout: httpx.Timeout, transport: httpx.BaseTransport | None) -> httpx.Client:
+def http_client(timeout: httpx.Timeout, transport: httpx.BaseTransport | None) -> httpx.Client:
     """A client that sends requests as given: no redirects followed, no proxies or `.netrc`
     from the environment, no default credentials."""
     return httpx.Client(
@@ -195,7 +195,7 @@ def _get_sessions(peer: Peer, transport: httpx.BaseTransport | None) -> list[dic
     deadline = time.monotonic() + PEER_TIMEOUT
     params = {"all": "true", "limit": str(FETCH_LIMIT)}
     try:
-        with _client(httpx.Timeout(PEER_TIMEOUT), transport) as client:
+        with http_client(httpx.Timeout(PEER_TIMEOUT), transport) as client:
             request = _request(client, peer, "GET", "/api/v1/sessions", params=params)
             response = client.send(request, stream=True)
             try:
@@ -437,7 +437,7 @@ def forward(
     deadline = time.monotonic() + timeout
     data = dict(form) if form is not None else None
     try:
-        with _client(httpx.Timeout(timeout, connect=PEER_TIMEOUT), transport) as client:
+        with http_client(httpx.Timeout(timeout, connect=PEER_TIMEOUT), transport) as client:
             response = client.send(_request(client, peer, method, path, data=data), stream=True)
             try:
                 body = _read_capped(response, deadline, timeout)
