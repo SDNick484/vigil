@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NoReturn, TypeGuard
 
-from vigil.projects import _KEPT_GIT_ENV
+from vigil.projects import KEPT_GIT_ENV
 from vigil.review.schema import FileTarget, Suggestion
 
 SETTINGS_KEYS = frozenset(
@@ -110,7 +110,7 @@ def project_folder(cwd: str) -> Path:
     """The project folder of a session that ran in `cwd`: its git top-level, else `cwd` (no git,
     not in a repository, or git took longer than 5 s)."""
     # Ignore GIT_DIR, GIT_WORK_TREE and the like from our own environment: ask about `cwd` only.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in _KEPT_GIT_ENV}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_") or k in KEPT_GIT_ENV}
     try:
         result = subprocess.run(  # noqa: S603 - a fixed argv, never a shell
             ["git", "-C", cwd, "rev-parse", "--show-toplevel"],

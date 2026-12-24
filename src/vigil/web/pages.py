@@ -49,10 +49,11 @@ from vigil.peers import (
 from vigil.resume import TERMINAL_ALLOWED, attach_argv
 from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock
 from vigil.review.store import list_reviews
-from vigil.serialize import apply_status, display_name
+from vigil.serialize import apply_status
 from vigil.usage import build_report, refresh_sources
 from vigil.waiting import LABELS, needs_you
 from vigil.web import connection, local_only, state
+from vigil.wire import display_name
 
 router = APIRouter(tags=["pages"])
 
@@ -265,7 +266,7 @@ def count_statuses(rows: list[SessionRow]) -> StatusCounts:
     )
 
 
-def _render(request: Request, name: str, context: dict[str, Any], status_code: int = 200) -> Any:
+def render(request: Request, name: str, context: dict[str, Any], status_code: int = 200) -> Any:
     return templates.TemplateResponse(request, name, context, status_code=status_code)
 
 
@@ -347,10 +348,10 @@ def sessions_page(
         template = templates.get_template("sessions.html")
         results = template.blocks["results"](template.new_context({"request": request, **context}))
         return HTMLResponse("".join(results))
-    return _render(request, "sessions.html", context)
+    return render(request, "sessions.html", context)
 
 
-def _token_numbers(row: SessionRow, flags: list[str]) -> SessionNumbers | None:
+def token_numbers(row: SessionRow, flags: list[str]) -> SessionNumbers | None:
     """The session's token numbers, or None when its transcript cannot be read or holds no usage
     (the panel is then left out)."""
     try:
@@ -375,7 +376,7 @@ def session_page(request: Request, session_id: str) -> Any:
         reviews = list_reviews(conn, row.session_id) if row is not None else []
         catalog = current_catalog(conn)
     if row is None:
-        return _render(request, "session_detail.html", {"row": None, "ident": session_id}, 404)
+        return render(request, "session_detail.html", {"row": None, "ident": session_id}, 404)
     web = state(request)
     caps, live = web.live.get()
     row, *links = apply_status([row, *links], caps, live)
@@ -387,14 +388,14 @@ def session_page(request: Request, session_id: str) -> Any:
         "open_links": open_links([row]),
         "busy": busy_keys([row]),
         "at_desk": TERMINAL_ALLOWED.get(),
-        "numbers": _token_numbers(row, flags),
+        "numbers": token_numbers(row, flags),
         "reviews": reviews,
         "review_peer": None,
         "catalog": catalog,
         "review_budget": web.config.review.max_budget_usd,
         "session_last_activity": row.last_activity_at,
     }
-    return _render(request, "session_detail.html", context)
+    return render(request, "session_detail.html", context)
 
 
 def peer_reviews(hub: PeerHub, peer: str, session_id: str) -> tuple[list[PeerReview], str | None]:
@@ -427,7 +428,7 @@ def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
         row = next((s for s in result.sessions if s.session_id == session_id), None)
     if result is None or row is None:
         context: dict[str, Any] = {"row": None, "ident": session_id}
-        return _render(request, "session_detail.html", context, 404)
+        return render(request, "session_detail.html", context, 404)
     numbers: SessionNumbers | None = None
     reviews: list[PeerReview] | None = None
     reviews_error: str | None = None
@@ -452,7 +453,7 @@ def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
         "review_peer": peer,
         "session_last_activity": row.last_activity_at,
     }
-    return _render(request, "session_detail.html", context)
+    return render(request, "session_detail.html", context)
 
 
 @router.get("/usage", response_class=HTMLResponse, dependencies=[Depends(local_only)])
@@ -467,7 +468,7 @@ def usage_page(request: Request, project: Annotated[str, Query()] = "") -> Any:
         )
         projects = list_projects(conn)
     context = {"report": report, "project": project, "projects": projects}
-    return _render(request, "usage.html", context)
+    return render(request, "usage.html", context)
 
 
 @router.get("/static/{path:path}")

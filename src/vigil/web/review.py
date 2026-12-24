@@ -72,7 +72,7 @@ from vigil.peers import (
     launch_answer,
     review_from_dict,
 )
-from vigil.resume import ResumeRefused, _check_cwd, plan_start_new, session_lock
+from vigil.resume import ResumeRefused, check_cwd, plan_start_new, session_lock
 from vigil.review.numbers import numbers_to_dict
 from vigil.review.runner import (
     PendingReview,
@@ -90,12 +90,12 @@ from vigil.web.api import (
     ForwardedResumeOut,
     RefusalOut,
     ResumeOut,
-    _answer,
-    _launch,
-    _start,
     at_desk,
+    launch_plan,
+    resume_answer,
+    start_resume,
 )
-from vigil.web.pages import _token_numbers, templates
+from vigil.web.pages import templates, token_numbers
 
 log = logging.getLogger(__name__)
 
@@ -437,7 +437,7 @@ def session_numbers(request: Request, session_id: str) -> dict[str, object]:
         if row is None:
             raise HTTPException(status_code=404, detail=_no_session(session_id))
         flags = vigil_launch_flags(conn, row.session_id)
-    found = _token_numbers(row, flags)
+    found = token_numbers(row, flags)
     if found is None:
         raise HTTPException(status_code=404, detail="no token numbers for this session")
     return numbers_to_dict(found)
@@ -510,10 +510,10 @@ def resume_with_suggestion(
         with session_lock(row.session_id):
             caps, live = web.live.get(fresh=True)
             try:
-                started = _start(web, conn, row, caps, live, tokens)
+                started = start_resume(web, conn, row, caps, live, tokens)
             except ResumeRefused as refused:
                 return _refusal(409, refused.reason, restartable=refused.restartable)
-    return _answer(web, started)
+    return resume_answer(web, started)
 
 
 @router.post(
@@ -542,10 +542,10 @@ def start_new_with_suggestion(
         caps, _ = web.live.get()
         try:
             plan = plan_start_new(row.cwd, tokens, caps, web.config.resume, os.environ, new_id)
-            started = _launch(plan, conn)
+            started = launch_plan(plan, conn)
         except ResumeRefused as refused:
             return _refusal(409, refused.reason)
-    return _answer(web, started)
+    return resume_answer(web, started)
 
 
 @router.post(
@@ -577,7 +577,7 @@ def always_use_suggestion(
 def _plan(row: SessionRow, suggestion: Suggestion, claude_home: Path) -> Change:
     """The change `suggestion` makes in the project folder of session `row`. Raises ResumeRefused
     when the session's folder is gone, ApplyRefused when the change is refused."""
-    folder = project_folder(_check_cwd(row.cwd))
+    folder = project_folder(check_cwd(row.cwd))
     return plan_change(suggestion, folder, claude_home)
 
 

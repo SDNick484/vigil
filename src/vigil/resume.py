@@ -213,7 +213,7 @@ def _with_remote_control(flags: list[str]) -> list[str]:
     return ["--remote-control", *flags]
 
 
-def _check_cwd(cwd: str | None) -> str:
+def check_cwd(cwd: str | None) -> str:
     if not cwd:
         raise ResumeRefused("no working folder is recorded for this session")
     if not os.path.isabs(cwd) or not os.path.isdir(cwd):
@@ -282,7 +282,7 @@ def plan_resume(
         link = joinable_link(session, live)
     if running is not None and running.kind == "interactive" and not (remote and link):
         raise ResumeRefused(_already_open(running, session, joinable=link is not None))
-    cwd = _check_cwd(session.cwd)
+    cwd = check_cwd(session.cwd)
 
     start: list[str] | None
     if running is not None:
@@ -430,7 +430,7 @@ def plan_start_new(
     """
     if not SESSION_ID.fullmatch(new_session_id):
         raise ResumeRefused(f"not a valid session id: {new_session_id!r}")
-    folder = _check_cwd(cwd)
+    folder = check_cwd(cwd)
     checked = start_flags(cfg, flags)
     initial = [END_OF_OPTIONS, check_prompt(prompt)] if prompt is not None else []
     method = _method(caps, cfg, env)

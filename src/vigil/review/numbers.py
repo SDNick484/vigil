@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from vigil.transcript import _decode, _timestamp
+from vigil.transcript import decode_record, parse_timestamp
 
 TOP_TOOL_OUTPUTS = 10
 
@@ -63,10 +63,10 @@ def compute_numbers(path: Path, launch_flags: list[str]) -> SessionNumbers:
     first: datetime | None = None
     last: datetime | None = None
     for number, line in enumerate(path.read_bytes().split(b"\n")):
-        record = _decode(line)
+        record = decode_record(line)
         if record is None:
             continue
-        at = _timestamp(record.get("timestamp"))
+        at = parse_timestamp(record.get("timestamp"))
         if at is not None:
             first = at if first is None or at < first else first
             last = at if last is None or at > last else last
@@ -96,15 +96,15 @@ def compute_numbers(path: Path, launch_flags: list[str]) -> SessionNumbers:
         else:
             for block in blocks:
                 if block.get("type") == "tool_result" and isinstance(block.get("tool_use_id"), str):
-                    results.append((block["tool_use_id"], _result_size(block.get("content"))))
+                    results.append((block["tool_use_id"], result_size(block.get("content"))))
 
     turns = [
         TurnTokens(
             turn=index,
-            input=_tokens(usage, "input_tokens"),
-            output=_tokens(usage, "output_tokens"),
-            cache_write=_tokens(usage, "cache_creation_input_tokens"),
-            cache_read=_tokens(usage, "cache_read_input_tokens"),
+            input=token_count(usage, "input_tokens"),
+            output=token_count(usage, "output_tokens"),
+            cache_write=token_count(usage, "cache_creation_input_tokens"),
+            cache_read=token_count(usage, "cache_read_input_tokens"),
         )
         for index, usage in enumerate(usages.values(), start=1)
     ]
@@ -143,12 +143,12 @@ def _remember_tool(names: dict[str, str], block: dict[str, Any]) -> None:
         names[tool_id] = name
 
 
-def _tokens(usage: dict[str, Any], key: str) -> int:
+def token_count(usage: dict[str, Any], key: str) -> int:
     value = usage.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
-def _result_size(content: Any) -> int:
+def result_size(content: Any) -> int:
     if isinstance(content, str):
         return len(content)
     if not isinstance(content, list):
@@ -195,8 +195,8 @@ def numbers_from_dict(d: dict[str, Any]) -> SessionNumbers:
         largest_tool_outputs=[ToolOutput(o["tool"], o["size"]) for o in d["largest_tool_outputs"]],
         compactions=int(d["compactions"]),
         models=list(d["models"]),
-        started_at=_timestamp(d["started_at"]),
-        ended_at=_timestamp(d["ended_at"]),
+        started_at=parse_timestamp(d["started_at"]),
+        ended_at=parse_timestamp(d["ended_at"]),
         launch_flags=list(d["launch_flags"]),
     )
 

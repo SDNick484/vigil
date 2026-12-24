@@ -132,3 +132,21 @@ and prompt), so a test can prove no content reaches a report. Times count from
 `tests/conftest.py` names them (`ANALYSIS_FIXTURES`, `MAIN`, `COPY`, `T0`), and its
 `analysis_home` fixture copies them into a read-only Claude home. The shapes were taken from
 2.1.325 transcripts by structure only; no real content was copied.
+
+## `wire/`: the session record between machines
+
+Placeholders only, made from the rows in `tests/test_wire.py` (`ROWS`: a session with every optional
+field, one at work, and one with no optional field). Each file is JSON with sorted keys, and the test
+compares it byte for byte.
+
+| File | What it holds |
+| --- | --- |
+| `pushed.json` | The snapshot a machine pushes (`PUT /ingest/{name}/sessions`). |
+| `stored.json` | The file a hub keeps for that push. |
+| `hub_api.json`, `hub_api_stale.json`, `hub_api_detail.json` | What the hub's API then serves: the list, the list once the machine is stale, and one session. |
+| `api.json` | The same rows from the API of the machine itself. |
+| `peer_cache.json` | The sessions kept of a peer that served `api.json`. |
+| `pushed-0.2.0.json` | The same snapshot built by the code of the `v0.2.0` tag. Never regenerate it: it stands for a machine that was not upgraded. |
+
+All were recorded from the code as it was before the record had one definition (`vigil.wire`). A
+change to one of them is a change to the wire format.

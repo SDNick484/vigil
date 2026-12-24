@@ -8,8 +8,9 @@ from fastapi.testclient import TestClient
 from tests.conftest import FULL, HUB_HOST, LOOPBACK_URL, HubEnv
 from tests.test_hub import encode, placeholder_session, snapshot
 from vigil.config import load_config
-from vigil.hub import HUB_DIR, HubStore, parse_snapshot
+from vigil.hub import HUB_DIR, HubStore
 from vigil.web import WebState
+from vigil.wire import parse_snapshot
 
 LOCAL_PEER = ("127.0.0.1", 50000)
 REMOTE_PEER = ("192.0.2.10", 50000)  # TEST-NET-1: never a real client

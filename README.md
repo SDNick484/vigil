@@ -502,8 +502,9 @@ On a hub (`mode = "hub"`), machines push their sessions and events to three more
   "live_checked_at": "<ISO or null>", "sessions": [...]}`, where each session has the fields of
   `GET /api/v1/sessions` (at most 500). The hub checks it strictly: a known field with the wrong
   type, a time that is not ISO 8601 or a session without `id` or `chain_id` refuses the whole
-  body; unknown fields are ignored, a `waiting_on` other than `permission`, `question` or
-  `reply` (or beside `busy: true`) is read as null, and text is cut to 500 characters. It answers
+  body; unknown fields are ignored, a `status` the hub does not know is read as `unknown`, a
+  `waiting_on` other than `permission`, `question` or `reply` (or beside `busy: true`) is read as
+  null, and text is cut to 500 characters. It answers
   `{"ok": true, "received_at": "<ISO>"}`, or `{"ok": false, "reason": "<why>"}` with 403 (no
   such machine on this hub), 413 (body over 8 MiB), 422 (malformed; the first problem named) or
   500 (it could not be stored; the previous snapshot is kept). The snapshot is written to

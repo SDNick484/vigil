@@ -42,14 +42,14 @@ from vigil.index.queries import is_indexed_cwd, latest_project_cwd
 from vigil.projects import normalize_remote
 from vigil.resume import (
     ResumeRefused,
-    _check_cwd,
+    check_cwd,
     check_prompt,
     has_control_character,
     plan_start_new,
     start_flags,
 )
 from vigil.web import connection, local_only, state
-from vigil.web.api import RefusalOut, ResumeOut, _answer, _launch, _refusal
+from vigil.web.api import RefusalOut, ResumeOut, launch_plan, refusal_response, resume_answer
 from vigil.web.auth import Grant
 from vigil.web.pages import templates
 from vigil.web.security import ACCESS_KEY, GRANT_KEY
@@ -119,7 +119,7 @@ def indexed_folder(conn: sqlite3.Connection, folder: str) -> str:
     ResumeRefused."""
     if not os.path.isabs(folder) or not is_indexed_cwd(conn, folder):
         raise ResumeRefused(f"no indexed session ran in the folder {folder}")
-    return _check_cwd(folder)
+    return check_cwd(folder)
 
 
 def resolve_project(conn: sqlite3.Connection, project: str) -> str:
@@ -128,7 +128,7 @@ def resolve_project(conn: sqlite3.Connection, project: str) -> str:
     normalizes it; a remote URL is normalized first when the key as given is not found). It must
     still exist. Raises ResumeRefused."""
     if os.path.isabs(project) and is_indexed_cwd(conn, project):
-        return _check_cwd(project)
+        return check_cwd(project)
     cwd = latest_project_cwd(conn, project) if project else None
     if cwd is None and project:
         normalized = normalize_remote(project)
@@ -138,7 +138,7 @@ def resolve_project(conn: sqlite3.Connection, project: str) -> str:
         if os.path.isabs(project):
             raise ResumeRefused(f"no indexed session ran in the folder {project}")
         raise ResumeRefused(f"no indexed project has the key {project!r}")
-    return _check_cwd(cwd)
+    return check_cwd(cwd)
 
 
 def _copyable(prompt: str) -> str | None:
@@ -246,9 +246,9 @@ def start_session(
     anything is launched). Otherwise answers as a resume does: the Remote Control link once the
     session has one (from another machine), else `pending`; at the desk, a terminal on it."""
     if confirm != "yes":
-        return _refusal(400, "starting needs confirm=yes")
+        return refusal_response(400, "starting needs confirm=yes")
     if not from_a_browser(request):
-        return _refusal(
+        return refusal_response(
             403, "a session with a prompt is started only from the confirm page, in a browser"
         )
     web = state(request)
@@ -265,7 +265,7 @@ def start_session(
             plan = plan_start_new(
                 cwd, flags, caps, web.config.resume, os.environ, new_id, prompt=text
             )
-            started = _launch(plan, conn)
+            started = launch_plan(plan, conn)
         except ResumeRefused as refused:
-            return _refusal(409, refused.reason)
-    return _answer(web, started)
+            return refusal_response(409, refused.reason)
+    return resume_answer(web, started)

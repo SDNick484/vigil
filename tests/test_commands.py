@@ -12,7 +12,7 @@ from vigil import cli
 from vigil.commands.ls import format_time
 from vigil.index.db import connect, from_db
 from vigil.index.queries import get_session
-from vigil.serialize import session_to_dict
+from vigil.wire import session_to_dict
 
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"  # titled "fixture-named"
 NEWEST = "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594"

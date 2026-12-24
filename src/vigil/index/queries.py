@@ -16,11 +16,11 @@ WaitingOn = Literal["permission", "question", "reply"]
 answer to a question, or the next message."""
 
 
-class _Unset(Enum):
+class Unset(Enum):
     UNSET = "unset"
 
 
-UNSET = _Unset.UNSET
+UNSET = Unset.UNSET
 """Default for `set_meta` fields: leave the field as it is."""
 
 
@@ -250,10 +250,10 @@ def set_meta(
     conn: sqlite3.Connection,
     session_id: str,
     *,
-    label: str | None | Literal[_Unset.UNSET] = UNSET,
-    pinned: bool | Literal[_Unset.UNSET] = UNSET,
-    archived: bool | Literal[_Unset.UNSET] = UNSET,
-    note: str | None | Literal[_Unset.UNSET] = UNSET,
+    label: str | None | Literal[Unset.UNSET] = UNSET,
+    pinned: bool | Literal[Unset.UNSET] = UNSET,
+    archived: bool | Literal[Unset.UNSET] = UNSET,
+    note: str | None | Literal[Unset.UNSET] = UNSET,
 ) -> None:
     """Change vigil's own metadata for a session; only the fields given change. Stored in the
     index (never in the Claude home) and kept across rescans. Does not check that the session

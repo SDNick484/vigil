@@ -32,7 +32,7 @@ from typing import Any, Literal
 
 from vigil.analysis.records import PR_URL, Rec, clean_id, clean_name, integer, iso, when
 from vigil.analysis.session import INTERRUPT_MARKER, MainChain
-from vigil.transcript import _prompt_text
+from vigil.transcript import prompt_text
 
 URL_CHARS = 400
 """The longest pull request link kept; a longer one is dropped."""
@@ -185,7 +185,7 @@ def _is_interrupt(rec: Rec) -> bool:
         return False
     if data.get("isMeta") is True or data.get("isCompactSummary") is True:
         return False
-    text = _prompt_text(message.get("content"))
+    text = prompt_text(message.get("content"))
     return text is not None and text.lstrip().startswith(INTERRUPT_MARKER)
 
 

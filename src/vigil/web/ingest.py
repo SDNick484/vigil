@@ -1,6 +1,6 @@
 """A hub's ingest endpoints (`router`): machines push their sessions and events here.
 
-- `PUT /ingest/{name}/sessions`: the machine's whole snapshot (`vigil.hub.parse_snapshot`),
+- `PUT /ingest/{name}/sessions`: the machine's whole snapshot (`vigil.wire.parse_snapshot`),
   which replaces the one stored for it.
 - `POST /ingest/{name}/heartbeat`: `{"generated_at", "digest"}`; the machine is seen when the
   stored snapshot has that digest, else it is asked for the snapshot (409).
@@ -31,9 +31,10 @@ from fastapi.responses import JSONResponse
 from vigil.fleet.events import EVENTS_FORMAT, Event, EventError, parse_event
 from vigil.fleet.store import ingest as store_batch
 from vigil.fleet.store import last_seq
-from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore, SnapshotError, parse_snapshot
+from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore
 from vigil.index.db import to_db
 from vigil.web import hub_only, state
+from vigil.wire import SnapshotError, parse_snapshot
 
 router = APIRouter(tags=["ingest"], dependencies=[Depends(hub_only)])
 

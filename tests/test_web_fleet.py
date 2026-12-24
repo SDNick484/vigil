@@ -37,8 +37,8 @@ from tests.conftest import (
 from vigil.commands.serve import STOP_WITHIN
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import append, open_store
-from vigil.hub import parse_snapshot
 from vigil.web.fleet import LIVE_CSP, stream_events
+from vigil.wire import parse_snapshot
 
 ClientFor = Callable[..., TestClient]
 

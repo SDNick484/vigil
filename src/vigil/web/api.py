@@ -1,8 +1,8 @@
 """The JSON API (`router`, read-only, under `/api/v1`) and the state-changing actions (`actions`:
 resume and metadata edits, POST only, outside `/api`).
 
-Sessions are served exactly as `vigil.serialize.session_to_dict` makes them (`SessionOut` mirrors
-it), so `vigil ls --json` and `vigil show --json` print the same shapes. Every session served has
+Sessions are served exactly as `vigil.wire.session_to_dict` makes them (`vigil.wire.SessionRecord`),
+so `vigil ls --json` and `vigil show --json` print the same shapes. Every session served has
 its status from the live sessions, cached for a few seconds (`vigil.web.LiveStatus`).
 """
 
@@ -28,8 +28,7 @@ from vigil.index.queries import (
     UNSET,
     SessionRow,
     Status,
-    WaitingOn,
-    _Unset,
+    Unset,
     chain,
     get_session,
     list_projects,
@@ -50,9 +49,10 @@ from vigil.resume import (
     session_lock,
     stop_session,
 )
-from vigil.serialize import apply_status, session_to_dict
+from vigil.serialize import apply_status
 from vigil.usage import build_report, catalog_entry_to_dict, refresh_sources, report_to_dict
 from vigil.web import WebState, connection, local_only, state
+from vigil.wire import SessionRecord, session_to_dict
 
 router = APIRouter(prefix="/api/v1", tags=["api"])
 actions = APIRouter(tags=["actions"], dependencies=[Depends(local_only)])
@@ -61,44 +61,8 @@ _ALL_ROWS = -1
 """SQLite reads a negative LIMIT as "no limit"; used when rows are filtered after the query."""
 
 
-class SessionOut(BaseModel):
-    """One session, as `vigil.serialize.session_to_dict` makes it."""
-
-    id: str
-    short_id: str
-    name: str | None
-    title: str | None
-    label: str | None
-    note: str | None
-    pinned: bool
-    archived: bool
-    cwd: str | None
-    git_branch: str | None
-    version: str | None
-    first_prompt: str | None
-    last_user: str | None
-    last_assistant: str | None
-    started_at: str | None
-    last_activity_at: str | None
-    message_count: int
-    models: list[str]
-    previous_id: str | None
-    chain_id: str
-    machine: str
-    project_key: str
-    project_label: str
-    transcript_path: str
-    status: Status
-    remote_url: str | None
-    remote_url_at: str | None
-    remote_urls: list[str]
-    open_url: str | None
-    busy: bool
-    waiting_on: WaitingOn | None
-    stale: bool
-    received_at: str | None
-    resume_url: str | None
-    machine_url: str | None
+class SessionOut(SessionRecord):
+    """One session, as `vigil.wire.session_to_dict` makes it."""
 
 
 class SessionDetailOut(SessionOut):
@@ -447,7 +411,7 @@ def health(request: Request) -> dict[str, object]:
     }
 
 
-def _refusal(status: int, reason: str, *, restartable: bool | None = None) -> JSONResponse:
+def refusal_response(status: int, reason: str, *, restartable: bool | None = None) -> JSONResponse:
     body: dict[str, object] = {"ok": False, "reason": reason}
     if restartable is not None:
         body["restartable"] = restartable
@@ -476,16 +440,16 @@ def resume(request: Request, session_id: str) -> dict[str, object] | JSONRespons
     with connection(request) as conn:
         row = get_session(conn, session_id)
         if row is None:
-            return _refusal(404, _no_session(session_id))
+            return refusal_response(404, _no_session(session_id))
         # One launch of a session at a time, and a fresh look at what is live (not the cached
         # one) under that lock: never start a second process on a session that just opened.
         with session_lock(row.session_id):
             caps, live = web.live.get(fresh=True)
             try:
-                started = _start(web, conn, row, caps, live)
+                started = start_resume(web, conn, row, caps, live)
             except ResumeRefused as refused:
-                return _refusal(409, refused.reason, restartable=refused.restartable)
-    return _answer(web, started)
+                return refusal_response(409, refused.reason, restartable=refused.restartable)
+    return resume_answer(web, started)
 
 
 class _Started(NamedTuple):
@@ -496,7 +460,7 @@ class _Started(NamedTuple):
     """The link of a session that was already running."""
 
 
-def _start(
+def start_resume(
     web: WebState,
     conn: sqlite3.Connection,
     row: SessionRow,
@@ -512,7 +476,7 @@ def _start(
     if not TERMINAL_ALLOWED.get() and plan.start is None:
         # Live with a link (plan_resume refuses it without one): start nothing.
         return _Started(_as_it_is(plan), None, joinable_link(row, live))
-    return _launch(plan, conn)
+    return launch_plan(plan, conn)
 
 
 def _as_it_is(plan: ResumePlan) -> Launched:
@@ -520,7 +484,7 @@ def _as_it_is(plan: ResumePlan) -> Launched:
     return Launched(shlex.join(plan.attach), plan.terminal, plan.session_id)
 
 
-def _launch(plan: ResumePlan, conn: sqlite3.Connection) -> _Started:
+def launch_plan(plan: ResumePlan, conn: sqlite3.Connection) -> _Started:
     """Carry out `plan`, which starts a session. Raises ResumeRefused."""
     launched_at = datetime.now(UTC)
     return _Started(execute(plan, conn=conn), launched_at, None)
@@ -531,7 +495,7 @@ def _without(live: dict[str, LiveSession], row: SessionRow) -> dict[str, LiveSes
     return {session_id: item for session_id, item in live.items() if session_id != row.session_id}
 
 
-def _answer(web: WebState, started: _Started) -> dict[str, object]:
+def resume_answer(web: WebState, started: _Started) -> dict[str, object]:
     """The answer to a resume once `started` happened: from another machine, wait for the link of
     a session that was just started, in the transcript of the session that runs (found under the
     Claude home by its id; it may be a copy, or new). A new session whose id could not be found
@@ -576,12 +540,12 @@ def restart_remote(
     under a new id (`copy_of`, `session_id`). A session that can already be joined (restarted
     from another tab, say) is not stopped: the answer is the resume answer with its link."""
     if confirm != "yes":
-        return _refusal(400, "restarting needs confirm=yes")
+        return refusal_response(400, "restarting needs confirm=yes")
     web = state(request)
     with connection(request) as conn:
         row = get_session(conn, session_id)
         if row is None:
-            return _refusal(404, _no_session(session_id))
+            return refusal_response(404, _no_session(session_id))
         with session_lock(row.session_id):
             caps, listed = web.live.get(fresh=True)
             live = listed or {}
@@ -591,7 +555,7 @@ def restart_remote(
                 attach = shlex.join(attach_argv(row.session_id))
                 return _resumed(Launched(attach, None, row.session_id), link)
             if running is None or running.kind != "background":
-                return _refusal(
+                return refusal_response(
                     409,
                     "only a session running in the background can be restarted",
                     restartable=False,
@@ -601,14 +565,14 @@ def restart_remote(
                 plan_resume(row, caps, _without(live, row), web.config.resume, os.environ)
                 stop_session(row.session_id, web.live.probe)
             except ResumeRefused as refused:
-                return _refusal(409, refused.reason, restartable=False)
+                return refusal_response(409, refused.reason, restartable=False)
             caps, listed = web.live.get(fresh=True)
             try:
-                started = _start(web, conn, row, caps, listed)
+                started = start_resume(web, conn, row, caps, listed)
             except ResumeRefused as refused:
                 reason = f"stopped, but could not start it again: {refused.reason}"
-                return _refusal(409, reason, restartable=False)
-    return _answer(web, started)
+                return refusal_response(409, reason, restartable=False)
+    return resume_answer(web, started)
 
 
 def _resumed(launched: Launched, link: str | None, *, pending: bool = False) -> dict[str, object]:
@@ -652,7 +616,7 @@ def resume_on_peer(
     try:
         return at_desk(state(request).peers.resume(peer, session_id))
     except ResumeForwardError as refused:
-        return _refusal(
+        return refusal_response(
             refused.status,
             refused.reason,
             restartable=refused.restartable if refused.status == 409 else None,
@@ -678,11 +642,11 @@ def restart_on_peer(
     here without that confirmation it is refused with 400 and nothing is sent. Answers as
     `resume_on_peer` does."""
     if confirm != "yes":
-        return _refusal(400, "restarting needs confirm=yes")
+        return refusal_response(400, "restarting needs confirm=yes")
     try:
         return at_desk(state(request).peers.restart(peer, session_id))
     except ResumeForwardError as refused:
-        return _refusal(
+        return refusal_response(
             refused.status,
             refused.reason,
             restartable=refused.restartable if refused.status == 409 else None,
@@ -709,7 +673,7 @@ async def _meta_form(request: Request) -> dict[str, str]:
     return fields
 
 
-def _flag(fields: dict[str, str], name: str) -> bool | Literal[_Unset.UNSET]:
+def _flag(fields: dict[str, str], name: str) -> bool | Literal[Unset.UNSET]:
     if name not in fields:
         return UNSET
     value = fields[name].strip().lower()
@@ -722,7 +686,7 @@ def _flag(fields: dict[str, str], name: str) -> bool | Literal[_Unset.UNSET]:
     )
 
 
-def _text(fields: dict[str, str], name: str) -> str | None | Literal[_Unset.UNSET]:
+def _text(fields: dict[str, str], name: str) -> str | None | Literal[Unset.UNSET]:
     if name not in fields:
         return UNSET
     return fields[name].strip() or None
@@ -746,12 +710,12 @@ def meta(
     with connection(request) as conn:
         row = get_session(conn, session_id)
         if row is None:
-            return _refusal(404, _no_session(session_id))
+            return refusal_response(404, _no_session(session_id))
         if fields:
             set_meta(conn, row.session_id, label=label, note=note, pinned=pinned, archived=archived)
         updated = get_session(conn, row.session_id)
     if updated is None:  # removed by a concurrent rescan meanwhile
-        return _refusal(404, _no_session(session_id))
+        return refusal_response(404, _no_session(session_id))
     (updated,) = _with_status(request, [updated])
     return session_to_dict(updated)
 

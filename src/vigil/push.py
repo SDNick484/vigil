@@ -40,11 +40,16 @@ import httpx
 
 import vigil
 from vigil.config import Config, HubClientConfig
-from vigil.hub import MAX_SNAPSHOT_SESSIONS, SNAPSHOT_FORMAT, canonical_digest
 from vigil.index.db import to_db
 from vigil.index.queries import list_sessions
-from vigil.peers import _client, local_machine, with_machine
-from vigil.serialize import apply_status, session_to_dict
+from vigil.peers import http_client, local_machine, with_machine
+from vigil.serialize import apply_status
+from vigil.wire import (
+    MAX_SNAPSHOT_SESSIONS,
+    canonical_digest,
+    session_to_dict,
+    snapshot_to_dict,
+)
 
 if TYPE_CHECKING:  # vigil.web imports this module
     from vigil.web import LiveStatus
@@ -75,14 +80,13 @@ def build_snapshot(
         caps, sessions, checked_at = cached
         rows = apply_status(rows, caps, sessions)
     machine = local_machine(config)
-    return {
-        "format": SNAPSHOT_FORMAT,
-        "machine": machine,
-        "generated_at": to_db(now),
-        "vigil_version": vigil.__version__,
-        "live_checked_at": to_db(checked_at),
-        "sessions": [session_to_dict(row) for row in with_machine(rows, machine)],
-    }
+    return snapshot_to_dict(
+        machine,
+        now,
+        vigil.__version__,
+        checked_at,
+        [session_to_dict(row) for row in with_machine(rows, machine)],
+    )
 
 
 PUSH_MIN_INTERVAL = 5.0
@@ -300,7 +304,7 @@ class HubPusher:
                 response.close()
 
     def _client(self) -> httpx.Client:
-        return _client(httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT), self._transport)
+        return http_client(httpx.Timeout(TOTAL_TIMEOUT, connect=CONNECT_TIMEOUT), self._transport)
 
     def _request(
         self,

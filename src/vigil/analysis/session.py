@@ -48,8 +48,8 @@ from vigil.analysis.records import (
     read_records,
     when,
 )
-from vigil.review.numbers import _result_size, _tokens
-from vigil.transcript import _COMMAND_NAME, _COMMAND_OUTPUT, _prompt_text
+from vigil.review.numbers import result_size, token_count
+from vigil.transcript import COMMAND_NAME, COMMAND_OUTPUT, prompt_text
 
 INTERRUPT_MARKER = "[Request interrupted by user"
 AGENT_TOOLS = frozenset({"Agent", "Task"})
@@ -159,7 +159,7 @@ def read_main(path: Path) -> MainChain:
     the file cannot be read."""
     records, source = read_records(path)
     main = [rec for rec in records if rec.data.get("isSidechain") is not True]
-    reader = _Reader()
+    reader = Reader()
     for rec in main:
         reader.feed(rec)
     return reader.finish(main, source, path.stem)
@@ -175,7 +175,7 @@ class _Activity:
     last_at: datetime | None = None  # the last assistant or tool-result record's time
 
 
-class _Reader:
+class Reader:
     def __init__(self) -> None:
         self.session_id: str | None = None
         self.versions: dict[str, None] = {}
@@ -264,10 +264,10 @@ class _Reader:
                 exchange=self.current,
             )
             self.turns[key] = turn
-        turn.input = _tokens(usage, "input_tokens")
-        turn.output = _tokens(usage, "output_tokens")
-        turn.cache_write = _tokens(usage, "cache_creation_input_tokens")
-        turn.cache_read = _tokens(usage, "cache_read_input_tokens")
+        turn.input = token_count(usage, "input_tokens")
+        turn.output = token_count(usage, "output_tokens")
+        turn.cache_write = token_count(usage, "cache_creation_input_tokens")
+        turn.cache_read = token_count(usage, "cache_read_input_tokens")
         data = rec.data
         if isinstance(message.get("model"), str):
             turn.model = clean_name(message["model"])
@@ -339,8 +339,8 @@ class _Reader:
                 return
         if data.get("isMeta") is True or data.get("isCompactSummary") is True:
             return
-        text = _prompt_text(content)
-        if text is None or _COMMAND_OUTPUT.match(text):
+        text = prompt_text(content)
+        if text is None or COMMAND_OUTPUT.match(text):
             return
         if text.lstrip().startswith(INTERRUPT_MARKER):
             return
@@ -354,7 +354,7 @@ class _Reader:
         data = rec.data
         call.result_line = rec.line
         call.duration_ms = ms_between(call.at, at)
-        call.result_chars = _result_size(block.get("content"))
+        call.result_chars = result_size(block.get("content"))
         rejected = False
         decision = data.get("permissionDecision")
         if isinstance(decision, dict) and isinstance(decision.get("decision"), str):
@@ -390,7 +390,7 @@ class _Reader:
         if not isinstance(origin, str):
             kind = data.get("origin")
             origin = kind.get("kind") if isinstance(kind, dict) else None
-        command = _COMMAND_NAME.search(text)
+        command = COMMAND_NAME.search(text)
         self.exchanges.append(
             Exchange(
                 n=len(self.exchanges) + 1,
