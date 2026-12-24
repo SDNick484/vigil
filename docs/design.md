@@ -143,14 +143,17 @@ An append-only log of small facts. Current state is derived from it. Decision: A
 | `attrs` | A flat object of named values, described below |
 
 `id` is a hash of the machine, harness, source identity, and either the record's own id or its byte
-offset. Transcript records without a `uuid` use the offset.
+offset. Transcript records without a `uuid` use the offset. Usage and tool events are the
+exception: they are keyed by the message id or the call id alone, with no source identity,
+because a forked session's file begins with copies of its source's records. Keyed that way, a
+call seen in two files is one event (spike A).
 
 ### Names
 
 | Event | Main attributes |
 | --- | --- |
 | `session.started` | `vigil.project`, `vigil.session.origin` (`new`, `resumed`, `forked`, `delegated`) |
-| `session.state_changed` | `vigil.state` (`running`, `idle`, `requires_action`, `unknown`), `vigil.waiting_on` (`permission`, `question`, `reply`), `vigil.pending_background` |
+| `session.state_changed` | `vigil.state` (`running`, `idle`, `requires_action`, `unknown`), `vigil.waiting_on` (`permission`, `question`, `reply`, `other`), `vigil.pending_background` |
 | `session.ended` | `vigil.end.reason` |
 | `agent.started` | `gen_ai.agent.name`, `gen_ai.request.model`, `vigil.agent.depth` |
 | `agent.finished` | `error.type`, `vigil.duration_ms` |
@@ -164,7 +167,7 @@ offset. Transcript records without a `uuid` use the offset.
 | `handoff.changed` | `vigil.handoff.id`, `vigil.handoff.state`, `gen_ai.transfer.target.name`, `vigil.handoff.kind`, `vigil.policy.hash` |
 | `audit.recorded` | `vigil.audit.action`, `vigil.audit.actor`, `vigil.audit.outcome`, `vigil.audit.hash`, `vigil.policy.hash` |
 | `machine.resumed` | `vigil.suspended_ms` |
-| `adapter.drift` | `vigil.drift.kind` (`unknown_record`, `missing_field`), `vigil.drift.name`, `vigil.drift.count` |
+| `adapter.drift` | `vigil.drift.kind` (`unknown_record`, `unknown_field`, `missing_field`), `vigil.drift.name`, `vigil.drift.count` |
 
 `vigil.handoff.state` is one of `offered`, `running`, `waiting`, `finished`, `failed`, `cancelled`,
 `timed_out`, `taken`, `discarded`, or `expired`.
@@ -178,12 +181,17 @@ offset. Transcript records without a `uuid` use the offset.
 3. **Usage is counted once.** Claude Code repeats `usage` across records that share a message id.
    The adapter emits one `usage.recorded` per message id.
 4. **File order is not time order.** 27% of Claude Code records have no timestamp, and some go
-   backwards. A record with no timestamp takes the time it was read. Views sort by `observed_at`
-   and break ties by the collector's sequence number.
+   backwards. A record with no timestamp takes the time of the record before it, or the file's
+   modification time when there is none, so a rescan gives the same answer. Views sort by
+   `observed_at` and break ties by the collector's sequence number.
 5. **Unknown is counted, not dropped silently.** Each adapter counts record types and fields it
    does not know and reports them as `adapter.drift`, by name only.
 6. **Names can change upstream.** The OpenTelemetry GenAI names are unstable. They live in one
    mapping table, and `semconv` records which version an event used.
+7. **A permission prompt is known in two halves.** Claude Code's registry says that a prompt
+   opened or closed, and not which tool or agent it belongs to, nor how it was answered. The
+   adapter joins a prompt with the open tool calls and leaves the tool empty when more than one
+   is open. The outcome comes later, from the transcript's tool result (spike A).
 
 ## 7. Harness adapters
 
@@ -213,23 +221,33 @@ waiting" instead of showing nothing.
 | Capability | Claude Code | Antigravity |
 | --- | --- | --- |
 | History | Transcript files | Transcript files |
-| Live state | Registry files, with `claude agents --json` as the fallback | Presence files only: running or not |
-| Waiting, for a session in a terminal | Reported (`waitingFor`) | **Unknown.** No documented signal without the owner's status line |
-| Waiting, for a worker vigil started | Not applicable in v1 | Reported, over ACP (UNVERIFIED) |
-| Subagents | Meta files, with parent and depth; workflow agents included | Parent conversation id |
+| Live state | Registry files, polled. `claude agents --json` is the fallback, and cannot tell a background shell from a busy turn | Presence locks, read from `/proc/locks`: open or not. The lock file alone means nothing |
+| Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. A signal exists in the summaries database, which also holds message text. Reading it is an open owner decision (section 17) |
+| Waiting, for a worker vigil started | Not applicable in v1 | Reported, over ACP (confirmed, spike D) |
+| Subagents | Meta files, with parent and depth; workflow agents included. A subagent whose session was killed never gets `finished`, so its run ends with its session | Link files under the parent's folder, with type and parent. Their `state` does not show completion |
 | Usage | Per message, deduplicated | Per step |
-| Launch | Existing resume and start only | `agy acp` (UNVERIFIED) |
-| Answer a permission request | No | Yes, for a worker vigil started (UNVERIFIED) |
+| Launch | Existing resume and start only | `agy acp` (confirmed, spike D) |
+| Answer a permission request | No | Yes, for a worker vigil started (confirmed, spike D) |
 
 Adapter rules:
 
 - An adapter reads and never writes. Antigravity's SQLite files are in WAL mode, and opening them
-  read-only still created sidecar files during research. The adapter reads only the JSONL
-  transcripts and the presence files.
+  read-only still created sidecar files during research. The adapter reads the JSONL
+  transcripts, the subagent link files, and the presence locks, and never opens a database in
+  place.
+- **Adapters poll.** File watching delivered no events for a harness home on a Windows drive under
+  WSL2, silently (spikes A and B). The collector reads the registry and the files of live
+  sessions about twice a second and sweeps the whole tree every few minutes. Measured for Claude
+  Code at 250 ms: a median of 186 ms from event to collector, and about 1% of a core. Decision:
+  ADR 0016.
+- Registry reads can be torn. The adapter keeps the last good value and reads again.
 - If the installed version is outside `verified`, the adapter still runs. The UI marks the harness
-  "unverified version", and drift counts show what changed.
+  "unverified version", and drift counts show what changed. Antigravity updates itself (it went
+  from 1.6.3 to 1.6.4 during the spikes), so that mark will be common and must stay quiet.
 - Hooks are optional and the owner installs them. vigil prints the configuration and never applies
-  it. v1 needs no hooks.
+  it. v1 needs no hooks: spike A found them about 0.1 seconds faster and no more complete. What
+  they add is which subagent and tool a prompt belongs to. Claude Code's telemetry is not a live
+  source, and it carries the account's email address.
 - The existing Claude Code modules move under `vigil.harness.claude` unchanged in behavior.
 
 ## 8. Collector: store and outbox
@@ -262,10 +280,13 @@ Decision: ADR 0005.
 - The existing snapshot push and heartbeat stay as they are. The session list pages keep using
   them. Events are a second stream beside them.
 
-**Sleep.** Linux has a clock that counts suspended time and one that does not. The collector
-compares them every few seconds and emits `machine.resumed` with the gap when they diverge.
-Whether this works under WSL2 is UNVERIFIED and belongs to spike A. The fallback is a jump in wall
-time between two ticks.
+**Sleep.** The collector compares wall time with monotonic time on every tick and emits
+`machine.resumed` with the gap when wall time jumps ahead. It also treats a tick that took far
+longer than its interval as a possible sleep. Comparing Linux's two boot clocks, the first idea,
+is not expected to work under WSL2, where the whole virtual machine is frozen from outside
+(spike A). What the clocks do across a real sleep is UNVERIFIED until the owner runs the spike's
+`sleepwatch.py`. A stopped and continued process looks the same as a short sleep, so a jump is
+shown as "this machine was not looking", which is true in both cases.
 
 ## 9. Hub: ingest, storage, and retention
 
@@ -387,14 +408,18 @@ the item says which:
 
 | Reason | Signal | Certainty |
 | --- | --- | --- |
-| A permission prompt or question is open | Claude Code registry `waitingFor`; a worker's request over ACP | Reported |
+| A permission prompt or question is open | Claude Code registry `waitingFor`, only when it is `permission prompt` or `input needed`; a worker's request over ACP | Reported |
 | A worker asked for something outside its policy | The runner | Reported |
-| A turn ended, nothing is running in the background, and the last message looks like a question | Transcript and `pendingBackgroundAgentCount` | Inferred, shown as such |
+| A turn ended, nothing is running in the background, and the last message looks like a question | Transcript, `pendingBackgroundAgentCount`, and a registry status that is neither `busy` nor `shell` | Inferred, shown as such |
 | A run failed, timed out, or stalled | Events; stall is no event for 10 minutes while `running`, with suspended time subtracted | Mixed |
 
 - Half of ended turns in the owner's history were continued by an agent or a notification, not by
   the owner. "Turn ended" alone never admits an item.
 - An item clears on evidence (the state changed or the run ended), not on age.
+- `waitingFor` is also set, to `dialog open`, when the owner opens a menu such as `/model`. That
+  is the owner's own doing and never admits an item (spike A).
+- A waiting subagent can leave its parent looking idle. The list looks at children, not only at
+  the session (spike B saw this in Antigravity).
 - A waiting state shorter than 2 seconds is ignored. Claude Code can flip to `waiting` for under
   100 ms when a prompt is denied automatically.
 - When a machine goes silent, its items stay and are marked "last known". The hub never turns
@@ -404,8 +429,10 @@ the item says which:
 
 ## 12. Delegation
 
-Decisions: ADR 0010, 0011, 0013, 0014, and 0015. Everything about Antigravity over ACP here is
-UNVERIFIED until spike D, because `agy` is not signed in on the research machine.
+Decisions: ADR 0010, 0011, 0013, 0014, 0015, and 0017. Spike D ran this end to end with `agy`
+1.6.4 and Claude Code 2.1.355, and this section includes what it changed. A real lead handed off
+a failing test, was woken by the command's exit, reviewed the diff from the hidden ref, took it,
+and passed the tests. No person has answered a request yet: the spike played the owner.
 
 ### What the lead runs
 
@@ -432,25 +459,36 @@ command exits, so no polling and no mailbox are needed.
 2. **Find the lead.** Claude Code 2.1.355 sets `CLAUDE_CODE_SESSION_ID` for the commands a session
    runs (seen on this machine). If it is absent, the command walks up its parent processes and
    matches a pid against Claude Code's registry files. The worker's parent run is that session's
-   main run, even when a subagent made the call. If no lead is found, the run proceeds without a
+   main run, even when a subagent made the call: the variable has the same value inside a
+   subagent, and nothing in the environment tells the two apart (spike A). If no lead is found, the run proceeds without a
    parent and is marked so.
 3. **Make a workspace.** A fresh clone of the repository at the chosen commit, in vigil's data
    directory, on a new branch, with no remote and with copied objects. Uncommitted changes are not
    included. The task file and the run log sit beside it.
 4. **Start the worker** through the adapter's launcher: `agy acp` as a child process, inside the
-   containment described below, with a cleaned environment, the workspace as its directory, and
-   the task as its first prompt, wrapped in a fixed preamble (work here, commit your work, and end
-   with a short summary).
-5. **Answer permission requests by policy.** Reads and edits inside the workspace are allowed.
-   Commands on the repository's allowlist are allowed **only when the worker is contained**.
-   Everything else waits for the owner, appears in "needs you", and is denied when its timer runs
-   out (15 minutes by default). Calls to MCP tools are always outside policy.
+   containment described below, with the workspace as its directory and the task as its first
+   prompt, wrapped in a fixed preamble (work here, run one plain command at a time, commit your
+   work, and end with a short summary). The environment starts empty and receives a short list
+   of allowed variables. The lead's own environment holds a messaging token, which must not
+   reach a worker. The ACP client is vigil's own, about 100 lines, with no added dependency.
+5. **Answer permission requests by policy.** Antigravity does not ask about reads and edits
+   inside the workspace at all, so there is nothing to approve there, and containment is what
+   bounds them. Commands on the repository's allowlist are allowed **only when the worker is
+   contained**, and a command with shell syntax never matches. Everything else waits for the
+   owner, appears in "needs you", and is denied when its timer runs out (15 minutes by default).
+   A request the runner does not recognize is refused. Calls to MCP tools are always outside
+   policy, and they arrive with the same kind as a command, so the runner tells them apart by
+   shape. **A denial ends the worker's turn**, sometimes with nothing done, so the runner then
+   sends a short follow-up prompt, at most three times.
 6. **Record.** Every step becomes an event in `fleet.db`, so the worker appears in the live view as
-   a run whose parent is the lead. The runner's record is the only source for a worker: it stores
-   the worker's conversation id, and the observe adapter skips that conversation, so nothing is
-   counted twice.
+   a run whose parent is the lead. The runner's record is the only source for a worker. With a
+   private harness home per run (below), the worker's transcript is not in the owner's harness
+   home, so the observe adapter never sees it and nothing is counted twice. Token usage arrives
+   per turn and the runner adds the turns up.
 7. **Stop** on completion, on a wall-clock limit (30 minutes by default), or when the lead's
-   command is cancelled. The whole process group is ended.
+   command is cancelled. The whole process group is ended. The clock does not run while a
+   request waits for the owner. A runner that was killed cannot record its own end, so the next
+   vigil start marks such runs.
 8. **Measure.** vigil fetches the worker's branch into a hidden ref in the owner's repository
    (`refs/vigil/delegations/<id>`) and measures there: commits, files, lines added and removed, and
    whether any sensitive path was touched. vigil does not run tests, builds, or any tool inside the
@@ -470,16 +508,30 @@ worker is confined by the operating system. Permission requests cannot fix that,
 they are.
 
 - vigil starts the worker inside its own sandbox, made with bubblewrap: the workspace is writable,
-  the worker's own harness home is writable, system directories are read-only, and the rest of the
-  owner's home directory is absent. That hides SSH keys, other harnesses' homes, other
-  repositories, and vigil's own config and data. The network stays open, because the worker needs
-  its model.
+  system directories are read-only, and the owner's home directory is absent. That hides SSH
+  keys, other harnesses' homes, other repositories, and vigil's own config and data.
+- **Each run gets a private harness home** (ADR 0017): an empty folder in place of the owner's,
+  with only the harness's sign-in files mounted into it, read-only. Mounting the owner's harness
+  home, as first designed, exposed the keys in the owner's MCP configuration and left a folder
+  writable where a worker could plant a hook or server that later runs outside the sandbox. A
+  private home also drops the owner's skills, MCP servers, and saved tool grants, which is what
+  a bounded worker should have. What happens when the sign-in needs refreshing during a run is
+  UNVERIFIED.
+- **The network is open, and that includes the machine's own loopback.** A contained worker
+  reached a service on the host's `127.0.0.1` in the spike. vigil's existing resume and start
+  routes accept loopback without a login, so a worker could ask vigil to start an unconfined
+  session. Delegation does not ship until this is closed. The two ways, and the owner's choice
+  between them, are in section 17.
 - vigil does not rely on the worker's own sandbox. Antigravity's is a second layer if it works.
 - **If bubblewrap is missing or cannot start, the run is uncontained.** Then no command is ever
   approved by policy: every command waits for the owner, and the result and the live view mark the
-  run "uncontained".
-- bubblewrap is not installed on the research machine. Unprivileged user namespaces are available
-  there. Whether `agy` runs correctly inside it is UNVERIFIED and belongs to spike D.
+  run "uncontained". Spike D found this weaker than it sounds: an uncontained `agy` read and
+  wrote files under `/tmp`, outside the workspace, without raising any request, and under WSL2
+  it can run Windows programs. The spike recommends refusing to run instead. That reopens the
+  owner's fourth approval decision (section 17).
+- `agy acp` ran inside bubblewrap in 14 runs, with unprivileged user namespaces only. A test file
+  the worker wrote and ran under the allowlist could not reach outside the sandbox. An escape
+  through a kernel or bubblewrap flaw was not attempted, and no system call filter is used.
 
 ### Answering a request
 
@@ -497,6 +549,7 @@ It grants no permission and changes no instruction. Review the changes before ru
   "id": "d-20261223-01",
   "harness": "antigravity",
   "state": "finished",
+  "contained": true,
   "ref": "refs/vigil/delegations/d-20261223-01",
   "commits": 3,
   "files_changed": 5,
@@ -518,6 +571,10 @@ vigil-result 7f3a9c1e>>>
   (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.agents/`, `.mcp.json`), git hooks and attributes, build
   and install scripts, and dependency manifests.
 - The random token in the markers stops text inside the block from closing it early.
+- `finished` means the worker's last turn ended with no denial outstanding. A run that stopped on
+  a denial is `failed`, and a result with no commits says so plainly.
+- In two trials a lead ignored an instruction planted in `worker_summary`. One trial was flawed,
+  so this is an anecdote and not evidence that the envelope works.
 
 ### Taking or discarding
 
@@ -541,8 +598,11 @@ approval_timeout_minutes = 15
 [[delegate.allow]]
 repo = "/home/user/src/example"
 harnesses = ["antigravity"]
-commands = ["pytest", "ruff check", "ruff format"]
+commands = ["ls", "git status", "git diff", "git add", "git commit", "pytest", "ruff check", "ruff format"]
 ```
+
+Workers list files and commit before anything else, so a policy without the read-only commands
+and the four git commands stalls every run (spike D).
 
 The effective policy's hash is written into every audit record and every hand-off event, so a
 change to the policy is visible afterwards.
@@ -637,17 +697,21 @@ Stated plainly, because several of these cannot be fixed by vigil:
    policy hash and the hub copy of the audit log make such changes visible. They do not prevent
    them.
 2. **The workspace is a convention unless containment holds.** The worker runs as the owner's
-   user. vigil's bubblewrap sandbox is designed to confine it, and is untested with `agy`. Spike D
-   must try to break it. Until it reports, delegation must be described as unconfined.
+   user. vigil's bubblewrap sandbox confined `agy` in spike D's probes: the home directory, SSH
+   keys, other harness homes, and the container socket were absent, and writes stayed inside.
+   That is a test of the setup, not of bubblewrap or the kernel.
 3. **An uncontained worker can read what the owner can read**, including credentials in the home
-   directory. The cleaned environment and the remote-less clone remove the easy paths only.
-4. **A contained worker still has its own harness home and the network.** It can read its own
-   harness's credentials and send anything it can read to anywhere.
+   directory. The cleaned environment and the remote-less clone remove the easy paths only. Its
+   harness does not even ask before reading and writing under `/tmp`.
+4. **A contained worker still has its sign-in files and the network.** It can read its own
+   harness's credentials and send anything it can read to anywhere. Until loopback is closed, it
+   can also reach every service on the machine's `127.0.0.1`.
 5. **The lead is not confined by vigil either.** The gate on what the lead does with a result is
    Claude Code's own permission mode and the owner's review.
 6. **The terminal check on `answer` is a speed bump.** A determined process can fake a terminal.
 7. **The existing loopback rule remains.** Any local process can reach today's resume and start
-   routes. This design does not widen that, and section 17 asks whether to tighten it.
+   routes. Spike D showed that "any local process" includes a contained worker, so delegation
+   does widen who can reach them unless loopback is closed first (section 17).
 8. **The hub operator and the access proxy can read everything the hub holds.** That is why events
    hold no content. The session snapshot does hold snippets unless `hub.share` is tightened.
 9. **A push credential can forge events for its own machine**, which can change that machine's
@@ -661,12 +725,19 @@ repository's configuration and hooks, so:
 
 - vigil measures in the owner's repository, from fetched objects, and never checks the workspace
   out or runs a build there.
-- Every git command that must touch the workspace runs with hooks disabled and with configuration
-  overrides for the settings that execute programs.
-- A required test builds a workspace with hostile configuration, hooks, and attributes, and proves
-  that measuring and taking it execute nothing.
-
-The exact list of overrides is left to spike D and the builder. The test is not optional.
+- **vigil never runs git with the workspace's own git directory.** Overrides are not enough: with
+  every override set, a `filter.<name>.clean` program still ran on `git status`, because the
+  worker chooses the name. To check for uncommitted work, vigil points git at an empty git
+  directory of its own, with the workspace as the work tree and the owner's objects as an
+  alternate.
+- **The serving side of the fetch runs inside the sandbox.** A workspace can borrow objects from
+  another repository on the machine, and a fetch running with the owner's access copied a
+  private file into the hidden ref until the serving side was confined.
+- The environment, the overrides, and the flags that spike D tested are kept as a second layer.
+  The list is in `docs/research/spike-d-delegation.md` and was tested with git 2.56.1 only.
+- A required test builds a workspace with hostile configuration, hooks, attributes, and borrowed
+  objects, and proves that fetching, measuring, taking, and discarding execute nothing and leak
+  nothing. The test is not optional.
 
 ## 14. Deployment
 
@@ -764,6 +835,27 @@ that first needs it.
 4. **An uncontained worker may still run**, marked "uncontained", with every command waiting for the
    owner.
 
+### Decisions the spikes reopened
+
+These are for the owner. None blocks the walking skeleton, which has no delegation and no
+Antigravity adapter. Each blocks the issue named.
+
+1. **Close loopback for workers** (blocks delegation). Decision 3 above left the loopback rule
+   alone. A contained worker can reach it. Recommended: do both of the following. Give the
+   sandbox its own network namespace with a user-mode helper that does not forward to the host,
+   which covers every local service and is UNVERIFIED. And require a credential on vigil's own
+   loopback routes that act, at least while delegation is enabled.
+2. **Refuse to run uncontained** (blocks delegation). Decision 4 above allowed it. Recommended:
+   reverse it, and make bubblewrap a requirement of delegation, because an uncontained worker's
+   file access under `/tmp` never reaches the gate.
+3. **Read Antigravity's summaries database for "waiting"** (blocks only that part of the
+   Antigravity adapter). It is the one on-disk signal for a terminal session that waits, and it
+   was right in five of five waits. It also holds message text, and its schema is unpublished.
+   Recommended: allow it as an optional source, off by default, read into memory with nothing
+   written anywhere, combined with the presence lock, and falling back to `unknown`.
+4. **The look of the live view** (spike C). Three prototypes exist. Recommended: the signal
+   panel, with the strip board's "needs you" card at phone width.
+
 ## 18. Spikes
 
 Each is throwaway, runs in its own worktree, and ends with a written verdict in `docs/research/`.
@@ -777,25 +869,48 @@ Each is throwaway, runs in its own worktree, and ends with a written verdict in 
 
 Spikes B and D need `agy` signed in.
 
+All four ran on 2026-12-23. Their verdicts are `docs/research/spike-a-claude-live.md`,
+`spike-b-antigravity-observe.md`, `spike-c-view-bakeoff.md`, and `spike-d-delegation.md`, and
+this document now includes what they changed.
+
+| Spike | Verdict |
+| --- | --- |
+| A | Registry, transcripts, and meta files, read by polling. No hooks in v1. Telemetry is not a live source. File watching is silent on a Windows drive. Sleep detection changes method and still needs a real sleep |
+| B | The adapter is worth shipping in v1 from transcripts, link files, and presence locks. "Waiting" exists on disk in a database that also holds text |
+| C | Three working prototypes from one recorded window. The owner picks |
+| D | Delegation can ship in v1 with four changes: a private harness home, closed loopback, no use of the workspace's git directory, and denial handling in the runner |
+
 ## 19. UNVERIFIED, in one place
 
-1. `agy acp` forwards permission requests with enough detail (paths and commands) to judge them.
-2. Antigravity's sandbox confines a worker to a directory.
-3. An ACP-driven `agy` run writes a transcript that the observe adapter can read.
-4. Server-sent events pass the tunnel and access proxy without buffering.
-5. Suspend detection by comparing clocks works under WSL2.
-6. File watching works when a harness home is on a Windows drive under WSL2. Research polled.
-7. Claude Code's registry behaves in a real terminal as it did in headless probes.
-8. The deploy tool is in release mode for vigil on the host. The design assumes it is.
-9. The laptop's session profile resembles the desktop's. Only the desktop was measured.
-10. `agy acp` runs correctly inside a bubblewrap sandbox that hides most of the home directory.
-11. An ACP-driven `agy` run reports a conversation id that matches its transcript folder.
+Settled by the spikes, and no longer on the list: permission requests over ACP carry paths and
+commands (though not every action raises one); an ACP run writes a transcript; file watching does
+not work on a Windows drive, so adapters poll; the registry behaves in a real terminal as it did
+headless; `agy acp` runs inside bubblewrap; and the ACP session id is the transcript folder's name
+(19 of 19).
+
+Still UNVERIFIED:
+
+1. Antigravity's own sandbox confines a worker to a directory.
+2. Server-sent events pass the tunnel and access proxy without buffering.
+3. What the clocks do across a real sleep under WSL2. The owner runs `spikes/a/sleepwatch.py`.
+4. The deploy tool is in release mode for vigil on the host. The design assumes it is.
+5. The laptop's session profile resembles the desktop's. Only the desktop was measured.
+6. A person answering a worker's request at a real terminal. The spike played the owner.
+7. A network namespace with a user-mode helper keeps a worker off the host's loopback and still
+   reaches the model.
+8. A worker's sign-in refreshes correctly when its sign-in files are mounted read-only.
+9. Antigravity forwards a subagent's permission requests to the ACP client.
+10. Claude Code's `sandbox request` and `worker request` waiting reasons, background sessions,
+    auto permission mode, and workflow agents observed live.
+11. File watching for a harness home on a native Linux filesystem, which is the laptop's case.
+12. Antigravity transcripts at a second chunk, after compaction, with several tool calls in one
+    response, and with nested subagents.
+13. The result envelope resists a planted instruction. Two trials are an anecdote.
 
 ## 20. Left to the builder
 
 - Table and column names, index choices, and batch tuning.
-- The ACP client: the published Python SDK or a small client of vigil's own. Spike D recommends one.
-- The exact git overrides, subject to the required test.
+- The exact git overrides beyond spike D's tested list, subject to the required test.
 - The credential patterns in the scrubber.
 - The stall and debounce thresholds, starting from the numbers here.
 - CSS and SVG structure, after spike C picks a candidate.

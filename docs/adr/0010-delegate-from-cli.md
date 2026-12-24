@@ -1,6 +1,8 @@
 # ADR 0010: Delegation runs from the CLI, in an isolated clone
 
-Status: Accepted (2026-12-23), with the design. Details depend on spike D.
+Status: Accepted (2026-12-23), with the design. Spike D ran it end to end: the lead was woken by
+the command's exit, headless and interactive, and `CLAUDE_CODE_SESSION_ID` identifies the lead
+session (the same value inside a subagent).
 
 ## Context
 

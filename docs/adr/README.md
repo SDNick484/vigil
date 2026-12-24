@@ -23,3 +23,5 @@ means it awaits the owner.
 | [0013](0013-untrusted-results.md) | A worker's output is untrusted input | Accepted |
 | [0014](0014-antigravity-second.md) | Antigravity is the second adapter, driven over ACP as a worker | Accepted |
 | [0015](0015-containment.md) | vigil contains a worker itself, and approves no command for an uncontained one | Accepted |
+| [0016](0016-adapters-poll.md) | Adapters poll; file watching is an optimization, never a dependency | Accepted |
+| [0017](0017-private-harness-home.md) | A worker gets a private harness home, and loopback is closed before delegation ships | Proposed |

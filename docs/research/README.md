@@ -13,5 +13,9 @@ Phase 1 discovery for extending vigil to observe, and later coordinate, AI codin
 | [05-standards-protocols.md](05-standards-protocols.md) | MCP, A2A, ACP, and OpenTelemetry: what is implemented today, and two recommendations |
 | [06-prior-art.md](06-prior-art.md) | Existing tools, what already covers this, and where the gaps are |
 | [07-session-profile.md](07-session-profile.md) | Aggregate numbers from real session history on one machine, for sizing |
+| [spike-a-claude-live.md](spike-a-claude-live.md) | Spike A: which sources give live Claude Code events, how fast, and what a real terminal shows |
+| [spike-b-antigravity-observe.md](spike-b-antigravity-observe.md) | Spike B: what an Antigravity observe adapter can and cannot know from files |
+| [spike-c-view-bakeoff.md](spike-c-view-bakeoff.md) | Spike C: three live view prototypes from one recorded window |
+| [spike-d-delegation.md](spike-d-delegation.md) | Spike D: a real lead delegating to a contained Antigravity worker, and what must change |
 
-Limits that apply to all of it: one machine was sampled, only Claude Code, Antigravity CLI, and opencode were installed, and nothing was observed in a real interactive terminal session.
+Limits that apply to files 01 to 07: one machine was sampled, only Claude Code, Antigravity CLI, and opencode were installed, and nothing was observed in a real interactive terminal session. The spikes, run later the same day, did drive real terminal sessions. Their throwaway code is on the branch `claude/vigil-fleet-spikes` and is not merged.

@@ -1,7 +1,7 @@
 # ADR 0015: vigil contains a worker itself, and approves no command for an uncontained one
 
-Status: Accepted (2026-12-23), with the design. Raised by an independent review of the design. Untested until
-spike D.
+Status: Accepted (2026-12-23), with the design. Raised by an independent review of the design.
+Tested in spike D, which confirmed the approach and changed point 2. ADR 0017 holds the changes.
 
 ## Context
 
@@ -48,3 +48,12 @@ research machine. Unprivileged user namespaces are available there.
   one small binary and no daemon.
 - **A separate OS user for workers.** A real boundary, but it needs root to set up and complicates
   harness sign-in.
+
+## After spike D
+
+- `agy acp` ran inside bubblewrap in 14 runs. A test file that a worker wrote and ran under the
+  allowlist could not reach outside the sandbox.
+- **Point 2 is replaced.** The worker gets a private harness home, not the owner's (ADR 0017).
+- **Point 3 needs a limit.** An open network includes the machine's own loopback (ADR 0017).
+- **Point 4 is weaker than it reads.** An uncontained worker reads and writes under `/tmp` without
+  raising a request. Spike D recommends refusing to run uncontained. The owner decides.

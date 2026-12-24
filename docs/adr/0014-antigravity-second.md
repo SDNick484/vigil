@@ -1,7 +1,8 @@
 # ADR 0014: Antigravity is the second adapter, driven over ACP as a worker
 
 Status: Accepted (2026-12-23). The owner chose Antigravity as the first worker and approved driving
-it over ACP with the design. That part is UNVERIFIED until spike D.
+it over ACP with the design. Spikes B and D confirmed both halves with `agy` 1.6.4 and changed two
+points, noted at the end.
 
 ## Context
 
@@ -44,3 +45,17 @@ standard input and output and forwards permission requests to its client.
 - **`agy -p` with a permissive mode.** Simple, but the choice is between quiet denial and skipping
   permissions entirely.
 - **The private server.** Undocumented, and its token grants control as well as observation.
+
+## After the spikes
+
+- **Point 2.** A waiting signal does exist on disk, in the summaries database, which also holds
+  message text. The adapter still reads only transcripts, subagent link files, and presence locks.
+  Whether it may also read that database, in memory and as an optional source, is an open owner
+  decision (design section 17). A presence lock is read from `/proc/locks`. The lock file alone
+  means nothing, because it stays after the process is gone.
+- **Point 4.** No client dependency is needed. vigil's own ACP client is about 100 lines of
+  standard library code, and refuses what it does not recognize. The published SDK works, and it
+  drops fields that are not in its schema.
+- `agy acp` forwards structured permission requests (66 seen). It does not ask about reads and
+  edits inside the workspace, and it ends the turn when a request is denied.
+- Antigravity updated itself from 1.6.3 to 1.6.4 during the spikes.
