@@ -166,6 +166,14 @@ class HubClientConfig:
 
 
 @dataclass(frozen=True)
+class FleetConfig:
+    """`[fleet]`: the live view of agent runs (`vigil.fleet`)."""
+
+    enabled: bool = False
+    """Whether this machine collects content-free events from its Claude Code sessions."""
+
+
+@dataclass(frozen=True)
 class Config:
     claude_home: Path = field(default_factory=lambda: Path.home() / ".claude")
     port: int = 7787
@@ -183,6 +191,7 @@ class Config:
     """Only set (`[[machines]]`) with `mode = "hub"`."""
     hub: HubClientConfig | None = None
     """The hub to push this machine's sessions to (`[hub]`); never set with `mode = "hub"`."""
+    fleet: FleetConfig = field(default_factory=FleetConfig)
 
 
 def _table(raw: dict[str, Any], key: str) -> dict[str, Any]:
@@ -491,6 +500,15 @@ def _parse_review(raw: dict[str, Any]) -> ReviewConfig:
     return ReviewConfig(max_budget_usd=budget, model=model)
 
 
+def _parse_fleet(raw: dict[str, Any]) -> FleetConfig:
+    table = _table(raw, "fleet")
+    _check_keys(table, {"enabled"}, "fleet")
+    enabled = table.get("enabled", FleetConfig().enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError("`fleet.enabled` must be true or false")
+    return FleetConfig(enabled=enabled)
+
+
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 """A machine name as peers and push tokens use it: 1 to 63 letters, digits, `-` and `_`,
 starting with a letter or digit."""
@@ -736,6 +754,7 @@ def load_config(path: Path | None = None) -> Config:
             "hub_mode",
             "machines",
             "hub",
+            "fleet",
         },
         "",
     )
@@ -766,4 +785,5 @@ def load_config(path: Path | None = None) -> Config:
         hub_mode=_parse_hub_mode(raw),
         machines=_parse_machines(raw),
         hub=_parse_hub_client(raw, machine),
+        fleet=_parse_fleet(raw),
     )

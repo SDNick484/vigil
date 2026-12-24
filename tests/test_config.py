@@ -127,6 +127,9 @@ def test_default_flags_error_names_the_flag_and_why(tmp_path: Path) -> None:
         "[usage]\nshell_history = 'yes'",
         "[usage]\nhistory_files = [1]",
         "[usage]\nclaude_aliases = 'cc'",
+        "fleet = true",
+        "[fleet]\nenabled = 'yes'",
+        "[fleet]\nenabled = 1",
         "port = ",
     ],
 )
@@ -493,3 +496,13 @@ def test_hub_client_config_parsed(tmp_path: Path) -> None:
 def test_hub_client_refused(tmp_path: Path, text: str, where: str) -> None:
     with pytest.raises(ConfigError, match=re.escape(where)):
         load_config(write(tmp_path, text))
+
+
+def test_fleet_is_off_by_default(tmp_path: Path) -> None:
+    assert load_config(write(tmp_path, "")).fleet.enabled is False
+    assert load_config(write(tmp_path, "[fleet]\nenabled = true\n")).fleet.enabled is True
+
+
+def test_unknown_fleet_key_raises(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="unknown config key: fleet.enable"):
+        load_config(write(tmp_path, "[fleet]\nenable = true\n"))

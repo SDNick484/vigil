@@ -269,27 +269,28 @@ def runs_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> li
         "ORDER BY started_at, machine, run",
         (to_db(end), to_db(start)),
     )
-    return [
-        RunRow(
-            machine=row["machine"],
-            run=row["run"],
-            session=row["session"],
-            parent_run=row["parent_run"],
-            harness=row["harness"],
-            label=row["label"],
-            kind=row["kind"],
-            depth=row["depth"],
-            model=row["model"],
-            started_at=_time(row["started_at"]),
-            ended_at=from_db(row["ended_at"]),
-            last_event_at=_time(row["last_event_at"]),
-            state=row["state"],
-            waiting_on=row["waiting_on"],
-            state_source=row["state_source"],
-            state_at=_time(row["state_at"] or row["started_at"]),
-        )
-        for row in rows
-    ]
+    return [_run_row(row) for row in rows]
+
+
+def live_states(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
+    """The main runs of `harness` on `machine` whose last recorded state is not `idle`. A run with
+    no state event is left out."""
+    rows = conn.execute(
+        "SELECT * FROM runs WHERE machine = ? AND harness = ? AND run = session "
+        "AND state != 'idle' AND state_at != '' ORDER BY run",
+        (machine, harness),
+    )
+    return [_run_row(row) for row in rows]
+
+
+def run_state(conn: sqlite3.Connection, machine: str, harness: str, session: str) -> RunRow | None:
+    """The main run of `session`, or None when no state event of it is stored."""
+    row = conn.execute(
+        "SELECT * FROM runs WHERE machine = ? AND run = ? AND harness = ? AND run = session "
+        "AND state_at != ''",
+        (machine, session, harness),
+    ).fetchone()
+    return None if row is None else _run_row(row)
 
 
 def state_changes(conn: sqlite3.Connection, start: datetime, end: datetime) -> list[StateChange]:
@@ -326,3 +327,24 @@ def state_changes(conn: sqlite3.Connection, start: datetime, end: datetime) -> l
 def _time(value: str) -> datetime:
     """Decode a timestamp column that is never NULL."""
     return datetime.fromisoformat(value)
+
+
+def _run_row(row: sqlite3.Row) -> RunRow:
+    return RunRow(
+        machine=row["machine"],
+        run=row["run"],
+        session=row["session"],
+        parent_run=row["parent_run"],
+        harness=row["harness"],
+        label=row["label"],
+        kind=row["kind"],
+        depth=row["depth"],
+        model=row["model"],
+        started_at=_time(row["started_at"]),
+        ended_at=from_db(row["ended_at"]),
+        last_event_at=_time(row["last_event_at"]),
+        state=row["state"],
+        waiting_on=row["waiting_on"],
+        state_source=row["state_source"],
+        state_at=_time(row["state_at"] or row["started_at"]),
+    )

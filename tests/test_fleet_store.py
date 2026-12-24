@@ -19,7 +19,9 @@ from vigil.fleet.store import (
     get_source,
     ingest,
     last_seq,
+    live_states,
     open_store,
+    run_state,
     runs_between,
     set_cursor,
     set_source,
@@ -228,3 +230,58 @@ def test_state_changes_include_the_last_one_before_the_window(
         ("requires_action", "permission"),
     ]
     assert changes[0] == StateChange("desk", "s1", T0, "running", None, "registry")
+
+
+def test_live_states_are_the_main_runs_not_known_to_be_idle(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    append(
+        fleet_db,
+        [
+            state_event("s1", T0, "running"),
+            state_event("s2", T0, "requires_action", waiting_on="question"),
+            state_event("s3", T0, "unknown", source="inferred"),
+            state_event("s4", T0, "running"),
+            state_event("s4", T0 + minutes(1), "idle"),
+            state_event("s5", T0, "running", machine="laptop"),
+            make_event(record="no state yet", run="s6", session="s6"),
+            make_event(
+                name="session.state_changed",
+                attrs={"vigil.state": "running"},
+                run="a1",
+                session="s1",
+                parent_run="s1",
+            ),
+        ],
+    )
+    rows = live_states(fleet_db, "desk", "claude-code")
+    assert [(row.run, row.state, row.waiting_on, row.state_at) for row in rows] == [
+        ("s1", "running", None, T0),
+        ("s2", "requires_action", "question", T0),
+        ("s3", "unknown", None, T0),
+    ]
+    assert live_states(fleet_db, "desk", "another-harness") == []
+
+
+def test_run_state_is_the_recorded_state_of_a_main_run(fleet_db: sqlite3.Connection) -> None:
+    append(
+        fleet_db,
+        [
+            state_event("s1", T0, "idle", source="inferred"),
+            make_event(record="no state yet", run="s2", session="s2"),
+            make_event(
+                name="session.state_changed",
+                attrs={"vigil.state": "running"},
+                run="a1",
+                session="s1",
+                parent_run="s1",
+            ),
+        ],
+    )
+    row = run_state(fleet_db, "desk", "claude-code", "s1")
+    assert row is not None and (row.state, row.state_at) == ("idle", T0)
+    assert run_state(fleet_db, "desk", "claude-code", "s2") is None  # no state has arrived
+    assert run_state(fleet_db, "desk", "claude-code", "a1") is None
+    assert run_state(fleet_db, "desk", "claude-code", "s9") is None
+    assert run_state(fleet_db, "laptop", "claude-code", "s1") is None
+    assert run_state(fleet_db, "desk", "another-harness", "s1") is None
