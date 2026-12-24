@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from vigil.delegate.gitsafe import Confinement
 from vigil.delegate.workspace import Delegation, Delegations, Work
 from vigil.fleet.audit import AuditLog
 from vigil.fleet.store import open_store
@@ -100,8 +101,14 @@ class Desk:
         made = self.delegations.create(self.owner, revision, allowed=[self.owner])
         return made, self.delegations.path(made.id)
 
-    def fetch(self, made: Delegation) -> Work:
-        return self.delegations.fetch(made.id, UnconfinedForTests())
+    def fetch(self, made: Delegation, confinement: Confinement | None = None) -> Work:
+        return self.delegations.fetch(
+            made.id,
+            confinement or UnconfinedForTests(),
+            audit=self.audit,
+            actor="cli",
+            policy="p",
+        )
 
     def take(self, made: Delegation) -> str:
         return self.delegations.take(made.id, audit=self.audit, actor="cli", policy="p")

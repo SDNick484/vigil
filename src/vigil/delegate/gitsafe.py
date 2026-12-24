@@ -247,6 +247,15 @@ _FETCH = (
 )
 
 
+def confined(confinement: Confinement | None) -> Confinement:
+    """The confinement, or `UnconfinedError` when there is none."""
+    if confinement is None:
+        raise UnconfinedError(
+            "vigil fetches from a workspace only with the serving side of the fetch confined"
+        )
+    return confinement
+
+
 def _refuse_borrowing(workspace_fd: int) -> None:
     """Raise `GitError` when the workspace's git directory leads out of itself: when it is not a
     folder, holds a link or anything else but folders and plain files, or names another object store
@@ -296,10 +305,7 @@ def fetch(
     `workspace_fd` is the workspace, open, and `workspace` its path. Raises `UnconfinedError`
     without a confinement, before it does anything, and `GitError`, after which there is no
     `ref`."""
-    if confinement is None:
-        raise UnconfinedError(
-            "vigil fetches from a workspace only with the serving side of the fetch confined"
-        )
+    confinement = confined(confinement)
     # Git can refuse the branch and still exit with 0, and then an older ref must not pass for it.
     delete_ref(repo, ref)
     _refuse_borrowing(workspace_fd)

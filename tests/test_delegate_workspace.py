@@ -190,8 +190,64 @@ def test_uncommitted_work_is_seen(desk: Desk, change: str) -> None:
 def test_a_fetch_without_a_confinement_is_refused(desk: Desk) -> None:
     made, _ = desk.create()
     with pytest.raises(UnconfinedError):
-        desk.delegations.fetch(made.id, None)
+        desk.delegations.fetch(made.id, None, audit=desk.audit, actor="cli", policy="p")
     assert made.ref not in desk.refs()
+    assert rows(desk) == [("delegate-fetch", "cli", "refused", {"delegation": made.id})]
+
+
+def test_a_fetch_that_cannot_be_recorded_brings_nothing_in(desk: Desk) -> None:
+    made, ws = desk.create()
+    desk.commit(ws, {"a.txt": "two\n"})
+    refs, objects = desk.refs(), desk.objects()
+    served: list[Path] = []
+
+    class Notes(UnconfinedForTests):
+        def wrap(self, argv: Sequence[str], workspace: Path, workspace_fd: int) -> Sequence[str]:
+            served.append(workspace)
+            return argv
+
+    with pytest.raises(AuditError):
+        desk.delegations.fetch(made.id, Notes(), audit=broken_audit(), actor="cli", policy="p")
+    assert (desk.refs(), desk.objects(), served) == (refs, objects, [])
+    assert desk.delegations.get(made.id).head is None
+
+
+def test_the_row_of_a_fetch_is_there_before_it_starts(desk: Desk) -> None:
+    made, _ = desk.create()
+    allowed = ("delegate-fetch", "cli", "allowed", {"delegation": made.id})
+    seen: list[Any] = []
+
+    class Looks(UnconfinedForTests):
+        def wrap(self, argv: Sequence[str], workspace: Path, workspace_fd: int) -> Sequence[str]:
+            seen.extend(rows(desk))
+            return argv
+
+    desk.fetch(made, Looks())
+    assert seen == rows(desk) == [allowed]
+
+
+def test_a_fetch_that_fails_leaves_a_second_row(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made, ws = desk.create()
+    ids: dict[str, str] = {"delegation": made.id}
+
+    def fail(*args: object) -> None:
+        raise gitsafe.GitError("no")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(gitsafe, "measure", fail)
+        with pytest.raises(DelegationError, match="no"):
+            desk.fetch(made)
+    (ws / ".git" / "link").symlink_to("/")
+    with pytest.raises(DelegationError, match="holds a link"):
+        desk.fetch(made)
+    assert rows(desk) == [
+        ("delegate-fetch", "cli", "allowed", ids),
+        ("delegate-fetch", "cli", "failed", ids | {"commit": made.base}),
+        ("delegate-fetch", "cli", "allowed", ids),
+        ("delegate-fetch", "cli", "failed", ids),
+    ]
 
 
 def test_the_confinement_gets_the_command_and_the_open_workspace(desk: Desk) -> None:
@@ -205,7 +261,7 @@ def test_the_confinement_gets_the_command_and_the_open_workspace(desk: Desk) -> 
             script = f'test -d /proc/self/fd/{workspace_fd}/.git && exec "$@"'
             return ["sh", "-c", script, "it's quoted", *argv]
 
-    assert desk.delegations.fetch(made.id, Notes()).head == made.base
+    assert desk.fetch(made, Notes()).head == made.base
     [(argv, path, inode)] = seen
     assert (Path(argv[0]).name, argv[-1]) == ("git", "upload-pack")
     assert (path, inode) == (ws, ws.stat().st_ino)
@@ -273,7 +329,7 @@ def test_a_workspace_that_never_ends_is_given_up(
             return ["sh", "-c", "sleep 60"]
 
     with pytest.raises(DelegationError, match="more than 1 seconds"):
-        desk.delegations.fetch(made.id, Hangs())
+        desk.fetch(made, Hangs())
     os.mkfifo(ws / ".gitignore")
     with pytest.raises(DelegationError, match="more than 1 seconds"):
         desk.fetch(made)
@@ -316,8 +372,10 @@ def test_take_makes_one_branch_and_discard_leaves_it(desk: Desk) -> None:
     target = {"delegation": made.id, "project": "owner"}
     assert rows(desk) == [
         ("delegate-take", "cli", "refused", target),
+        ("delegate-fetch", "cli", "allowed", {"delegation": made.id}),
         ("delegate-take", "cli", "allowed", target),
         ("delegate-take", "cli", "refused", target),
+        ("delegate-fetch", "cli", "refused", {"delegation": made.id}),
         ("delegate-discard", "cli", "allowed", target),
         ("delegate-discard", "cli", "refused", target),
     ]
@@ -509,8 +567,9 @@ def test_a_workspace_replaced_during_the_fetch(desk: Desk) -> None:
             return argv
 
     with pytest.raises(DelegationError, match="replaced while"):
-        desk.delegations.fetch(made.id, Swaps())
+        desk.fetch(made, Swaps())
     assert made.ref not in desk.refs()
+    assert [row[2] for row in rows(desk)] == ["allowed", "failed"]
 
 
 def test_uncommitted_work_is_looked_for_in_the_open_folder(desk: Desk) -> None:

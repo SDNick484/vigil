@@ -4,6 +4,7 @@ marker when it runs. vigil fetches, measures, takes, and discards, and no marker
 `test_plain_git_runs_it` is the test of the test: for each planted program, plain git in the same
 workspace does write its marker."""
 
+import contextlib
 import os
 import shlex
 from collections.abc import Callable, Sequence
@@ -14,6 +15,7 @@ import pytest
 
 from tests.delegation import Desk, UnconfinedForTests
 from vigil.delegate.workspace import Delegation, DelegationError
+from vigil.fleet.store import open_store
 
 HOOKS = (
     "applypatch-msg pre-applypatch post-applypatch pre-commit pre-merge-commit prepare-commit-msg "
@@ -294,6 +296,11 @@ def private(desk: Desk, tmp_path: Path) -> Path:
     return desk.repository(tmp_path.resolve() / "private", {"p.txt": "PRIVATE\n"})
 
 
+def outcomes(desk: Desk) -> list[str]:
+    with contextlib.closing(open_store(desk.data / "fleet.db")) as conn:
+        return [row["outcome"] for row in conn.execute("SELECT outcome FROM audit ORDER BY seq")]
+
+
 def _alternates(ws: Path, private: Path) -> None:
     info = ws / ".git" / "objects" / "info"
     info.mkdir(exist_ok=True)
@@ -354,6 +361,7 @@ def test_borrowed_objects_are_refused(desk: Desk, private: Path, borrow: Borrow)
         desk.fetch(made)
     assert blob not in desk.objects()
     assert made.ref not in desk.refs()
+    assert outcomes(desk) == ["allowed", "failed"]
 
     # Plain git does copy it.
     desk.git("fetch", "-q", str(ws), f"+refs/heads/{made.branch}:refs/x")
@@ -373,8 +381,9 @@ def test_borrowing_that_starts_after_the_check_leaves_no_ref(desk: Desk, private
             return argv
 
     with pytest.raises(DelegationError, match="no longer holds the commit"):
-        desk.delegations.fetch(made.id, Late())
+        desk.fetch(made, Late())
     assert made.ref not in desk.refs()
+    assert outcomes(desk) == ["allowed", "failed"]
 
 
 def test_a_confinement_that_hides_the_other_repository_stops_it(desk: Desk, private: Path) -> None:
@@ -390,6 +399,6 @@ def test_a_confinement_that_hides_the_other_repository_stops_it(desk: Desk, priv
             return argv
 
     with pytest.raises(DelegationError):
-        desk.delegations.fetch(made.id, Hides())
+        desk.fetch(made, Hides())
     assert secret not in desk.objects()
     assert made.ref not in desk.refs()

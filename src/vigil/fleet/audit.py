@@ -55,6 +55,7 @@ ActionName = Literal[
     "review",
     "apply",
     "always-use",
+    "delegate-fetch",
     "delegate-take",
     "delegate-discard",
 ]

@@ -169,13 +169,31 @@ class Delegations:
                 found.append(self.get(ident))
         return found
 
-    def fetch(self, ident: str, confinement: Confinement | None) -> Work:
-        """Copy the worker's commits to the hidden ref and measure them. Raises
-        `vigil.delegate.gitsafe.UnconfinedError` without a confinement."""
-        with self._opened(ident) as (found, folder_fd):
+    def fetch(
+        self,
+        ident: str,
+        confinement: Confinement | None,
+        *,
+        audit: AuditLog,
+        actor: str,
+        policy: str,
+    ) -> Work:
+        """Copy the worker's commits to the hidden ref and measure them.
+
+        The audit row comes first: this is when something a worker made enters the owner's
+        repository. Raises `vigil.fleet.audit.AuditError`, with nothing done, when it cannot be
+        written, and `vigil.delegate.gitsafe.UnconfinedError` without a confinement."""
+        with (
+            self._opened(ident) as (found, folder_fd),
+            audit.action(
+                "delegate-fetch", actor=actor, policy=policy, targets={"delegation": found.id}
+            ) as action,
+        ):
             if found.state != "open":
                 raise DelegationError(f"{ident} is {found.state} already")
+            confinement = gitsafe.confined(confinement)
             with _workspace(found, folder_fd) as workspace_fd:
+                action.allow()
                 head = _git(
                     gitsafe.fetch,
                     found.repo,
@@ -186,6 +204,8 @@ class Delegations:
                     found.base,
                     confinement,
                 )
+                # For the second row, when what follows fails.
+                action.targets["commit"] = head
                 _save(dataclasses.replace(found, head=head), folder_fd)
                 scratch = self._workspace_path(ident).parent
                 return Work(
