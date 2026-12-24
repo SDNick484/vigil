@@ -602,17 +602,39 @@ def custom(name: str) -> str:
         ("C:\\Users\\person", custom("C:\\Users\\person")),
     ],
 )
-def test_an_agent_type_and_a_tool_name_become_safe_labels(
-    tmp_path: Path, name: str, label: str
-) -> None:
-    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
-    (tool,) = parse(source, "tool.started")
+def test_an_agent_type_becomes_a_safe_label(tmp_path: Path, name: str, label: str) -> None:
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1")])
     agent_source = replace(source, kind="subagent", run="ab12", label=name)
     (agent,) = parse(agent_source, "agent.started")
-    assert tool.attrs["gen_ai.tool.name"] == label
     assert agent.attrs["gen_ai.agent.name"] == label
-    for event in (tool, agent):
-        assert parse_event(to_wire(event), "desk") == event
+    assert parse_event(to_wire(agent), "desk") == agent
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Code Reviewer",
+        "run the deploy script now",
+        "R\u00e9viseur",
+        "\u30ec\u30d3\u30e5\u30fc",
+        "?! ...",
+        "..",
+        "b" * 121,
+        "/home/user/secret.txt",
+        "rm -rf /home/user",
+        "C:\\Users\\person",
+    ],
+)
+def test_a_tool_name_that_is_not_an_id_is_hashed(tmp_path: Path, name: str) -> None:
+    source = handmade_source(tmp_path, lines=[assistant_record(uuid="u1", tool_use=("t1", name))])
+    events = parse_source(source, 0, machine="desk").events
+    (tool,) = [e for e in events if e.name == "tool.started"]
+    assert tool.attrs["gen_ai.tool.name"] == custom(name)
+    assert parse_event(to_wire(tool), "desk") == tool
+    if name == "run the deploy script now":
+        for event in events:
+            # Whole words: every event's source is "transcript".
+            assert not re.search(r"\b(deploy|script)\b", json.dumps(to_wire(event)))
 
 
 @pytest.mark.parametrize("name", ["\u200bmcp__{}__do_thing", "(mcp__{}__do_thing)", "x mcp__{}"])

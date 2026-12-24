@@ -775,10 +775,11 @@ is the same with the live view on or off. A project name that holds an invisible
 character (a text direction mark, for example) is left out.
 
 An agent or tool name is sent as it is when it is a plain identifier (ASCII letters, digits, `_`,
-`.`, `:`, and `-`). Any other name is cut to its ASCII letters and digits, joined by `-`, at most 40
-characters: "Code Reviewer" shows as `Code-Reviewer`. So the letters and digits of a custom agent's
-name leave the machine. A name with no such letter or digit, or with a `/` or `\` in it, is sent as
-`custom-` and 8 hex digits of its hash. MCP tool names are always hashed.
+`.`, `:`, and `-`). Any other agent name is cut to its ASCII letters and digits, joined by `-`, at
+most 40 characters: "Code Reviewer" shows as `Code-Reviewer`. So the letters and digits of a custom
+agent's name leave the machine. An agent name with no such letter or digit, or with a `/` or `\` in
+it, is sent as `custom-` and 8 hex digits of its hash. A tool name that is not a plain identifier is
+always sent that way, and MCP tool names are always hashed.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
 

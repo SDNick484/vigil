@@ -239,9 +239,10 @@ def _digest(name: str) -> str:
 
 
 def _label(name: str | None) -> str | None:
-    """The label of an agent type or a tool name: `name` when it is an identifier. Anything else
-    is cut to its ASCII letters and digits, joined by `-`, or is `custom-<hash>` when it has none
-    or holds a path separator, so that no part of a path is sent. None when there is no name."""
+    """The label of an agent type, which the owner writes in an agent definition: `name` when it
+    is an identifier. Anything else is cut to its ASCII letters and digits, joined by `-`, or is
+    `custom-<hash>` when it has none or holds a path separator, so that no part of a path is sent.
+    None when there is no name."""
     if not name:
         return None
     if _IDENT.accepts(name):
@@ -254,13 +255,16 @@ def _label(name: str | None) -> str | None:
 
 
 def _tool_name(name: str) -> str | None:
-    """An MCP tool's name holds its server's name, so it is sent as a hash. So is a name that is
-    not an identifier and has an MCP name anywhere in it: a slug would spell the server out."""
+    """The label of a tool. An MCP tool's name holds its server's name, so it is sent as a hash.
+    Claude Code's own names are identifiers, so any other name that is not one is text a model
+    made up, and is never sent: it becomes `custom-<hash>`. None when there is no name."""
     stripped = name.strip()
     lowered = stripped.lower()
     if lowered.startswith("mcp__") or ("mcp__" in lowered and not _IDENT.accepts(name)):
         return "mcp__" + _digest(stripped)
-    return _label(name)
+    if not name:
+        return None
+    return name if _IDENT.accepts(name) else f"custom-{_digest(name)}"
 
 
 def _lines(handle: IO[bytes], offset: int) -> Iterator[tuple[int, int, _Record | None]]:
