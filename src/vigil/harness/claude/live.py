@@ -20,6 +20,8 @@ from vigil.harness.claude.events import HARNESS
 _FILE = re.compile(r"([0-9]+)\.json")
 """A registry file. Others beside it (such as `.key` files) are never opened."""
 _PROC_START = re.compile(r"[0-9]{1,20}")
+_MAX_BYTES = 2**20
+"""The most a registry file may hold; a real one is well under this."""
 _RETRY_AFTER = 0.05
 """Seconds before an unreadable file is read once more: it is read while being written."""
 _STATES = {
@@ -51,13 +53,14 @@ class LiveRun:
 def process_alive(pid: int, proc_start: int | None) -> bool:
     """True when process `pid` exists and, if `proc_start` is given, started then. The start time
     tells it apart from a later process with the same pid."""
-    process = Path("/proc") / str(pid)
-    if proc_start is None:
-        return process.exists()
     try:
-        stat = (process / "stat").read_bytes()
-    except OSError:
+        stat = (Path("/proc") / str(pid) / "stat").read_bytes()
+    except FileNotFoundError, ProcessLookupError:
         return False
+    except OSError:
+        return True  # A failure to look is not "gone".
+    if proc_start is None:
+        return True
     # Field 2 is the command in parentheses and may hold spaces, so count from after it:
     # field 22 is the 20th of what follows.
     fields = stat.rpartition(b")")[2].split()
@@ -73,7 +76,10 @@ def _load(path: Path) -> tuple[dict[str, Any], float] | None:
             return None
         with path.open("rb") as handle:
             modified = os.fstat(handle.fileno()).st_mtime
-            data = json.loads(handle.read())
+            content = handle.read(_MAX_BYTES + 1)
+        if len(content) > _MAX_BYTES:
+            return None
+        data = json.loads(content)
     except OSError, ValueError, RecursionError:
         return None
     if not isinstance(data, dict) or "sessionId" not in data:
@@ -97,7 +103,10 @@ def _updated_at(value: object, modified: float) -> datetime:
             return datetime.fromtimestamp(value / 1000, UTC)
         except ValueError, OverflowError, OSError:
             pass
-    return datetime.fromtimestamp(modified, UTC)
+    try:
+        return datetime.fromtimestamp(modified, UTC)
+    except ValueError, OverflowError, OSError:
+        return datetime.now(UTC)
 
 
 def _run(pid: int, data: Mapping[str, object], modified: float) -> LiveRun | None:
@@ -108,12 +117,14 @@ def _run(pid: int, data: Mapping[str, object], modified: float) -> LiveRun | Non
     status = data.get("status")
     waiting = data.get("waitingFor")
     version = data.get("version")
+    state = _STATES.get(status, "unknown") if isinstance(status, str) else "unknown"
+    waiting_on = None
+    if state == "requires_action" and waiting is not None:
+        waiting_on = _WAITING_ON.get(waiting, "other") if isinstance(waiting, str) else "other"
     return LiveRun(
         session=session,
-        state=_STATES.get(status, "unknown") if isinstance(status, str) else "unknown",
-        waiting_on=None
-        if waiting is None
-        else (_WAITING_ON.get(waiting, "other") if isinstance(waiting, str) else "other"),
+        state=state,
+        waiting_on=waiting_on,
         at=_updated_at(data.get("statusUpdatedAt"), modified),
         version=version if isinstance(version, str) and VERSION.fullmatch(version) else None,
         pid=pid,
@@ -206,7 +217,9 @@ def state_events(
     argument is the time of this probe. It stamps what is inferred (a session that is gone is idle,
     and after a failed probe, where `now` is None, a session is unknown), and a change whose own
     time is not later than the recorded one, so that a session can recover from an inferred state:
-    an event keyed on the old time could have an id the store already holds."""
+    an event keyed on the old time could have an id the store already holds. No event is stamped
+    later than `at`: the store takes only a later state, so a time ahead of this clock would
+    block every change until then."""
     before = before or {}
 
     def inferred(run: LiveRun, state: str) -> Event:
@@ -227,7 +240,7 @@ def state_events(
         old = before.get(session)
         if old is not None and (old.state, old.waiting_on) == (run.state, run.waiting_on):
             continue
-        stamp = at if old is not None and run.at <= old.at else run.at
+        stamp = at if run.at > at or (old is not None and run.at <= old.at) else run.at
         events.append(
             _state_event(
                 run,

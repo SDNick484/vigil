@@ -6,12 +6,14 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from tests.conftest import T0, freeze_tree
 from vigil.fleet.events import event_id, parse_event, to_wire
 from vigil.fleet.store import append, runs_between
+from vigil.harness.claude import live
 from vigil.harness.claude.live import (
     LiveRun,
     advance,
@@ -313,7 +315,7 @@ def test_only_changes_emit_events() -> None:
     moved = {"s1": LiveRun("s1", "running", None, T0 + timedelta(seconds=1), None)}
     assert state_events(a, moved, machine="desk", at=T0) == []
     b = {"s1": LiveRun("s1", "requires_action", "question", T0 + timedelta(seconds=1), None)}
-    (event,) = state_events(a, b, machine="desk", at=T0)
+    (event,) = state_events(a, b, machine="desk", at=T0 + timedelta(seconds=2))
     assert event.attrs == {"vigil.state": "requires_action", "vigil.waiting_on": "question"}
     assert event.id == state_events(a, b, machine="desk", at=T0 + timedelta(hours=1))[0].id
 
@@ -480,3 +482,82 @@ def test_a_gone_session_is_not_carried_over_a_torn_file(claude_home: Path) -> No
     (claude_home / "sessions" / "101.json").write_text("{")
     for order in (recorded, dict(reversed(recorded.items()))):
         assert list(read(claude_home, previous=order)) == ["s2"]
+
+
+@pytest.mark.parametrize(
+    "ahead", [datetime(2600, 1, 1, tzinfo=UTC) - T0, timedelta(seconds=5)], ids=["far", "seconds"]
+)
+def test_a_time_in_the_future_does_not_freeze_the_state(
+    fleet_db: sqlite3.Connection, claude_home: Path, ahead: timedelta
+) -> None:
+    updated = int((T0 + ahead).timestamp() * 1000)
+    recorded: dict[str, LiveRun] = {}
+    states = []
+
+    def probe(seconds: int, now: dict[str, LiveRun] | None) -> None:
+        nonlocal recorded
+        at = T0 + timedelta(seconds=seconds)
+        events = state_events(recorded, now, machine="desk", at=at)
+        assert [event.observed_at for event in events] == [at]
+        assert append(fleet_db, events) == 1
+        recorded = advance(recorded, now, events, at=at)
+        (row,) = runs_between(fleet_db, T0, at)
+        states.append(row.state)
+
+    for seconds, status in enumerate(("busy", "idle")):
+        write_registry(claude_home, pid=101, sessionId="s1", status=status, statusUpdatedAt=updated)
+        probe(seconds, read(claude_home))
+    probe(2, None)
+    probe(3, {})
+    assert states == ["running", "idle", "unknown", "idle"]
+
+
+def test_a_modification_time_that_cannot_be_represented_is_now(
+    claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_registry(claude_home, pid=101, sessionId="s1")
+    fake = SimpleNamespace(listdir=os.listdir, fstat=lambda fd: SimpleNamespace(st_mtime=1e20))
+    monkeypatch.setattr(live, "os", fake)
+    started = datetime.now(UTC)
+    assert started <= read(claude_home)["s1"].at <= datetime.now(UTC)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (PermissionError, True),
+        (OSError, True),
+        (FileNotFoundError, False),
+        (ProcessLookupError, False),
+    ],
+)
+@pytest.mark.parametrize("proc_start", [None, 1])
+def test_only_a_missing_process_is_dead(
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[OSError],
+    expected: bool,
+    proc_start: int | None,
+) -> None:
+    def refuse(path: Path) -> bytes:
+        raise error
+
+    monkeypatch.setattr(Path, "read_bytes", refuse)
+    assert process_alive(101, proc_start) is expected
+
+
+def test_a_file_over_a_mebibyte_cannot_be_parsed(claude_home: Path) -> None:
+    path = write_registry(claude_home, pid=101, sessionId="s1")
+    text = path.read_text()
+    path.write_text(text + " " * (2**20 - len(text)))
+    good = read(claude_home)
+    assert list(good) == ["s1"]
+    path.write_text(text + " " * (2**20 - len(text) + 1))
+    assert read(claude_home) == {}
+    assert read(claude_home, previous=good) == good
+
+
+def test_a_leftover_reason_is_dropped_unless_waiting(claude_home: Path) -> None:
+    write_registry(
+        claude_home, pid=101, sessionId="s1", status="busy", waitingFor="permission prompt"
+    )
+    assert read(claude_home)["s1"].waiting_on is None
