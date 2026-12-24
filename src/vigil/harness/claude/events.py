@@ -16,6 +16,7 @@ transcript moves to another one when its session enters a worktree, and is then 
 import hashlib
 import json
 import os
+import re
 import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
@@ -83,6 +84,8 @@ _TOKEN_ATTRS = {
 }
 _SHARED_NAMES = frozenset({"usage.recorded", "tool.started", "tool.finished"})
 """Events whose id does not depend on the file they were read from (forks copy their records)."""
+_SLUG_LEN = 40
+_NOT_SLUG = re.compile(r"[^A-Za-z0-9]+")
 _AGENT_FILES = (("agent-*.jsonl", "subagent"), ("workflows/wf_*/agent-*.jsonl", "workflow"))
 _IDENT = Ident()
 
@@ -231,12 +234,33 @@ def tool_kind(name: str) -> str:
     return _KIND_OF_TOOL.get(name, "other")
 
 
-def _tool_name(name: str) -> str:
-    """An MCP tool's name holds its server's name, so it is sent as a hash."""
+def _digest(name: str) -> str:
+    return hashlib.sha256(_utf8(name).encode()).hexdigest()[:8]
+
+
+def _label(name: str | None) -> str | None:
+    """The label of an agent type or a tool name: `name` when it is an identifier. Anything else
+    is cut to its ASCII letters and digits, joined by `-`, or is `custom-<hash>` when it has none
+    or holds a path separator, so that no part of a path is sent. None when there is no name."""
+    if not name:
+        return None
+    if _IDENT.accepts(name):
+        return name
+    if "/" not in name and "\\" not in name:
+        slug = _NOT_SLUG.sub("-", name).strip("-")[:_SLUG_LEN].rstrip("-")
+        if slug:
+            return slug
+    return f"custom-{_digest(name)}"
+
+
+def _tool_name(name: str) -> str | None:
+    """An MCP tool's name holds its server's name, so it is sent as a hash. So is a name that is
+    not an identifier and has an MCP name anywhere in it: a slug would spell the server out."""
     stripped = name.strip()
-    if stripped.lower().startswith("mcp__"):
-        return "mcp__" + hashlib.sha256(_utf8(stripped).encode()).hexdigest()[:8]
-    return name
+    lowered = stripped.lower()
+    if lowered.startswith("mcp__") or ("mcp__" in lowered and not _IDENT.accepts(name)):
+        return "mcp__" + _digest(stripped)
+    return _label(name)
 
 
 def _lines(handle: IO[bytes], offset: int) -> Iterator[tuple[int, int, _Record | None]]:
@@ -306,7 +330,7 @@ def _session_fact(cwd: str | None) -> _Fact:
 
 def _agent_fact(source: SourceFile) -> _Fact:
     attrs: dict[str, object] = {
-        "gen_ai.agent.name": source.label,
+        "gen_ai.agent.name": _label(source.label),
         "gen_ai.request.model": source.model,
         "vigil.agent.depth": source.depth,
         "vigil.run.kind": source.kind,

@@ -21,6 +21,7 @@ All notable changes to this project are recorded here, in the style of
 - `vigil serve` ends open streams when it stops, so an open live page does not hold up a restart.
 - A failed, slow, or unreadable look at the live sessions gives every session the status `unknown`, never `idle`, and the sessions page counts unknown sessions apart from idle ones. Machines send `unknown` to a hub, so upgrade the hub first (a hub of 0.2.0 or later already accepts it).
 - What a live session is waiting for is read from `waitingFor` in Claude Code's registry file, so a menu you opened no longer shows as waiting on you.
+- Fleet events: an agent type or tool name that is not a plain identifier is labeled with its ASCII letters and digits, or `custom-<hash>` when it has none or holds a path separator, instead of having no label.
 
 ## [0.2.0] - 2026-12-21
 
