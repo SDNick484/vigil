@@ -19,6 +19,7 @@ All notable changes to this project are recorded here, in the style of
 - `fleet.db` stays small: event detail expires after 30 days on a hub and 45 days on a machine, a rollup of each finished run stays, a hub limits what one machine may store (`hub_mode.max_events_mb`, default 100), `vigil doctor` reports sizes and unsent events, and `GET /api/v1/lanes?end=` answers for older windows (fleet migration 0002).
 - The `observe` scope, which opens the pages, the API, and the live stream and can change nothing; an optional `name` for each `[[server.tokens]]` entry; and an audit log of every control action, chained by hash, copied to the hub with the live view on, and checked by `vigil audit verify`. An action that cannot be recorded is refused.
 - The workspaces of delegations (`vigil.delegate`), which nothing uses yet: a fresh copy of an allowed repository for a worker, and fetching, measuring, taking, and discarding its work without running a program the worker left there.
+- The treemap of a repository (`vigil.touches.layout`) and the list of its files (`vigil.touches.repository`), which git makes without reading the programs that the repository's configuration names. Nothing uses them yet (#147).
 
 ### Changed
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
