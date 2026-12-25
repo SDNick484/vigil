@@ -116,5 +116,7 @@
   {"group": "anything unsure is skipped", "command": "cat a.ts && cat b.ts &", "stdout": null, "expected": []},
   {"group": "anything unsure is skipped", "command": "cd src & cat a.ts", "stdout": null, "expected": [["read", "a.ts", 1, null]]},
   {"group": "anything unsure is skipped", "command": "cd src && make & cd lib; cat a.ts", "stdout": null, "expected": [["read", "lib/a.ts", 1, null]]},
-  {"group": "reads", "command": "sed -n '9,+0p' a.ts", "stdout": null, "expected": [["read", "a.ts", 9, 9]]}
+  {"group": "reads", "command": "sed -n '9,+0p' a.ts", "stdout": null, "expected": [["read", "a.ts", 9, 9]]},
+  {"group": "searches", "command": "rg -n x a.ts", "stdout": "0:x\n", "expected": [["search", "a.ts", null, null]]},
+  {"group": "searches", "command": "rg -n x", "stdout": "a.ts:0:x\na.ts:3:x\n", "expected": [["search", "a.ts", 3, 3]]}
 ]
