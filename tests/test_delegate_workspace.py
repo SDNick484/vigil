@@ -5,6 +5,7 @@ are refused, and what is written first in the audit log."""
 import contextlib
 import json
 import os
+import re
 import resource
 import shutil
 from collections.abc import Sequence
@@ -273,10 +274,18 @@ def test_no_code_makes_the_confinement_of_the_tests() -> None:
 
 
 def test_only_gitsafe_starts_a_program_and_nothing_uses_the_package_yet() -> None:
+    """But for the map, which lists a repository's files with it and can do nothing else."""
     package = SRC / "delegate"
+    the_map = SRC / "touches" / "repository.py"
     for path in SRC.rglob("*.py"):
         text = path.read_text()
-        if package not in path.parents:
+        if path == the_map:
+            assert re.findall(r"^[ \t]*(?:from|import) .*delegate.*$", text, re.MULTILINE) == [
+                "from vigil.delegate import gitsafe"
+            ]
+            used = set(re.findall(r"\bgitsafe\.(\w+)", text))
+            assert used == {"listing", "worktrees", "GitError"}
+        elif package not in path.parents:
             assert "vigil.delegate" not in text, path
         elif path.name != "gitsafe.py":
             assert "subprocess" not in text and "os.system" not in text, path

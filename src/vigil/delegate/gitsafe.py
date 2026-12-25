@@ -1,4 +1,5 @@
-"""Git for delegation: the only module of `vigil.delegate` that runs it.
+"""Git for delegation, and for the map (`vigil.touches.repository`): the only module that runs it
+where someone else may have written the repository's configuration.
 
 A workspace is hostile once a worker has run in it, and git runs programs that a repository's
 configuration, hooks, and attributes name. So:
@@ -6,7 +7,7 @@ configuration, hooks, and attributes name. So:
 - **No command here uses a workspace's own git directory**, but for `fill`, which makes it, before
   any worker exists, and the serving side of `fetch`, which runs confined (`Confinement`).
 - `fetch` and `measure` run in the owner's repository, and `measure` reads commits only.
-- `left_behind` runs with an empty git directory of vigil's own.
+- `left_behind` and `listing` run with an empty git directory of vigil's own.
 - As a second layer, every command starts from an empty environment (`_env`), which leaves out the
   user's and the system's git configuration, and overrides the settings that name a program
   (`OVERRIDES`). The owner's repository has a configuration too, and its hooks and helpers do not
@@ -133,10 +134,16 @@ def _reason(stderr: bytes) -> str:
 
 
 def _git(
-    *args: str, cwd: Path | int, env: Mapping[str, str] | None = None, keep_fd: int | None = None
+    *args: str,
+    cwd: Path | int,
+    env: Mapping[str, str] | None = None,
+    keep_fd: int | None = None,
+    timeout: float | None = None,
 ) -> str:
-    """Run git in `cwd` (a folder, or one that is open) and return what it printed. `keep_fd` stays
-    open in it and in what it starts. Raises `GitError`."""
+    """Run git in `cwd` (a folder, or one that is open) and return what it printed, within `timeout`
+    seconds (default: `TIMEOUT`). `keep_fd` stays open in it and in what it starts. Raises
+    `GitError`."""
+    timeout = TIMEOUT if timeout is None else timeout
     program, path = _program()
     try:
         process = subprocess.Popen(  # noqa: S603 - built here, and never a shell
@@ -154,26 +161,28 @@ def _git(
         raise GitError(f"git {args[0]} could not start ({type(error).__name__})") from error
     with process:
         try:
-            out, err = process.communicate(timeout=TIMEOUT)
+            out, err = process.communicate(timeout=timeout)
         except BaseException as error:
             # The whole group: the serving side of a fetch is a child of git.
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(process.pid, signal.SIGKILL)
             if isinstance(error, subprocess.TimeoutExpired):
-                raise GitError(f"git {args[0]} took more than {TIMEOUT:g} seconds") from error
+                raise GitError(f"git {args[0]} took more than {timeout:g} seconds") from error
             raise
     if process.returncode:
         raise GitError(f"git {args[0]} failed: {_reason(err)}")
     return out.decode("utf-8", "replace")
 
 
-def _owner(repo: Path, *args: str, keep_fd: int | None = None) -> str:
+def _owner(repo: Path, *args: str, keep_fd: int | None = None, timeout: float | None = None) -> str:
     """Run git in the owner's repository, whose top folder is `repo`: git looks no higher."""
-    return _git(*args, cwd=repo, env={"GIT_CEILING_DIRECTORIES": str(repo.parent)}, keep_fd=keep_fd)
+    env = {"GIT_CEILING_DIRECTORIES": str(repo.parent)}
+    return _git(*args, cwd=repo, env=env, keep_fd=keep_fd, timeout=timeout)
 
 
-def _absolute(repo: Path, *args: str) -> str:
-    return _owner(repo, "rev-parse", "--path-format=absolute", *args).removesuffix("\n")
+def _absolute(repo: Path, *args: str, timeout: float | None = None) -> str:
+    found = _owner(repo, "rev-parse", "--path-format=absolute", *args, timeout=timeout)
+    return found.removesuffix("\n")
 
 
 def resolve(repo: Path, revision: str) -> str:
@@ -389,6 +398,21 @@ def measure(repo: Path, base: str, head: str) -> Measurement:
     )
 
 
+def _borrow(repo: Path, own: Path, *, timeout: float | None = None) -> None:
+    """Make the empty folder `own` a git directory that borrows the objects of `repo` and nothing
+    else of it."""
+    objects = _absolute(repo, "--git-path", "objects", timeout=timeout)
+    if "\n" in objects:
+        raise GitError("the repository's path holds a line break")
+    object_format = _owner(repo, "rev-parse", "--show-object-format", timeout=timeout).strip()
+    make = ("init", "--quiet", "--bare", "--template=", f"--object-format={object_format}")
+    _git(*make, cwd=own, timeout=timeout)
+    alternates = own / "objects" / "info" / "alternates"
+    alternates.parent.mkdir(exist_ok=True)
+    alternates.write_text(f"{objects}\n", errors="surrogateescape")
+    _git("config", "core.bare", "false", cwd=own, env={"GIT_DIR": str(own)}, timeout=timeout)
+
+
 def left_behind(repo: Path, head: str, workspace_fd: int, scratch: Path) -> bool:
     """Whether the open workspace holds work that is not in `head`: a changed, missing, or new file
     that its `.gitignore` does not name. A change inside a submodule or another nested repository
@@ -396,23 +420,9 @@ def left_behind(repo: Path, head: str, workspace_fd: int, scratch: Path) -> bool
 
     Git gets an empty git directory, made in the folder `scratch` for this one answer, that borrows
     the owner's objects. The workspace's own is not read, nor is that of a repository in it."""
-    objects = _absolute(repo, "--git-path", "objects")
-    if "\n" in objects:
-        raise GitError("the repository's path holds a line break")
-    object_format = _owner(repo, "rev-parse", "--show-object-format").strip()
     with tempfile.TemporaryDirectory(prefix="git-", dir=scratch) as folder:
         own = Path(folder)
-        _git(
-            "init",
-            "--quiet",
-            "--bare",
-            "--template=",
-            f"--object-format={object_format}",
-            cwd=own,
-        )
-        alternates = own / "objects" / "info" / "alternates"
-        alternates.parent.mkdir(exist_ok=True)
-        alternates.write_text(f"{objects}\n", errors="surrogateescape")
+        _borrow(repo, own)
         env = {"GIT_DIR": str(own), "GIT_WORK_TREE": "."}
 
         def git(*args: str) -> str:
@@ -420,9 +430,98 @@ def left_behind(repo: Path, head: str, workspace_fd: int, scratch: Path) -> bool
             # whatever its path leads to by then.
             return _git(*args, cwd=workspace_fd, env=env)
 
-        git("config", "core.bare", "false")
         git("update-ref", "--no-deref", "HEAD", head)
         git("read-tree", head)
         return bool(
             git("status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=all")
         )
+
+
+COMPARING = frozenset(
+    {
+        "core.autocrlf",
+        "core.checkstat",
+        "core.eol",
+        "core.filemode",
+        "core.ignorecase",
+        "core.precomposeunicode",
+        "core.symlinks",
+        "core.trustctime",
+    }
+)
+"""The settings of a repository that say how its files are compared, and can name no program and no
+file. Without `core.fileMode = false`, for one, every file on a Windows drive would be changed."""
+_PLAIN_VALUE = re.compile(r"[A-Za-z0-9]{1,16}")
+MAX_EXCLUDE = 1_000_000
+"""The most bytes of `info/exclude` that are used."""
+
+
+@dataclass(frozen=True, slots=True)
+class Listing:
+    """What git printed about a worktree, with a NUL after each path."""
+
+    index: str
+    """`git ls-files -z -t --debug`."""
+    status: str | None
+    """`git status --porcelain=v1 -z --no-renames`; None when git could not compare."""
+
+
+def listing(repo: Path, *, timeout: float) -> Listing:
+    """The files of the worktree whose top folder is `repo`, and how they differ from its last
+    commit. Each git command may take `timeout` seconds.
+
+    Git gets an empty git directory, made for this one answer, that borrows the repository's
+    objects and reads its index, so no program that its configuration names can run. Of that
+    configuration it is told the settings `COMPARING`, and of its own ignored files `info/exclude`.
+    The repository is not written to, and nothing inside a submodule is looked at."""
+    index = Path(_absolute(repo, "--git-path", "index", timeout=timeout))
+    exclude = Path(_absolute(repo, "--git-path", "info/exclude", timeout=timeout))
+    settings = _owner(repo, "config", "--null", "--includes", "--list", timeout=timeout)
+    try:
+        head = _owner(repo, "rev-parse", "--verify", "--quiet", "HEAD^{commit}", timeout=timeout)
+    except GitError:
+        head = ""  # there is no commit yet
+    with tempfile.TemporaryDirectory(prefix="vigil-git-") as folder:
+        own = Path(folder)
+        _borrow(repo, own, timeout=timeout)
+        env = {"GIT_DIR": str(own), "GIT_WORK_TREE": str(repo), "GIT_INDEX_FILE": str(index)}
+
+        def git(*args: str) -> str:
+            return _git(*args, cwd=repo, env=env, timeout=timeout)
+
+        for key, value in _comparing(settings).items():
+            git("config", key, value)
+        if head:
+            git("update-ref", "--no-deref", "HEAD", head.strip())
+        # The larger part of an index kept in two, which git looks for in its git directory.
+        for shared in index.parent.glob("sharedindex.*"):
+            (own / shared.name).symlink_to(shared)
+        with contextlib.suppress(OSError):
+            if exclude.is_file():
+                with exclude.open("rb") as file:
+                    (own / "info").mkdir(exist_ok=True)
+                    (own / "info" / "exclude").write_bytes(file.read(MAX_EXCLUDE))
+        files = git("ls-files", "-z", "-t", "--debug")
+        how = ("--untracked-files=all", "--no-renames", "--ignore-submodules=all")
+        try:
+            status = git("status", "--porcelain=v1", "-z", *how)
+        except GitError:
+            status = None
+    return Listing(files, status)
+
+
+def _comparing(settings: str) -> dict[str, str]:
+    """The settings `COMPARING` in what `git config --null --list` printed."""
+    found: dict[str, str] = {}
+    for entry in settings.split("\0"):
+        key, has_value, value = entry.partition("\n")
+        if key in COMPARING and (not has_value or _PLAIN_VALUE.fullmatch(value)):
+            found[key] = value if has_value else "true"
+    return found
+
+
+def worktrees(repo: Path, *, timeout: float) -> list[Path]:
+    """The top folders of every worktree of the repository that has one at `repo`."""
+    listed = _owner(repo, "worktree", "list", "--porcelain", "-z", timeout=timeout)
+    found = (line.removeprefix("worktree ") for line in listed.split("\0"))
+    return [Path(path) for path in found if path.startswith("/")]
