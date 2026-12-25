@@ -410,15 +410,17 @@ def test_project_cwd(
         asked.append(cwd)
         return REPO, "retro-repo"
 
-    monkeypatch.setattr(vigil.commands.analyze, "project_for", project_for)
-    monkeypatch.chdir("/")
-    code, out, _ = run(
-        capsys, "analyze", "--project", "--cwd", "home/user/src/retro-repo/src", "--since", SINCE
-    )
+    # Not `monkeypatch.undo()`: that would also undo the `HOME` and XDG folders of `env`.
+    with monkeypatch.context() as patched:
+        patched.setattr(vigil.commands.analyze, "project_for", project_for)
+        patched.chdir("/")
+        code, out, _ = run(
+            capsys, "analyze", "--project", "--cwd", "home/user/src/retro-repo/src",
+            "--since", SINCE,
+        )  # fmt: skip
     assert code == 0
     assert asked == [f"{REPO}/src"]  # made absolute
     assert MAIN[:8] in out
-    monkeypatch.undo()
 
     code, out, err = run(capsys, "analyze", "--project", "--cwd", "/nowhere")
     assert (code, out) == (1, "")
