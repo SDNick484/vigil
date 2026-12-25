@@ -15,9 +15,9 @@ import pytest
 
 from tests.conftest import FIXTURE_PROJECT_DIR, freeze_tree, install_fixture_transcripts
 from vigil.fleet.events import ATTRS, Event, parse_event, to_wire
+from vigil.harness import Source
 from vigil.harness.claude.events import (
     HEAD,
-    SourceFile,
     discover,
     discover_session,
     finish_event,
@@ -79,7 +79,7 @@ def handmade_source(
     lines: Sequence[dict[str, Any] | str],
     tail: str = "",
     session: str = "s1",
-) -> SourceFile:
+) -> Source:
     """A main transcript of `lines` (and the unfinished `tail`) under the Claude home `home`."""
     project = home / "projects" / "-home-user-src-app"
     project.mkdir(parents=True, exist_ok=True)
@@ -89,9 +89,7 @@ def handmade_source(
     return source
 
 
-def read_in_two_parts(
-    source: SourceFile, cut: int, *, machine: str
-) -> tuple[list[Event], list[Event]]:
+def read_in_two_parts(source: Source, cut: int, *, machine: str) -> tuple[list[Event], list[Event]]:
     whole = source.path.read_bytes()
     source.path.write_bytes(whole[:cut])
     first = parse_source(source, 0, machine=machine)
@@ -100,7 +98,7 @@ def read_in_two_parts(
     return first.events, second.events
 
 
-def parse(source: SourceFile, name: str) -> list[Event]:
+def parse(source: Source, name: str) -> list[Event]:
     return [e for e in parse_source(source, 0, machine="desk").events if e.name == name]
 
 
@@ -236,7 +234,7 @@ def test_reading_in_two_parts_gives_the_same_events(claude_home: Path) -> None:
     assert {e.id for e in first + second} == {e.id for e in whole.events}
 
 
-def cut_after(source: SourceFile, lines: int) -> int:
+def cut_after(source: Source, lines: int) -> int:
     return len(b"".join(source.path.read_bytes().splitlines(keepends=True)[:lines]))
 
 

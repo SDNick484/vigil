@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from tests.conftest import VigilEnv
-from vigil.claude_cli import Capabilities, LiveSession
+from vigil.harness.claude.cli import Capabilities, LiveSession
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import link_chains
@@ -529,7 +529,7 @@ def test_detail_callout_says_how_to_get_back_in(web_client: TestClient) -> None:
     assert "claude attach" not in detail.split("<script>")[0]
 
 
-# What a live session waits for from a person (`vigil.waiting`).
+# What a live session waits for from a person (`vigil.harness.claude.waiting`).
 import json  # noqa: E402
 from collections.abc import Sequence  # noqa: E402
 

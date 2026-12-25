@@ -14,6 +14,7 @@ from pathlib import Path
 
 from vigil.fleet import collector, outbox, retention
 from vigil.fleet.feed import FleetFeed
+from vigil.harness import Harness
 from vigil.push import HubPusher
 
 log = logging.getLogger(__name__)
@@ -59,7 +60,7 @@ def _begin(name: str, work: Callable[[], Awaitable[None]]) -> asyncio.Task[None]
 
 def start(
     store: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     machine: str,
     feed: FleetFeed,
     scanned: asyncio.Event,
@@ -73,9 +74,7 @@ def start(
 
     collecting = _begin(
         COLLECTOR,
-        functools.partial(
-            collector.run, store, claude_home, machine, feed, scanned, changes=changes
-        ),
+        functools.partial(collector.run, store, harness, machine, feed, scanned, changes=changes),
     )
     retaining = _begin(
         RETENTION,

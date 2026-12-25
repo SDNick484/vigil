@@ -39,6 +39,7 @@ from tests.test_review_web import CATALOG, file_card, flag_card
 from vigil import peers
 from vigil.apply import file_hash
 from vigil.config import Config, ConfigError, Peer, ResumeConfig, ServerConfig, load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.queries import list_sessions, set_meta
 from vigil.index.scanner import scan
@@ -187,7 +188,7 @@ def machines(vigil_env: VigilEnv, tmp_path: Path) -> Iterator[Machines]:
     cwd_b = tmp_path / "peer_b_work"
     cwd_b.mkdir()
     conn = connect(index_b)
-    scan(conn, home_b)
+    scan(conn, claude_code(home_b))
     with conn:
         conn.execute("UPDATE sessions SET cwd = ? WHERE session_id = ?", (str(cwd_b), HANDMADE))
     conn.close()
@@ -213,7 +214,7 @@ def machines(vigil_env: VigilEnv, tmp_path: Path) -> Iterator[Machines]:
         peer_toml("peer-b", PEER_B_URL, token_b) + peer_toml("peer-c", PEER_C_URL, token_c),
     )
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     app = create_app(
         load_config(),

@@ -4,13 +4,13 @@ import argparse
 import json
 from datetime import datetime
 
-from vigil.claude_cli import capabilities, live_sessions_or_none
 from vigil.commands import find_session, open_index, resume_command
 from vigil.config import Config
+from vigil.harness.claude.cli import capabilities, live_sessions_or_none
+from vigil.harness.claude.waiting import with_registry
 from vigil.index.queries import SessionRow, chain
 from vigil.resume import short_id
 from vigil.serialize import apply_status
-from vigil.waiting import with_registry
 from vigil.wire import display_name, session_to_dict
 
 

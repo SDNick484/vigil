@@ -12,6 +12,7 @@ import sys
 from vigil.config import Config
 from vigil.fleet.audit import Action, ActionName, AuditLog, policy_hash
 from vigil.fleet.store import open_store
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import ScanStats
@@ -31,7 +32,7 @@ def open_index(config: Config) -> sqlite3.Connection:
 def scan_index(config: Config) -> tuple[sqlite3.Connection, ScanStats]:
     """Open the index and scan; return the connection and what the scan did."""
     conn = connect(index_path())
-    return conn, scan_transcripts(conn, config.claude_home)
+    return conn, scan_transcripts(conn, claude_code(config.claude_home))
 
 
 def find_session(conn: sqlite3.Connection, ident: str) -> SessionRow | None:

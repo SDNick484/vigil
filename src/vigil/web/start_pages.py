@@ -37,9 +37,9 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 
-from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.config import ResumeConfig
 from vigil.flags import FlagRefused, check
+from vigil.harness.claude.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.index.queries import is_indexed_cwd, latest_project_cwd
 from vigil.projects import normalize_remote
 from vigil.resume import (

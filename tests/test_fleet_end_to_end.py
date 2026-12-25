@@ -43,6 +43,7 @@ from vigil.fleet import collector, service
 from vigil.fleet.collector import collect_files
 from vigil.fleet.outbox import HUB, EventSender
 from vigil.fleet.store import append, epoch, get_cursor, last_seq, open_store
+from vigil.harness.adapters import claude_code
 from vigil.paths import config_path, fleet_path
 from vigil.web.app import create_app
 
@@ -441,7 +442,7 @@ def test_claude_activity_reaches_the_hubs_lanes(
 ) -> None:
     """One collector pass, then as many outbox steps as it takes, one by one."""
     bring_up_to_date(vigil_env_with_fleet.claude_home)
-    stats = collect_files(fleet_db, vigil_env_with_fleet.claude_home, "desk")
+    stats = collect_files(fleet_db, claude_code(vigil_env_with_fleet.claude_home), "desk")
     for _ in range(100):
         if get_cursor(fleet_db, HUB, epoch(fleet_db)) == last_seq(fleet_db):
             break

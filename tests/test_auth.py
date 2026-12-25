@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from tests.conftest import LOOPBACK_URL, VigilEnv
 from vigil import cli
 from vigil.config import ConfigError, ServerConfig, TokenConfig, load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import scan
 from vigil.paths import data_dir
@@ -74,7 +75,7 @@ def remote_app(vigil_env: VigilEnv, token_file: Path) -> FastAPI:
     transcripts."""
     write_config(vigil_env, f'token_file = "{token_file}"\nallowed_hosts = ["{REMOTE_HOST}"]')
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     return create_app(
         load_config(), conn_factory=lambda: connect(vigil_env.index), start_watcher=False
@@ -602,7 +603,7 @@ def scoped_app(vigil_env: VigilEnv, tmp_path: Path, token_file: Path) -> FastAPI
         f'[[server.tokens]]\nfile = "{desk}"\nscope = "push"\nmachine = "desk"',
     )
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     return create_app(
         load_config(), conn_factory=lambda: connect(vigil_env.index), start_watcher=False
@@ -939,7 +940,7 @@ def access_app(
         f'[[server.access.service_tokens]]\nclient_id = "{FULL_CLIENT}"\nscope = "full"',
     )
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     return create_app(
         load_config(),

@@ -22,10 +22,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from vigil import claude_cli, paths, setup
+from vigil import paths, setup
 from vigil.config import Config, ConfigError, load_config
 from vigil.fleet.outbox import HUB
-from vigil.harness.claude import events as claude_events
+from vigil.harness import Harness
+from vigil.harness.adapters import claude_code
+from vigil.harness.claude import cli as claude_cli
 from vigil.index.db import to_db
 from vigil.mounts import library_polls, watch_mode
 from vigil.paths import config_home
@@ -149,13 +151,13 @@ def _claude_home(config: Config) -> Check:
     return Check("claude_home", "ok", f"Claude home {home} is readable")
 
 
-def _recent_drift(claude_home: Path) -> tuple[Counter[str], int, int]:
+def _recent_drift(harness: Harness) -> tuple[Counter[str], int, int]:
     """What the adapter does not understand in the transcripts changed in the last `DRIFT_DAYS`
     days, by name; how many files were read; and how many more there were than `DRIFT_BYTES`
     allows. A file that cannot be read is passed over."""
     since = time.time() - DRIFT_DAYS * 86_400
     recent = []
-    for source in claude_events.discover(claude_home):
+    for source in harness.sources():
         try:
             status = source.path.stat()
         except OSError:
@@ -168,7 +170,7 @@ def _recent_drift(claude_home: Path) -> tuple[Counter[str], int, int]:
         if read and total + size > DRIFT_BYTES:
             break
         try:
-            drift += claude_events.parse_source(source, 0, machine="doctor").drift
+            drift += harness.parse(source, 0, machine="doctor").drift
         except Exception:  # noqa: S112 - one bad file must not hide the ones after it
             continue
         read += 1
@@ -176,25 +178,25 @@ def _recent_drift(claude_home: Path) -> tuple[Counter[str], int, int]:
     return drift, read, len(recent) - read
 
 
-def _drift(claude_home: Path, env: Mapping[str, str]) -> Check:
+def _drift(harness: Harness, env: Mapping[str, str]) -> Check:
     folder = setup.claude_folder(env)
     version = None
     if folder is not None:
         version = claude_cli.capabilities(os.path.join(folder, "claude")).version
     try:
-        drift, read, left = _recent_drift(claude_home)
+        drift, read, left = _recent_drift(harness)
     except OSError as error:
         return Check("drift", "warning", f"transcripts could not be listed: {error.strerror}")
-    oldest, newest = claude_events.VERIFIED
-    unverified = version is not None and not claude_events.is_verified(version)
+    verified = harness.verified
+    unverified = version is not None and not verified.holds(version)
     installed = f"installed {version}" if version else "installed version not known"
     if unverified:
         installed += " (unverified version)"
     counts = ", ".join(f"{name}={count}" for name, count in sorted(drift.items())) or "none"
     skipped = f" ({left} older ones not read)" if left else ""
     message = (
-        f"{claude_events.HARNESS}: {installed}, verified {oldest} to {newest}; drift in {read} "
-        f"transcripts of the last {DRIFT_DAYS} days{skipped}: {counts}"
+        f"{harness.id}: {installed}, verified {verified.oldest} to {verified.newest}; drift "
+        f"in {read} transcripts of the last {DRIFT_DAYS} days{skipped}: {counts}"
     )
     if not (unverified or drift):
         return Check("drift", "ok", message)
@@ -211,7 +213,7 @@ def _watcher(config: Config, env: Mapping[str, str]) -> list[Check]:
     """How the service notices changed transcripts, and why. A hub has no watcher."""
     if config.mode == "hub":
         return []
-    mode = watch_mode(config.claude_home)
+    mode = watch_mode(claude_code(config.claude_home).root())
     if mode.narrow:
         how = "the watcher polls the running sessions, and scans everything every few minutes"
     elif library_polls(env):
@@ -523,9 +525,8 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     settings = config if config is not None else Config()
     checks = [_python(), _location(env), *_claude(env)]
     checks.append(_claude_home(settings) if config is not None else _not_checked("claude_home"))
-    checks.append(
-        _drift(settings.claude_home, env) if config is not None else _not_checked("drift")
-    )
+    harness = claude_code(settings.claude_home)
+    checks.append(_drift(harness, env) if config is not None else _not_checked("drift"))
     checks += _watcher(settings, env) if config is not None else []
     checks.append(_index())
     checks.append(config_check)

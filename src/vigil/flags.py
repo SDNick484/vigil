@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping, Sequence
 from typing import Literal
 
-from vigil.catalog import CatalogEntry
+from vigil.harness.claude.catalog import CatalogEntry
 
 Rule = Literal["none", "optional_name", "name", "model", "choice", "choice_no_bypass", "ident"]
 

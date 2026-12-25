@@ -28,6 +28,7 @@ from tests.test_auth import (
 )
 from vigil.analysis import DETAIL_KEYS, FORMAT, analyze_session, fingerprint, summary_of
 from vigil.config import load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import scan
 from vigil.web.app import create_app
@@ -37,7 +38,7 @@ def indexed(env: VigilEnv) -> None:
     """Scan the Claude home into the CLI's index again, so the analysis fixtures copied in after
     `vigil_env` are indexed (scanning only reads the Claude home)."""
     conn = connect(env.index)
-    scan(conn, env.claude_home)
+    scan(conn, claude_code(env.claude_home))
     conn.close()
 
 

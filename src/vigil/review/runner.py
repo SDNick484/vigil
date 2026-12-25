@@ -40,9 +40,9 @@ from typing import Any
 
 from vigil.analysis import load_report, summary_of
 from vigil.analysis.render import render_session
-from vigil.catalog import CatalogEntry
-from vigil.claude_cli import SESSION_ID
 from vigil.config import ReviewConfig
+from vigil.harness.claude.catalog import CatalogEntry
+from vigil.harness.claude.cli import SESSION_ID
 from vigil.index.queries import SessionRow, vigil_launch_flags
 from vigil.resume import ResumeRefused, check_cwd
 from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock

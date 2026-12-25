@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import FIXTURE_PROJECT_DIR
+from vigil.harness.adapters import claude_code
 from vigil.index import db
 from vigil.index.db import connect
 from vigil.index.queries import (
@@ -117,7 +118,7 @@ def test_chain_collapsed_in_list(index_db: sqlite3.Connection, claude_home: Path
         index_db.execute(
             "UPDATE sessions SET previous_session_id = ? WHERE session_id = ?", (PLAIN, FORKED)
         )
-    scan(index_db, claude_home)
+    scan(index_db, claude_code(claude_home))
 
     plain, forked = get_session(index_db, PLAIN), get_session(index_db, FORKED)
     assert plain is not None and forked is not None
@@ -180,7 +181,7 @@ def test_meta_survives_rescan(index_db: sqlite3.Connection, claude_home: Path) -
     record = {"type": "user", "sessionId": PLAIN, "message": {"role": "user", "content": "more"}}
     with path.open("a") as handle:
         handle.write(json.dumps(record) + "\n")
-    assert scan(index_db, claude_home).sessions_updated == 1
+    assert scan(index_db, claude_code(claude_home)).sessions_updated == 1
 
     row = get_session(index_db, PLAIN)
     assert row is not None

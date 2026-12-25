@@ -24,6 +24,7 @@ All notable changes to this project are recorded here, in the style of
 - A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. Nothing fills it yet (#147).
 
 ### Changed
+- The modules that know Claude Code's files and command line are under `vigil.harness.claude`, behind the `vigil.harness.Harness` protocol. `vigil.claude_cli`, `vigil.transcript`, `vigil.catalog`, `vigil.history`, `vigil.remote`, and `vigil.waiting` re-export them for one release (#109).
 - The design allows a map of the files that agents read and edit, on the dev machine only: file paths and line numbers are local data and never events (ADR 0018, #147). Nothing uses it yet.
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
 - `deploy/alpine/install.sh` refuses, and changes nothing, on a host where ha-deploy deploys the hub (`/opt/vigil/current` exists).

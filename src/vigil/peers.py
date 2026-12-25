@@ -44,6 +44,7 @@ from urllib.parse import quote
 import httpx
 
 from vigil.config import Config, Peer
+from vigil.harness.claude.transcript import REMOTE_URL
 from vigil.index.db import from_db, to_db
 from vigil.index.queries import SessionRow
 from vigil.paths import data_dir
@@ -57,7 +58,6 @@ from vigil.review.schema import (
     parse_verdict,
 )
 from vigil.review.store import Review, ReviewStatus
-from vigil.transcript import REMOTE_URL
 from vigil.wire import SESSION_ID, read_session, session_row, session_to_dict
 
 PEER_TIMEOUT = 3.0

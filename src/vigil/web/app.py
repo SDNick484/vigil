@@ -19,6 +19,7 @@ from vigil.config import Config
 from vigil.fleet import service as fleet_service
 from vigil.fleet.audit import AuditError, AuditLog
 from vigil.fleet.store import open_store
+from vigil.harness.adapters import claude_code
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
@@ -118,6 +119,7 @@ def create_app(
     remote = auth.load_auth(config.server, data_dir(), access_transport=access_transport)
     is_hub = config.mode == "hub"
     factory = conn_factory or (_no_index if is_hub else functools.partial(connect, index_path()))
+    harness = claude_code(config.claude_home)
     hub = PeerHub(config.peers, cache_dir=data_dir() / CACHE_DIR, transport=peer_transport)
     web = WebState(
         config=config,
@@ -189,7 +191,7 @@ def create_app(
             task = asyncio.create_task(
                 watcher.run(
                     factory,
-                    config.claude_home,
+                    harness,
                     on_scan=scanned,
                     on_change=files_changed,
                     on_ready=web.watcher_ready.set,
@@ -211,7 +213,7 @@ def create_app(
             fleet_changes = deque(maxlen=FLEET_CHANGES_KEPT)
             web.fleet_tasks = fleet_service.start(
                 web.fleet,
-                config.claude_home,
+                harness,
                 local_machine(config),
                 web.feed,
                 fleet_scanned,

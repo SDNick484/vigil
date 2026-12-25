@@ -30,10 +30,10 @@ from enum import Enum, auto
 from hashlib import sha256
 from typing import Annotated, Any, TypedDict, cast, get_args, get_type_hints
 
+from vigil.harness.claude.transcript import MAX_REMOTE_URLS, REMOTE_URL
 from vigil.index.db import to_db
 from vigil.index.queries import SessionRow, Status, WaitingOn
 from vigil.resume import short_id
-from vigil.transcript import MAX_REMOTE_URLS, REMOTE_URL
 
 SNAPSHOT_FORMAT = 1
 """The version of the wire format, sent as `format` and refused when it is another."""
@@ -98,7 +98,8 @@ class SessionRecord(TypedDict):
       not known.
     - `busy` is true when the session is live and working on something now, else false.
     - `waiting_on` is what a live session that is not busy waits for from a person, read from
-      the end of its transcript (`vigil.waiting`): `permission` (stopped at a permission prompt),
+      the end of its transcript (`vigil.harness.claude.waiting`): `permission` (stopped at a
+      permission prompt),
       `question` (asked a question), or `reply` (its turn ended); null when it is busy, not live,
       or that cannot be told.
     - `stale` is true when the machine the session is on could not be reached (a peer) or heard

@@ -13,9 +13,10 @@ from fastapi.testclient import TestClient
 
 from tests.conftest import LOOPBACK_URL, FakeBin, VigilEnv
 from tests.test_catalog import install_claude
-from vigil import claude_cli, cli
-from vigil.catalog import refresh_catalog
+from vigil import cli
 from vigil.config import load_config
+from vigil.harness.claude import cli as claude_cli
+from vigil.harness.claude.catalog import refresh_catalog
 from vigil.index.db import connect
 from vigil.index.queries import record_launch
 from vigil.usage import FeatureUse, build_report

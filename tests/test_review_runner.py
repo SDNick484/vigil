@@ -8,8 +8,9 @@ from typing import Any
 import pytest
 
 from tests.conftest import FakeBin, freeze_tree
-from vigil.catalog import CatalogEntry
 from vigil.config import ReviewConfig
+from vigil.harness.adapters import claude_code
+from vigil.harness.claude.catalog import CatalogEntry
 from vigil.index.queries import get_session
 from vigil.review.numbers import SessionNumbers, TurnTokens, compute_numbers
 from vigil.review.runner import (
@@ -502,7 +503,7 @@ def test_prompt_carries_the_analysis_and_no_transcript_text(
     from vigil.analysis.render import render_session
     from vigil.index.scanner import scan
 
-    scan(index_db, claude_home)
+    scan(index_db, claude_code(claude_home))
     folder = tmp_path / "main-work"
     folder.mkdir()
     with index_db:

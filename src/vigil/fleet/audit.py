@@ -35,7 +35,7 @@ from vigil.fleet.events import (
     event_id,
 )
 from vigil.fleet.store import append
-from vigil.harness.claude.events import HARNESS
+from vigil.harness import CLAUDE_CODE
 from vigil.index.db import to_db
 
 log = logging.getLogger(__name__)
@@ -237,11 +237,11 @@ class AuditLog:
             "vigil.project": kept.get("project"),
         }
         event = Event(
-            id=event_id(self._machine, HARNESS, "audit", str(digest), EVENT),
+            id=event_id(self._machine, CLAUDE_CODE, "audit", str(digest), EVENT),
             name=EVENT,
             observed_at=now,
             machine=self._machine,
-            harness=HARNESS,
+            harness=CLAUDE_CODE,
             harness_version=None,
             session=session,
             run=NO_RUN,

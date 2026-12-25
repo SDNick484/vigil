@@ -30,18 +30,18 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import IO, Literal
 
-from vigil.claude_cli import (
+from vigil.config import ResumeConfig
+from vigil.flags import FlagRefused, check, merge
+from vigil.harness.claude.cli import (
     SESSION_ID,
     Capabilities,
     LiveSession,
     background_job,
     started_session,
 )
-from vigil.config import ResumeConfig
-from vigil.flags import FlagRefused, check, merge
+from vigil.harness.claude.transcript import find_remote_url
 from vigil.index.queries import SessionRow, record_launch
 from vigil.terminal import terminal_argv
-from vigil.transcript import find_remote_url
 
 log = logging.getLogger(__name__)
 
@@ -544,7 +544,7 @@ def execute(plan: ResumePlan, *, conn: sqlite3.Connection | None = None) -> Laun
     attach command.
 
     After a `claude --bg` start, the session that runs is the one it says it started
-    (`vigil.claude_cli.started_session`): a copy of the resumed session, or a new session's
+    (`vigil.harness.claude.cli.started_session`): a copy of the resumed session, or a new session's
     own id. The attach command and terminal are for that session. When it printed another job
     id than the planned session's but that session's full id cannot be found, they are for that
     job, and the session id is unknown (None). When it printed no job id, or the planned

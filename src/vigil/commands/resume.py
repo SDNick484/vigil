@@ -5,10 +5,10 @@ import os
 import shlex
 import sys
 
-from vigil.claude_cli import capabilities, live_sessions
 from vigil.commands import audited, find_session, open_index
 from vigil.config import Config
 from vigil.fleet.audit import AuditError
+from vigil.harness.claude.cli import capabilities, live_sessions
 from vigil.resume import ResumePlan, ResumeRefused, copy_note, execute, plan_resume
 
 

@@ -32,9 +32,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
+from vigil.harness import FeatureKind, Harness, SessionFacts
 from vigil.index.db import from_db, to_db, urls_from_db
 from vigil.projects import project_for
-from vigil.transcript import FeatureKind, SessionFacts, parse_transcript
 
 log = logging.getLogger(__name__)
 
@@ -56,23 +56,18 @@ class _FileState:
     offset: int
 
 
-def transcript_files(claude_home: Path) -> list[Path]:
-    """The session transcripts under `claude_home`: `projects/*/*.jsonl`, sorted."""
-    return sorted((claude_home / "projects").glob("*/*.jsonl"))
-
-
 def scan(
-    conn: sqlite3.Connection, claude_home: Path, paths: Sequence[Path] | None = None
+    conn: sqlite3.Connection, harness: Harness, paths: Sequence[Path] | None = None
 ) -> ScanStats:
-    """Bring the index up to date with the transcripts under `claude_home`, or with `paths` alone,
-    which are some of `transcript_files(claude_home)`.
+    """Bring the index up to date with the transcripts of `harness`, or with `paths` alone,
+    which are some of `harness.transcripts()`.
 
     Each file is committed on its own; a file that cannot be read is logged, counted in `errors`
     and left as it was in the index. Sessions whose files have disappeared stay in the index.
     """
     machine = socket.gethostname()
     seen = parsed = updated = errors = 0
-    for path in transcript_files(claude_home) if paths is None else paths:
+    for path in harness.transcripts() if paths is None else paths:
         try:
             info = path.stat()
         except OSError as error:
@@ -84,7 +79,7 @@ def scan(
         seen += 1
         try:
             with conn:
-                outcome = _scan_file(conn, path, info.st_size, info.st_mtime_ns, machine)
+                outcome = _scan_file(conn, harness, path, info.st_size, info.st_mtime_ns, machine)
         except OSError as error:
             log.warning("cannot read %s: %s", path, error)
             errors += 1
@@ -103,7 +98,12 @@ def scan(
 
 
 def _scan_file(
-    conn: sqlite3.Connection, path: Path, size: int, mtime_ns: int, machine: str
+    conn: sqlite3.Connection,
+    harness: Harness,
+    path: Path,
+    size: int,
+    mtime_ns: int,
+    machine: str,
 ) -> Literal["skipped", "parsed", "updated"]:
     """Index one file if it changed: `skipped` (unchanged), `parsed` (no complete line yet) or
     `updated` (its session row was written)."""
@@ -126,7 +126,7 @@ def _scan_file(
     else:
         prior = None
 
-    result = parse_transcript(path, start_offset=start, prior=prior)
+    result = harness.facts(path, start, prior)
     facts = result.facts
     # Parse without holding the write lock, then take it and check that no other scanner (the
     # service's watcher and a CLI command can run at once) stored this file meanwhile; if one did,

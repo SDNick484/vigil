@@ -7,9 +7,9 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from vigil.claude_cli import Capabilities, LiveSession
+from vigil.harness.claude.cli import Capabilities, LiveSession
+from vigil.harness.claude.waiting import waiting_on
 from vigil.index.queries import SessionRow, Status
-from vigil.waiting import waiting_on
 
 
 def apply_status(
@@ -17,10 +17,10 @@ def apply_status(
 ) -> list[SessionRow]:
     """`rows` with `status` set from the live sessions: `running` (open in a terminal),
     `background`, else `idle`, `open_url` from `open_link`, `busy`, and `waiting_on`
-    (`vigil.waiting.waiting_on`, which reads the end of the transcript of each live session that
-    is not busy, once per call). When the installed claude cannot list live sessions, or `live` is
-    None (listing them failed, was too slow, or gave something unparseable), every status stays
-    `unknown`."""
+    (`vigil.harness.claude.waiting.waiting_on`, which reads the end of the transcript of
+    each live session that is not busy, once per call). When the installed claude cannot list
+    live sessions, or `live` is None (listing them failed, was too slow, or gave something
+    unparseable), every status stays `unknown`."""
     if not caps.has_agents_json or live is None:
         return list(rows)
     result: list[SessionRow] = []

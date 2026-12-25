@@ -229,19 +229,25 @@ class Harness(Protocol):
     verified: VersionRange  # harness versions the fixtures cover
 
     def detect(self) -> Installed | None: ...  # binary and version, or None
-    def sources(self) -> list[Source]: ...  # paths and patterns to watch, read only
-    def parse(self, source: Source, offset: int, prior: Prior) -> Parsed: ...
-    def live(self) -> list[LiveRun] | None: ...  # None means "could not tell"
+    def root(self) -> Path: ...  # the folder to watch, read only
+    def transcripts(self) -> list[Path]: ...  # one for each session
+    def facts(self, path: Path, offset: int, prior: SessionFacts | None) -> ParseResult: ...
+    def sources(self) -> list[Source]: ...  # every file that holds a run
+    def parse(self, source: Source, offset: int, ...) -> Parsed: ...
+    def live(self, previous: ..., ...) -> dict[str, LiveRun] | None: ...  # None: could not tell
     def launcher(self) -> Launcher | None: ...  # None means observe only
-
-
-class Launcher(Protocol):
-    def start(self, task: Task, workspace: Path, policy: Policy) -> WorkerRun: ...
 ```
 
-`Parsed` holds session facts for the index, events, the new offset, and drift counts.
-`Capabilities` is a frozen record that the UI reads, so a view can say "this harness cannot report
-waiting" instead of showing nothing.
+The whole protocol is in `vigil.harness`; it also has what finds one session's files without
+listing them all. `vigil.harness.adapters` is the only module that names the adapters. Vigil's
+Claude Code features (resume, start, review, and analysis) use `vigil.harness.claude` directly,
+and `tests/test_harness_contract.py` lists every module that may.
+
+`facts` gives session facts for the index, and `parse` gives events, the new offset, and drift
+counts. They are two reads because the index and the fleet store each keep their own offset, and
+the fleet may be off. `Capabilities` is a frozen record that the UI reads, so a view can say "this
+harness cannot report waiting" instead of showing nothing. Each entry is `yes`, `no`, or
+`unknown`.
 
 | Capability | Claude Code | Antigravity |
 | --- | --- | --- |
@@ -273,7 +279,8 @@ Adapter rules:
   it. v1 needs no hooks: spike A found them about 0.1 seconds faster and no more complete. What
   they add is which subagent and tool a prompt belongs to. Claude Code's telemetry is not a live
   source, and it carries the account's email address.
-- The existing Claude Code modules move under `vigil.harness.claude` unchanged in behavior.
+- The Claude Code modules are under `vigil.harness.claude`. Their old paths re-export them for one
+  release.
 
 ## 8. Collector: store and outbox
 

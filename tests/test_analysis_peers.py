@@ -40,6 +40,7 @@ from vigil.analysis import DETAIL_KEYS, FORMAT, analyze_session, check_report, s
 from vigil.analysis.records import NAME_CHARS, clean_name
 from vigil.analysis.report import clean_report
 from vigil.config import Config, ServerConfig, load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import scan
 from vigil.web.app import create_app
@@ -71,7 +72,7 @@ def laptop(vigil_env: VigilEnv, analysis_home: Path, tmp_path: Path) -> Iterator
 
     index_b = tmp_path / "peer_b" / "index.db"
     conn = connect(index_b)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     config_b = Config(
         claude_home=vigil_env.claude_home,

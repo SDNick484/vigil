@@ -19,6 +19,7 @@ from tests.conftest import (
     batch,
 )
 from vigil.config import ConfigError, load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import scan
 from vigil.paths import config_path
@@ -64,7 +65,7 @@ def app(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[FastAPI]:
             config.write(f'\n[fleet]\nenabled = true\n[server]\nallowed_hosts = ["{HUB_HOST}"]\n')
         add_token(tmp_path, OBSERVE, "observe")
         conn = connect(env.index)
-        scan(conn, env.claude_home)
+        scan(conn, claude_code(env.claude_home))
         conn.close()
         made = create_app(load_config(), start_watcher=False)
     made.state.vigil.feed.close()

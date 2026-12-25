@@ -24,6 +24,7 @@ from tests.test_review_runner import ANSWER, claude_result
 from tests.test_review_store import AT, NUMBERS, insert
 from vigil.apply import file_hash
 from vigil.config import load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect, to_db
 from vigil.index.scanner import scan
 from vigil.review.numbers import compute_numbers, numbers_to_dict
@@ -308,7 +309,7 @@ def test_shutdown_stops_a_running_review(vigil_env: VigilEnv, tmp_path: Path) ->
     claude.write_text(SLEEPING_CLAUDE.format(python=sys.executable, pid_file=str(pid_file)))
     claude.chmod(0o755)
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     set_cwd(vigil_env, folder)
     app = create_app(

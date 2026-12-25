@@ -9,12 +9,12 @@ import json
 import shlex
 import sys
 
-from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog
-from vigil.claude_cli import capabilities
 from vigil.commands import audited, find_session, open_index
 from vigil.config import Config
 from vigil.flags import FlagRefused, check, parse_suggested
 from vigil.fleet.audit import AuditError
+from vigil.harness.claude.catalog import CatalogEntry, current_catalog, refresh_catalog
+from vigil.harness.claude.cli import capabilities
 from vigil.review.runner import ReviewRefused, busy_review, check_reviewable, run_review
 from vigil.review.schema import Suggestion
 from vigil.review.store import Review, get_review, review_to_dict

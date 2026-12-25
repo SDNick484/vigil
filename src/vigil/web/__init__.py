@@ -21,22 +21,22 @@ from typing import cast
 
 from fastapi import HTTPException, Request
 
-from vigil.claude_cli import (
+from vigil.config import Config, load_config
+from vigil.fleet.audit import AuditLog
+from vigil.fleet.feed import FleetFeed
+from vigil.fleet.service import FleetTasks
+from vigil.harness import LiveRun
+from vigil.harness.claude.cli import (
     Capabilities,
     LiveSession,
     capabilities,
     live_sessions_or_none,
 )
-from vigil.config import Config, load_config
-from vigil.fleet.audit import AuditLog
-from vigil.fleet.feed import FleetFeed
-from vigil.fleet.service import FleetTasks
-from vigil.harness.claude.live import LiveRun
+from vigil.harness.claude.waiting import with_registry
 from vigil.hub import HubStore
 from vigil.peers import PeerHub
 from vigil.push import HubPusher
 from vigil.review.runner import ReviewSlot
-from vigil.waiting import with_registry
 
 LIVE_TTL = 5.0
 """How long (seconds) live-session status is reused before `claude agents --json` runs again."""
@@ -48,7 +48,7 @@ class LiveStatus:
 
     Live sessions of None mean they could not be listed: every status is then unknown, never
     idle. With `claude_home`, each live session also says what its registry file says it waits
-    for (`vigil.waiting.with_registry`).
+    for (`vigil.harness.claude.waiting.with_registry`).
 
     `checked_at` is the wall time (`wall`) of the last probe, and `peek` gives the cached value
     with that time whatever its age: the push loop (`vigil.push`) uses a probe a page made rather

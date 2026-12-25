@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from vigil.config import UsageConfig
-from vigil.history import (
+from vigil.harness.claude.history import (
     Invocation,
     default_history_files,
     import_history,

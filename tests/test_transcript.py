@@ -6,10 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from vigil.transcript import (
+from vigil.harness import FeatureKind
+from vigil.harness.claude.transcript import (
     MAX_REMOTE_URLS,
     TRUNCATE,
-    FeatureKind,
     find_remote_url,
     parse_transcript,
 )
