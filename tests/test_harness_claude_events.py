@@ -22,6 +22,7 @@ from vigil.harness.claude.events import (
     discover_session,
     finish_event,
     parse_source,
+    source_of,
     tool_kind,
 )
 
@@ -775,3 +776,39 @@ def test_the_home_folder_is_not_named_after_the_login(
     (started,) = parsed.events
     assert started.attrs["vigil.project"] == project
     assert parse_event(to_wire(started), "desk") == started  # a hub takes it
+
+
+def test_source_of_a_file_is_what_discover_lists_it_as(claude_home: Path, tmp_path: Path) -> None:
+    install_fixture_transcripts(claude_home)
+    workflow = claude_home / "projects" / "p" / "s1" / "subagents" / "workflows" / "wf_1"
+    workflow.mkdir(parents=True)
+    (workflow / "agent-w1.jsonl").write_bytes(b"")
+    (workflow / "agent-w1.meta.json").write_text('{"agentType": "worker", "finished": true}')
+    sources = discover(claude_home)
+    assert {source.kind for source in sources} == {"main", "subagent", "workflow"}
+    for source in sources:
+        assert source_of(claude_home, source.path) == source
+        assert source_of(claude_home, source.path, skip={source.session}) is None
+
+
+def test_source_of_a_file_that_is_no_source_is_none(claude_home: Path, tmp_path: Path) -> None:
+    project = install_fixture_transcripts(claude_home) / FIXTURE_PROJECT_DIR
+    main = next(project.glob("*.jsonl"))
+    session = project / main.stem
+    (session / "subagents" / "workflows" / "wf_1").mkdir(parents=True, exist_ok=True)
+    for path in (
+        tmp_path / "elsewhere" / "s1.jsonl",  # not under the Claude home
+        claude_home / "projects" / "top.jsonl",
+        project / "gone.jsonl",  # no such file
+        project / "not an id.jsonl",
+        main.with_suffix(".txt"),
+        session / "subagents" / "agent-a1.meta.json",
+        session / "subagents" / "other-a1.jsonl",
+        session / "subagents" / "deeper" / "agent-a1.jsonl",
+        session / "subagents" / "workflows" / "agent-a1.jsonl",
+        session / "tool-results" / "agent-a1.jsonl",
+    ):
+        if path.name != "gone.jsonl":
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"")
+        assert source_of(claude_home, path) is None, path

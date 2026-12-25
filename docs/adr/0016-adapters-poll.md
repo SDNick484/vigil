@@ -41,3 +41,12 @@ expected events a median of 186 ms after they happened, for 0.4% to 1.5% of a co
   (no signal when a prompt closes, none for a denied tool).
 - **Claude Code's telemetry.** It never reports a start, lags by seconds, and carries the account's
   email address.
+
+## Amendment (2026-12-25)
+
+Point 1 said the collector sweeps whenever the watcher reports a scan. Measured on both of the
+owner's machines, that was a sweep once in 30 seconds while any session wrote, since the watcher
+scans for every change. Now only a scan of every transcript asks for a sweep. Between those, the
+watcher hands the collector the files it saw change, and the collector reads the ones its live
+pass does not read, without listing anything. The collector still depends on no watcher: a file
+it is not told of is read by the next sweep, every few minutes.

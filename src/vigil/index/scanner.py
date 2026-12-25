@@ -45,6 +45,8 @@ class ScanStats:
     files_parsed: int = 0
     sessions_updated: int = 0
     errors: int = 0
+    everything: bool = True
+    """Whether every transcript was looked at, and not some files only."""
 
 
 @dataclass(frozen=True)
@@ -91,7 +93,13 @@ def scan(
         updated += outcome == "updated"
     with conn:
         link_chains(conn)
-    return ScanStats(files_seen=seen, files_parsed=parsed, sessions_updated=updated, errors=errors)
+    return ScanStats(
+        files_seen=seen,
+        files_parsed=parsed,
+        sessions_updated=updated,
+        errors=errors,
+        everything=paths is None,
+    )
 
 
 def _scan_file(

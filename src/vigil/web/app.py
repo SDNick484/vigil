@@ -4,8 +4,10 @@ import asyncio
 import contextlib
 import functools
 import sqlite3
+from collections import deque
 from collections.abc import AsyncIterator, Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -59,6 +61,9 @@ ROUTERS: list[APIRouter] = [
     healthz.router,
     fleet.router,
 ]
+
+FLEET_CHANGES_KEPT = 4096
+"""How many changed files wait for the fleet collector at most; older ones are dropped."""
 
 
 def _no_index() -> sqlite3.Connection:
@@ -135,14 +140,20 @@ def create_app(
     changed: asyncio.Event | None = None
     """Set after each scan while the push loop runs: the snapshot is built again."""
     fleet_scanned: asyncio.Event | None = None
-    """Set after each scan while the collector runs: it reads what changed."""
+    """Set after each scan of every transcript while the collector runs: it sweeps."""
+    fleet_changes: deque[Path] | None = None
+    """The files the watcher saw change, while the collector runs: it reads those."""
 
     def scanned(stats: ScanStats) -> None:
         web.last_scan_at = datetime.now(UTC)
         if changed is not None:
             changed.set()
-        if fleet_scanned is not None:
+        if fleet_scanned is not None and stats.everything:
             fleet_scanned.set()
+
+    def files_changed(paths: list[Path]) -> None:
+        if fleet_changes is not None:
+            fleet_changes.extend(paths)
 
     def snapshot_now() -> dict[str, Any]:
         conn = factory()
@@ -153,7 +164,7 @@ def create_app(
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        nonlocal changed, fleet_scanned
+        nonlocal changed, fleet_scanned, fleet_changes
         if web.hub is not None:
             store = web.hub
             await asyncio.to_thread(store.load)
@@ -175,7 +186,11 @@ def create_app(
         if start_watcher:
             task = asyncio.create_task(
                 watcher.run(
-                    factory, config.claude_home, on_scan=scanned, on_ready=web.watcher_ready.set
+                    factory,
+                    config.claude_home,
+                    on_scan=scanned,
+                    on_change=files_changed,
+                    on_ready=web.watcher_ready.set,
                 ),
                 name="vigil-watcher",
             )
@@ -190,6 +205,8 @@ def create_app(
             )
         if web.fleet is not None:
             fleet_scanned = asyncio.Event()
+            # More than a collector that has stopped leaves behind; a sweep reads what is dropped.
+            fleet_changes = deque(maxlen=FLEET_CHANGES_KEPT)
             web.fleet_tasks = fleet_service.start(
                 web.fleet,
                 config.claude_home,
@@ -197,6 +214,7 @@ def create_app(
                 web.feed,
                 fleet_scanned,
                 web.pusher,
+                fleet_changes,
             )
         try:
             yield
@@ -205,6 +223,7 @@ def create_app(
                 await fleet_service.stop(web.feed, web.fleet_tasks)
                 web.fleet_tasks = None
                 fleet_scanned = None
+                fleet_changes = None
             if pushing is not None:
                 pushing.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

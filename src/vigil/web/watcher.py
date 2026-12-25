@@ -6,6 +6,8 @@ holds `<claude_home>/projects` (`vigil.mounts.watch_mode`):
 - Where file change notifications arrive, it watches that folder with `watchfiles` (inotify) and
   scans again when a transcript changes, at most about once per `debounce_ms` while files keep
   changing. A full rescan also runs every `RESCAN_EVERY` seconds as a safety net for missed events.
+  A change to a transcript scans that file alone, and a change to another file, such as an
+  agent's, scans nothing: the index holds no such file. A deleted file scans everything.
 - Where they cannot (a Windows drive under WSL2), it polls instead (`LiveFiles`): every
   `POLL_EVERY` seconds it reads Claude Code's session registry and looks at the transcripts of the
   running sessions only, and every `NARROW_RESCAN_EVERY` seconds it scans everything.
@@ -139,6 +141,24 @@ class LiveFiles:
         return changed
 
 
+def _sort(
+    changes: Iterable[tuple[Change, str]], projects: Path
+) -> tuple[list[Path], list[Path], bool]:
+    """Of `changes` under `projects`: the files written or new, those of them that are transcripts
+    the index holds (`projects/*/*.jsonl`), and whether only a scan of everything will do. It is
+    so when a file is gone, since one that moved is gone from where it was, and when a file is
+    named by a path that is not under `projects`, which the watch is not known to do."""
+    written = sorted({Path(path) for change, path in changes if change is not Change.deleted})
+    everything = any(change is Change.deleted for change, _ in changes)
+    transcripts = []
+    for path in written:
+        if not path.is_relative_to(projects):
+            everything = True
+        elif path.parent.parent == projects:
+            transcripts.append(path)
+    return written, transcripts, everything
+
+
 def _scan_once(
     conn_factory: Callable[[], sqlite3.Connection],
     claude_home: Path,
@@ -182,6 +202,7 @@ async def _poll(
     poll_every: float,
     rescan_every: float,
     on_scan: Callable[[ScanStats], None] | None,
+    on_change: Callable[[list[Path]], None] | None,
     on_ready: Callable[[], None] | None,
     clock: Callable[[], float],
     sleep: Callable[[float], Awaitable[object]],
@@ -205,6 +226,8 @@ async def _poll(
     while True:
         await sleep(poll_every)
         changed = await look()
+        if changed and on_change is not None:
+            on_change(changed)
         if clock() - last_full >= rescan_every:
             await _scan(conn_factory, claude_home, on_scan)
             last_full = clock()
@@ -221,6 +244,7 @@ async def run(
     tick_ms: int = TICK_MS,
     retry_after: float = RETRY_AFTER,
     on_scan: Callable[[ScanStats], None] | None = None,
+    on_change: Callable[[list[Path]], None] | None = None,
     on_ready: Callable[[], None] | None = None,
     mode: WatchMode | None = None,
     poll_every: float = POLL_EVERY,
@@ -233,7 +257,9 @@ async def run(
     interval. `debounce_ms`, `tick_ms`, and `retry_after` apply to watching for notifications;
     `poll_every`, `clock`, and `sleep` to polling.
 
-    `on_scan` is called after every successful scan. `on_ready` is called once, when the watch is
+    `on_scan` is called after every successful scan. `on_change` is called with the files that
+    were seen to change (written or new, not deleted), agents' files included where notifications
+    arrive, before they are scanned. `on_ready` is called once, when the watch is
     in place: a transcript written after that is indexed within about `debounce_ms` plus the time
     the scan takes.
     """
@@ -251,6 +277,7 @@ async def run(
             poll_every=poll_every,
             rescan_every=NARROW_RESCAN_EVERY if rescan_every is None else rescan_every,
             on_scan=on_scan,
+            on_change=on_change,
             on_ready=on_ready,
             clock=clock,
             sleep=sleep,
@@ -268,6 +295,7 @@ async def run(
             continue
         last_scan = time.monotonic()
         first = True
+        failed = False  # a scan of some files failed: the next one is of everything
         try:
             async for changes in awatch(
                 projects,
@@ -279,9 +307,15 @@ async def run(
                 # The first yield (a change or a tick) proves the watch exists; scan once more to
                 # catch anything written between the startup scan and the watch starting.
                 due = time.monotonic() - last_scan >= rescan_every
-                if changes or first or due:
+                written, transcripts, everything = _sort(changes, projects)
+                if written and on_change is not None:
+                    on_change(written)
+                if first or due or everything or failed:
+                    failed = False
                     await _scan(conn_factory, claude_home, on_scan)
                     last_scan = time.monotonic()
+                elif transcripts:
+                    failed = not await _scan(conn_factory, claude_home, on_scan, transcripts)
                 first = False
                 if not ready:
                     ready = True

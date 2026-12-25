@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import warnings
+from collections import deque
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -163,13 +164,18 @@ def test_a_hub_serves_the_live_page_with_no_claude(
     assert not load_config(hub_env.config_path).claude_home.exists()
 
 
-def test_every_index_scan_is_signalled(
+def test_every_scan_of_everything_is_signalled(
     vigil_env_with_fleet: VigilEnv, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     signals: list[bool] = []
 
     async def collect(
-        store: Any, claude_home: Path, machine: str, feed: Any, scanned: asyncio.Event
+        store: Any,
+        claude_home: Path,
+        machine: str,
+        feed: Any,
+        scanned: asyncio.Event,
+        **options: Any,
     ) -> None:
         while True:
             await scanned.wait()
@@ -183,6 +189,42 @@ def test_every_index_scan_is_signalled(
         # One scan at startup, and one more once the watch is in place.
         assert wait_for(lambda: len(signals) >= 2, WITHIN)
     assert all(signals)
+
+
+def test_a_changed_transcript_is_handed_over_and_asks_for_no_sweep(
+    vigil_env_with_fleet: VigilEnv, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signals = 0
+    handed: list[deque[Path]] = []
+
+    async def collect(
+        store: Any,
+        claude_home: Path,
+        machine: str,
+        feed: Any,
+        scanned: asyncio.Event,
+        *,
+        changes: deque[Path],
+    ) -> None:
+        nonlocal signals
+        handed.append(changes)
+        while True:
+            await scanned.wait()
+            scanned.clear()
+            signals += 1
+
+    monkeypatch.setattr(collector, "run", collect)
+    app = create_app(load_config())
+    web = app.state.vigil
+    transcript = sorted(vigil_env_with_fleet.claude_home.glob("projects/*/*.jsonl"))[0]
+    with local(app):
+        assert wait_for(lambda: signals >= 2, WITHIN)  # at startup, and with the watch in place
+        scan = web.last_scan_at
+        append_tool_call(transcript, "t9", "Read")
+        assert wait_for(lambda: bool(handed[0]) and web.last_scan_at != scan, WITHIN)
+        assert list(handed[0]) == [transcript]
+    assert signals == 2
+    assert handed[0].maxlen is not None
 
 
 def test_health_says_why_the_sender_fails(
@@ -322,7 +364,7 @@ def test_a_task_that_dies_leaves_the_service_running(
     function: str,
     name: str,
 ) -> None:
-    async def die(*args: Any) -> None:
+    async def die(*args: Any, **options: Any) -> None:
         raise RuntimeError("placeholder content")
 
     monkeypatch.setattr(f"vigil.fleet.{module}.{function}", die)

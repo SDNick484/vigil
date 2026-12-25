@@ -7,6 +7,7 @@ import contextlib
 import functools
 import logging
 import sqlite3
+from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -63,15 +64,18 @@ def start(
     feed: FleetFeed,
     scanned: asyncio.Event,
     pusher: HubPusher | None,
+    changes: deque[Path] | None = None,
 ) -> FleetTasks:
     """Start the collector for `machine`, retention, and the outbox when there is a `pusher` to
-    send with. `scanned` is set by the caller after each scan of the index. The store is first
-    opened by the tasks, in their threads, so nothing here waits for it. Call `stop` with the
-    result."""
+    send with. `scanned` is set by the caller after each scan of every transcript, and `changes`
+    gets the files it sees change in between. The store is first opened by the tasks, in their
+    threads, so nothing here waits for it. Call `stop` with the result."""
 
     collecting = _begin(
         COLLECTOR,
-        functools.partial(collector.run, store, claude_home, machine, feed, scanned),
+        functools.partial(
+            collector.run, store, claude_home, machine, feed, scanned, changes=changes
+        ),
     )
     retaining = _begin(
         RETENTION,
