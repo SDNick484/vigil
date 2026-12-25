@@ -32,6 +32,7 @@ All notable changes to this project are recorded here, in the style of
 - On a Claude home on a Windows drive under WSL2, the service polls only the running sessions instead of the whole tree, and `vigil doctor` says which mode it is in (#125).
 - The live view reads a very large transcript a few megabytes at a time, so its first read no longer holds up what running sessions are doing (#125).
 - The live view leaves an agent's file alone once it has not been written for two minutes, whatever its meta file says, and looks at it again once in 5 to 60 seconds, less often the longer it has been quiet: few agents of a workflow are ever marked finished, so a session with hundreds of them had every file looked at twice a second. An agent that writes again is read by every pass again.
+- Opening a database reads the bundled migration files once in a process, not at every open: the live view opens its store twice a second.
 
 ## [0.2.0] - 2026-12-21
 

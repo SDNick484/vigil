@@ -3,6 +3,7 @@ import sqlite3
 import subprocess
 from collections.abc import Sequence
 from datetime import UTC, datetime
+from importlib import resources
 from pathlib import Path
 
 import pytest
@@ -58,6 +59,30 @@ def test_migrations_are_numbered_in_order() -> None:
     found = db.migrations()
     assert [version for version, _, _ in found] == sorted({v for v, _, _ in found})
     assert found[0][:2] == (1, "0001_core.sql")
+
+
+def test_the_bundled_migrations_are_read_once_in_a_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db._bundled.cache_clear()
+    listed: list[str] = []
+    files = resources.files
+
+    def counted(package: str) -> object:
+        listed.append(package)
+        return files(package)
+
+    monkeypatch.setattr(resources, "files", counted)
+    for _ in range(3):
+        connect(tmp_path / "index.db").close()
+        connect(tmp_path / "fleet.db", package="vigil.fleet").close()
+    assert sorted(listed) == ["vigil.fleet", "vigil.index"]
+
+
+def test_a_changed_list_of_migrations_does_not_change_the_next() -> None:
+    first = db.migrations()
+    first.clear()
+    assert db.migrations()[0][:2] == (1, "0001_core.sql")
 
 
 def test_failed_migration_rolls_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

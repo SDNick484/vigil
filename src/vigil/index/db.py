@@ -6,6 +6,7 @@ transaction, and recorded in `schema_migrations`. A migration is never edited on
 change is a new file.
 """
 
+import functools
 import json
 import re
 import sqlite3
@@ -35,6 +36,13 @@ def connect(path: Path, package: str = "vigil.index") -> sqlite3.Connection:
 
 def migrations(package: str = "vigil.index") -> list[tuple[int, str, str]]:
     """Every migration bundled in `package` as `(version, file name, sql)`, in version order."""
+    return list(_bundled(package))
+
+
+@functools.cache
+def _bundled(package: str) -> tuple[tuple[int, str, str], ...]:
+    """The migrations of `package`, read once in a process: a database is opened many times a
+    second, and the files of an installed package do not change under a running one."""
     found: list[tuple[int, str, str]] = []
     for entry in resources.files(package).joinpath("migrations").iterdir():
         match = _MIGRATION_NAME.match(entry.name)
@@ -44,7 +52,7 @@ def migrations(package: str = "vigil.index") -> list[tuple[int, str, str]]:
     versions = [version for version, _, _ in found]
     if len(versions) != len(set(versions)):
         raise RuntimeError(f"duplicate migration numbers in {[name for _, name, _ in found]}")
-    return found
+    return tuple(found)
 
 
 def _migrate(path: Path, package: str) -> None:
