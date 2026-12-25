@@ -50,7 +50,9 @@ def render(row: SessionRow, links: list[SessionRow]) -> str:
     lines += _text("First prompt", row.first_prompt)
     lines += _text("Last you said", row.last_user)
     lines += _text("Last Claude said", row.last_assistant)
-    lines.append(f"Resume:   {resume_command(row)}")
+    command = resume_command(row)
+    if command is not None:
+        lines.append(f"Resume:   {command}")
     return "\n".join(lines)
 
 
@@ -68,7 +70,7 @@ class ShowCommand:
             row = find_session(conn, args.id)
             if row is None:
                 return 1
-            links = chain(conn, row.chain_id)
+            links = chain(conn, row.chain_id, row.harness)
         finally:
             conn.close()
         caps = capabilities()

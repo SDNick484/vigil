@@ -115,7 +115,7 @@ def session_analysis_page(request: Request, session_id: str) -> Any:
             report = load_report(conn, row)
         except OSError:
             error = CANNOT_BE_READ
-        reviews = list_reviews(conn, row.session_id)
+        reviews = list_reviews(conn, row.session_id, row.harness)
         catalog = current_catalog(conn)
     context = {
         "row": row,

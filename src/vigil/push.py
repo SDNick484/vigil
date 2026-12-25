@@ -75,6 +75,7 @@ FIXED_FIELDS = frozenset(
         "short_id",
         "previous_id",
         "chain_id",
+        "harness",
         "machine",
         "status",
         "waiting_on",

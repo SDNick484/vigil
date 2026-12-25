@@ -30,6 +30,7 @@ from enum import Enum, auto
 from hashlib import sha256
 from typing import Annotated, Any, TypedDict, cast, get_args, get_type_hints
 
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.claude.transcript import MAX_REMOTE_URLS, REMOTE_URL
 from vigil.index.db import to_db
 from vigil.index.queries import SessionRow, Status, WaitingOn
@@ -43,6 +44,7 @@ TEXT_LIMIT = 500
 snippets (the index's own limit)."""
 
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}")
+HARNESS_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 _STATUSES: frozenset[str] = frozenset(get_args(Status))
 _WAITING_ON: frozenset[str] = frozenset(get_args(WaitingOn))
@@ -58,6 +60,8 @@ class Kind(Enum):
 
     ID = auto()
     """A session id (`SESSION_ID`)."""
+    HARNESS = auto()
+    """A harness's id (`HARNESS_ID`), known to this vigil or not."""
     CHAIN = auto()
     """A string that is not empty."""
     TEXT = auto()
@@ -87,6 +91,8 @@ class SessionRecord(TypedDict):
     """One session, as JSON-ready values, in the order they are written.
 
     - `id` is the session id (the index's `session_id`); `short_id` is its first 8 characters.
+    - `harness` is the harness the session ran in, `claude-code` when it is absent (a machine on an
+      older release); the session id is unique only within it.
     - `previous_id` is the session this one continued, if known; `chain_id` groups a resume chain.
     - `name` is `label` if set, else `title`, else null (`first_prompt` is a separate field).
     - `started_at` and `last_activity_at` are ISO 8601 strings in UTC (or null).
@@ -112,6 +118,7 @@ class SessionRecord(TypedDict):
 
     id: Annotated[str, Kind.ID]
     short_id: Annotated[str, Kind.TEXT]
+    harness: Annotated[str, Kind.HARNESS]
     name: Annotated[str | None, Kind.TEXT]
     title: Annotated[str | None, Kind.TEXT]
     label: Annotated[str | None, Kind.TEXT]
@@ -168,6 +175,7 @@ def session_to_dict(row: SessionRow) -> dict[str, object]:
     record: SessionRecord = {
         "id": row.session_id,
         "short_id": short_id(row.session_id),
+        "harness": row.harness,
         "name": display_name(row),
         "title": row.title,
         "label": row.label,
@@ -230,6 +238,9 @@ def _check(kind: Kind, value: Any, where: str) -> Any:
         case Kind.ID:
             if not isinstance(value, str) or not SESSION_ID.fullmatch(value):
                 problem = "must be a session id (letters, digits, - and _)"
+        case Kind.HARNESS:
+            if not isinstance(value, str) or not HARNESS_ID.fullmatch(value):
+                problem = "must be a harness id (lowercase letters, digits, and -)"
         case Kind.CHAIN:
             if not isinstance(value, str) or not value:
                 problem = "must be a non-empty string"
@@ -367,6 +378,7 @@ def session_row[R: SessionRow](kind: type[R], record: Mapping[str, Any], **extra
         open_url=record.get("open_url"),
         busy=record.get("busy", False),
         waiting_on=record.get("waiting_on"),
+        harness=record.get("harness", CLAUDE_CODE),
         **extra,
     )
 

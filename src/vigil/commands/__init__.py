@@ -12,6 +12,7 @@ import sys
 from vigil.config import Config
 from vigil.fleet.audit import Action, ActionName, AuditLog, policy_hash
 from vigil.fleet.store import open_store
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
@@ -47,8 +48,11 @@ def find_session(conn: sqlite3.Connection, ident: str) -> SessionRow | None:
     return row
 
 
-def resume_command(row: SessionRow) -> str:
-    """The shell command that resumes `row` by hand, in its folder."""
+def resume_command(row: SessionRow) -> str | None:
+    """The shell command that resumes `row` by hand, in its folder; None for a session of another
+    harness than Claude Code."""
+    if row.harness != CLAUDE_CODE:
+        return None
     command = f"claude --resume {row.session_id}"
     return f"cd {_quoted_folder(row.cwd)} && {command}" if row.cwd else command
 

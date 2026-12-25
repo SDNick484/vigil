@@ -8,6 +8,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Literal
 
+from vigil.harness import CLAUDE_CODE
 from vigil.index.db import from_db, to_db, urls_from_db
 
 Status = Literal["running", "background", "idle", "unknown"]
@@ -72,6 +73,9 @@ class SessionRow:
     """On a hub, the page of the session there (`hub_mode.public_url`)."""
     machine_url: str | None = None
     """On a hub, the owning machine's own vigil (`[[machines]] url`)."""
+    harness: str = CLAUDE_CODE
+    """The harness the session ran in (`vigil.harness.Harness.id`). `session_id` is unique only
+    within it."""
 
 
 @dataclass(frozen=True)
@@ -89,11 +93,12 @@ _VIEW = f"""
     SELECT s.*, m.label AS label, COALESCE(m.pinned, 0) AS pinned,
         COALESCE(m.archived, 0) AS archived, m.note AS note,
         (SELECT group_concat(sm.model, '{_SEP}') FROM session_models sm
-            WHERE sm.session_id = s.session_id) AS models
-    FROM sessions s LEFT JOIN session_meta m ON m.session_id = s.session_id
+            WHERE sm.harness = s.harness AND sm.session_id = s.session_id) AS models
+    FROM sessions s LEFT JOIN session_meta m
+        ON m.harness = s.harness AND m.session_id = s.session_id
 """
 
-_NEWEST_FIRST = "last_activity_at IS NULL, last_activity_at DESC, session_id"
+_NEWEST_FIRST = "last_activity_at IS NULL, last_activity_at DESC, session_id, harness"
 
 _SEARCHED = ("title", "label", "note", "first_prompt", "cwd")
 
@@ -126,6 +131,7 @@ def _row(row: sqlite3.Row) -> SessionRow:
         remote_url=row["remote_url"],
         remote_url_at=from_db(row["remote_url_at"]),
         remote_urls=tuple(urls_from_db(row["remote_urls"])),
+        harness=row["harness"],
     )
 
 
@@ -173,12 +179,13 @@ def list_sessions(
         visible = "1" if include_archived else "archived = 0"
         sql = f"""
             WITH v AS ({_VIEW}),
-            hit AS (SELECT DISTINCT chain_id FROM v WHERE {condition}),
+            hit AS (SELECT DISTINCT harness, chain_id FROM v WHERE {condition}),
             ranked AS (
                 SELECT v.*, row_number() OVER (
-                    PARTITION BY chain_id ORDER BY {_NEWEST_FIRST}
+                    PARTITION BY harness, chain_id ORDER BY {_NEWEST_FIRST}
                 ) AS chain_rank
-                FROM v WHERE chain_id IN (SELECT chain_id FROM hit) AND {visible}
+                FROM v WHERE (harness, chain_id) IN (SELECT harness, chain_id FROM hit)
+                    AND {visible}
             )
             SELECT * FROM ranked WHERE chain_rank = 1 ORDER BY {_NEWEST_FIRST} LIMIT ?
         """
@@ -191,39 +198,39 @@ def list_sessions(
     return [_row(row) for row in conn.execute(sql, params)]
 
 
-def get_session(conn: sqlite3.Connection, session_id: str) -> SessionRow | None:
-    """A session by exact id, else by a unique id prefix, else by exact title (the newest
-    session with that title). None when nothing matches or a prefix is ambiguous."""
+def get_session(
+    conn: sqlite3.Connection, session_id: str, harness: str | None = None
+) -> SessionRow | None:
+    """A session (of `harness` only, when given) by exact id, else by a unique id prefix, else by
+    exact title (the newest session with that title). None when nothing matches, or the id or
+    prefix is ambiguous (two harnesses may use the same id)."""
     ident = session_id.strip()
     if not ident:
         return None
-    row = conn.execute(f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE session_id = ?", (ident,))
-    found = row.fetchone()
-    if found is not None:
-        return _row(found)
-    matches = conn.execute(
-        f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE substr(session_id, 1, ?) = ? LIMIT 2",
-        (len(ident), ident),
-    ).fetchall()
-    if len(matches) == 1:
-        return _row(matches[0])
-    if matches:
-        return None
+    of_harness = f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE (?1 IS NULL OR harness = ?1) AND "
+    for condition in ("session_id = ?2", "substr(session_id, 1, length(?2)) = ?2"):
+        matches = conn.execute(f"{of_harness} {condition} LIMIT 2", (harness, ident)).fetchall()
+        if matches:
+            return _row(matches[0]) if len(matches) == 1 else None
     titled = conn.execute(
-        f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE title = ? ORDER BY {_NEWEST_FIRST} LIMIT 1",
-        (ident,),
+        f"{of_harness} title = ?2 ORDER BY {_NEWEST_FIRST} LIMIT 1", (harness, ident)
     ).fetchone()
     return _row(titled) if titled is not None else None
 
 
-def chain(conn: sqlite3.Connection, chain_id: str) -> list[SessionRow]:
-    """Every session in a resume chain, oldest first."""
+def chain(conn: sqlite3.Connection, chain_id: str, harness: str = CLAUDE_CODE) -> list[SessionRow]:
+    """Every session in a resume chain of `harness`, oldest first."""
     rows = conn.execute(
-        f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE chain_id = ? "
+        f"WITH v AS ({_VIEW}) SELECT * FROM v WHERE harness = ? AND chain_id = ? "
         "ORDER BY started_at IS NULL, started_at, last_activity_at, session_id",
-        (chain_id,),
+        (harness, chain_id),
     )
     return [_row(row) for row in rows]
+
+
+def harnesses(conn: sqlite3.Connection) -> set[str]:
+    """The harnesses that some indexed session ran in."""
+    return {row[0] for row in conn.execute("SELECT DISTINCT harness FROM sessions")}
 
 
 def list_projects(conn: sqlite3.Connection) -> list[ProjectRow]:
@@ -250,15 +257,16 @@ def list_projects(conn: sqlite3.Connection) -> list[ProjectRow]:
 def set_meta(
     conn: sqlite3.Connection,
     session_id: str,
+    harness: str = CLAUDE_CODE,
     *,
     label: str | None | Literal[Unset.UNSET] = UNSET,
     pinned: bool | Literal[Unset.UNSET] = UNSET,
     archived: bool | Literal[Unset.UNSET] = UNSET,
     note: str | None | Literal[Unset.UNSET] = UNSET,
 ) -> None:
-    """Change vigil's own metadata for a session; only the fields given change. Stored in the
-    index (never in the Claude home) and kept across rescans. Does not check that the session
-    is indexed."""
+    """Change vigil's own metadata for a session of `harness`; only the fields given change.
+    Stored in the index (never in the harness's home) and kept across rescans. Does not check
+    that the session is indexed."""
     changes: dict[str, object] = {}
     if label is not UNSET:
         changes["label"] = label
@@ -271,14 +279,14 @@ def set_meta(
     now = to_db(datetime.now(UTC))
     with conn:
         conn.execute(
-            "INSERT INTO session_meta (session_id, updated_at) VALUES (?, ?) "
-            "ON CONFLICT (session_id) DO NOTHING",
-            (session_id, now),
+            "INSERT INTO session_meta (harness, session_id, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT (harness, session_id) DO NOTHING",
+            (harness, session_id, now),
         )
         assignments = ", ".join(f"{column} = ?" for column in [*changes, "updated_at"])
         conn.execute(
-            f"UPDATE session_meta SET {assignments} WHERE session_id = ?",
-            [*changes.values(), now, session_id],
+            f"UPDATE session_meta SET {assignments} WHERE harness = ? AND session_id = ?",
+            [*changes.values(), now, harness, session_id],
         )
 
 

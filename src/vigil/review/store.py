@@ -9,6 +9,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from vigil.harness import CLAUDE_CODE
 from vigil.index.db import from_db, to_db
 from vigil.review.numbers import SessionNumbers, numbers_from_dict, numbers_to_dict
 from vigil.review.schema import Advice, Suggestion, Verdict
@@ -236,11 +237,14 @@ def get_review(conn: sqlite3.Connection, review_id: int) -> Review | None:
     return _review(row) if row is not None else None
 
 
-def list_reviews(conn: sqlite3.Connection, session_id: str) -> list[Review]:
-    """The reviews of `session_id`, newest first."""
+def list_reviews(
+    conn: sqlite3.Connection, session_id: str, harness: str = CLAUDE_CODE
+) -> list[Review]:
+    """The reviews of the session `session_id` of `harness`, newest first."""
     rows = conn.execute(
-        "SELECT * FROM reviews WHERE session_id = ? ORDER BY created_at DESC, id DESC",
-        (session_id,),
+        "SELECT * FROM reviews WHERE harness = ? AND session_id = ? "
+        "ORDER BY created_at DESC, id DESC",
+        (harness, session_id),
     )
     return [_review(row) for row in rows]
 

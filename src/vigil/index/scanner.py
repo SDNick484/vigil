@@ -112,8 +112,8 @@ def _scan_file(
     if state is not None and (state.size, state.mtime_ns) == (size, mtime_ns):
         return "skipped"
 
-    old_id = _session_for_path(conn, key)
-    prior = _load_facts(conn, old_id) if old_id is not None else None
+    old_id = _session_for_path(conn, harness.id, key)
+    prior = _load_facts(conn, harness.id, old_id) if old_id is not None else None
     start = 0
     if (
         state is not None
@@ -137,8 +137,10 @@ def _scan_file(
         return "skipped"
     if result.end_offset > 0:
         if old_id is not None and old_id != facts.session_id:
-            conn.execute("DELETE FROM sessions WHERE session_id = ?", (old_id,))
-        _store_facts(conn, facts, key, machine)
+            conn.execute(
+                "DELETE FROM sessions WHERE harness = ? AND session_id = ?", (harness.id, old_id)
+            )
+        _store_facts(conn, harness.id, facts, key, machine)
     conn.execute(
         "INSERT INTO file_state (path, size, mtime_ns, offset) VALUES (?, ?, ?, ?) "
         "ON CONFLICT (path) DO UPDATE SET "
@@ -163,28 +165,25 @@ def _file_state(conn: sqlite3.Connection, key: str) -> _FileState | None:
     return _FileState(row["size"], row["mtime_ns"], row["offset"]) if row else None
 
 
-def _session_for_path(conn: sqlite3.Connection, key: str) -> str | None:
+def _session_for_path(conn: sqlite3.Connection, harness: str, key: str) -> str | None:
     row = conn.execute(
-        "SELECT session_id FROM sessions WHERE transcript_path = ?", (key,)
+        "SELECT session_id FROM sessions WHERE harness = ? AND transcript_path = ?", (harness, key)
     ).fetchone()
     return cast(str, row["session_id"]) if row else None
 
 
-def _load_facts(conn: sqlite3.Connection, session_id: str) -> SessionFacts | None:
+def _load_facts(conn: sqlite3.Connection, harness: str, session_id: str) -> SessionFacts | None:
     """The stored facts of a session, exactly as the parser left them."""
-    row = conn.execute("SELECT * FROM sessions WHERE session_id = ?", (session_id,)).fetchone()
+    whose = "WHERE harness = ? AND session_id = ?"
+    session = (harness, session_id)
+    row = conn.execute(f"SELECT * FROM sessions {whose}", session).fetchone()
     if row is None:
         return None
     models = {
-        r["model"]
-        for r in conn.execute(
-            "SELECT model FROM session_models WHERE session_id = ?", (session_id,)
-        )
+        r["model"] for r in conn.execute(f"SELECT model FROM session_models {whose}", session)
     }
     features: Counter[tuple[FeatureKind, str]] = Counter()
-    for r in conn.execute(
-        "SELECT kind, name, count FROM session_features WHERE session_id = ?", (session_id,)
-    ):
+    for r in conn.execute(f"SELECT kind, name, count FROM session_features {whose}", session):
         features[cast(FeatureKind, r["kind"]), r["name"]] = r["count"]
     return SessionFacts(
         session_id=row["session_id"],
@@ -207,11 +206,14 @@ def _load_facts(conn: sqlite3.Connection, session_id: str) -> SessionFacts | Non
     )
 
 
-def _store_facts(conn: sqlite3.Connection, facts: SessionFacts, key: str, machine: str) -> None:
+def _store_facts(
+    conn: sqlite3.Connection, harness: str, facts: SessionFacts, key: str, machine: str
+) -> None:
     sid = facts.session_id
     existing = conn.execute(
-        "SELECT cwd, project_key, project_label, chain_id FROM sessions WHERE session_id = ?",
-        (sid,),
+        "SELECT cwd, project_key, project_label, chain_id FROM sessions "
+        "WHERE harness = ? AND session_id = ?",
+        (harness, sid),
     ).fetchone()
     # Keep a session's project once known, so it stays grouped if its folder later disappears.
     if existing is not None and existing["cwd"] == facts.cwd:
@@ -222,12 +224,12 @@ def _store_facts(conn: sqlite3.Connection, facts: SessionFacts, key: str, machin
     conn.execute(
         """
         INSERT INTO sessions (
-            session_id, cwd, git_branch, version, title, first_prompt, last_user,
+            harness, session_id, cwd, git_branch, version, title, first_prompt, last_user,
             last_assistant, started_at, last_activity_at, message_count, previous_session_id,
             machine, project_key, project_label, chain_id, transcript_path, remote_url,
             remote_url_at, remote_urls
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (session_id) DO UPDATE SET
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT (harness, session_id) DO UPDATE SET
             cwd = excluded.cwd, git_branch = excluded.git_branch, version = excluded.version,
             title = excluded.title, first_prompt = excluded.first_prompt,
             last_user = excluded.last_user, last_assistant = excluded.last_assistant,
@@ -240,6 +242,7 @@ def _store_facts(conn: sqlite3.Connection, facts: SessionFacts, key: str, machin
             remote_urls = excluded.remote_urls
         """,
         (
+            harness,
             sid,
             facts.cwd,
             facts.git_branch,
@@ -262,48 +265,57 @@ def _store_facts(conn: sqlite3.Connection, facts: SessionFacts, key: str, machin
             json.dumps(facts.remote_urls),
         ),
     )
-    conn.execute("DELETE FROM session_models WHERE session_id = ?", (sid,))
+    whose = "WHERE harness = ? AND session_id = ?"
+    conn.execute(f"DELETE FROM session_models {whose}", (harness, sid))
     conn.executemany(
-        "INSERT INTO session_models (session_id, model) VALUES (?, ?)",
-        [(sid, model) for model in sorted(facts.models)],
+        "INSERT INTO session_models (harness, session_id, model) VALUES (?, ?, ?)",
+        [(harness, sid, model) for model in sorted(facts.models)],
     )
-    conn.execute("DELETE FROM session_features WHERE session_id = ?", (sid,))
+    conn.execute(f"DELETE FROM session_features {whose}", (harness, sid))
     conn.executemany(
-        "INSERT INTO session_features (session_id, kind, name, count) VALUES (?, ?, ?, ?)",
-        [(sid, kind, name, count) for (kind, name), count in sorted(facts.features.items())],
+        "INSERT INTO session_features (harness, session_id, kind, name, count) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [
+            (harness, sid, kind, name, count)
+            for (kind, name), count in sorted(facts.features.items())
+        ],
     )
 
 
 def link_chains(conn: sqlite3.Connection) -> int:
     """Set every session's `chain_id` to the root of its `previous_session_id` links: the
     earliest session reachable whose previous session is unknown or not indexed. A session with
-    no link is its own chain. Links are never guessed (for example from timing). Returns the
-    number of rows changed."""
-    rows = conn.execute("SELECT session_id, previous_session_id, chain_id FROM sessions").fetchall()
-    previous = {r["session_id"]: r["previous_session_id"] for r in rows}
-    roots: dict[str, str] = {}
+    no link is its own chain. A link leads to a session of the same harness, and is never guessed
+    (for example from timing). Returns the number of rows changed."""
+    rows = conn.execute(
+        "SELECT harness, session_id, previous_session_id, chain_id FROM sessions"
+    ).fetchall()
+    previous = {(r["harness"], r["session_id"]): r["previous_session_id"] for r in rows}
+    roots: dict[tuple[str, str], str] = {}
 
-    def root_of(sid: str) -> str:
+    def root_of(harness: str, sid: str) -> str:
         path: list[str] = []
         seen: set[str] = set()
         current = sid
-        while current not in roots:
+        while (harness, current) not in roots:
             seen.add(current)
             path.append(current)
-            parent = previous.get(current)
-            if parent is None or parent not in previous or parent in seen:
-                roots[current] = current
+            parent = previous.get((harness, current))
+            if parent is None or (harness, parent) not in previous or parent in seen:
+                roots[harness, current] = current
                 break
             current = parent
-        root = roots[current]
+        root = roots[harness, current]
         for node in path:
-            roots[node] = root
+            roots[harness, node] = root
         return root
 
     changes = [
-        (root_of(r["session_id"]), r["session_id"])
+        (root, r["harness"], r["session_id"])
         for r in rows
-        if root_of(r["session_id"]) != r["chain_id"]
+        if (root := root_of(r["harness"], r["session_id"])) != r["chain_id"]
     ]
-    conn.executemany("UPDATE sessions SET chain_id = ? WHERE session_id = ?", changes)
+    conn.executemany(
+        "UPDATE sessions SET chain_id = ? WHERE harness = ? AND session_id = ?", changes
+    )
     return len(changes)

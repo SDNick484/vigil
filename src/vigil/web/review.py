@@ -55,6 +55,7 @@ from vigil.config import ConfigError
 from vigil.config_edit import add_default_flags
 from vigil.flags import FlagRefused, check, parse_suggested
 from vigil.fleet.audit import Action, ActionName
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.claude.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.index.queries import SessionRow, get_session, vigil_launch_flags
 from vigil.paths import config_path
@@ -384,7 +385,7 @@ def review_fragment(request: Request, session_id: str, review_id: int) -> Any:
     with connection(request) as conn:
         review = get_review(conn, review_id)
         catalog = current_catalog(conn)
-        row = get_session(conn, review.session_id) if review is not None else None
+        row = get_session(conn, review.session_id, CLAUDE_CODE) if review is not None else None
     if review is None:
         return _gone(review_id)
     if review.session_id != session_id:
@@ -422,7 +423,7 @@ def reviews(request: Request, session_id: str) -> list[dict[str, object]]:
         row = get_session(conn, session_id)
         if row is None:
             raise HTTPException(status_code=404, detail=_no_session(session_id))
-        found = list_reviews(conn, row.session_id)
+        found = list_reviews(conn, row.session_id, row.harness)
     return [review_to_dict(review) for review in found]
 
 
@@ -464,7 +465,7 @@ def _suggestion(
     suggestion = review.suggestions[index]
     if suggestion.kind != kind:
         return _refusal(409, f"not a {kind} suggestion")
-    row = get_session(conn, review.session_id)
+    row = get_session(conn, review.session_id, CLAUDE_CODE)
     if row is None or row.session_id != review.session_id:
         return _refusal(404, _no_session(review.session_id))
     return row, suggestion

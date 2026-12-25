@@ -821,12 +821,13 @@ def filter_sessions[R: SessionRow](
     ]
     if not collapse_chains:
         return hits
-    chains = {row.chain_id for row in hits}
-    seen: set[str] = set()
+    chains = {(row.harness, row.chain_id) for row in hits}
+    seen: set[tuple[str, str]] = set()
     result: list[R] = []
     for row in visible:
-        if row.chain_id in chains and row.chain_id not in seen:
-            seen.add(row.chain_id)
+        key = (row.harness, row.chain_id)
+        if key in chains and key not in seen:
+            seen.add(key)
             result.append(row)
     return result
 

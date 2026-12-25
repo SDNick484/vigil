@@ -214,8 +214,9 @@ def test_a_hub_takes_a_snapshot_from_the_previous_release(
     assert [row["id"] for row in served] == [row.session_id for row in ROWS]
     set_by_the_hub = {"stale", "received_at", "resume_url", "machine_url"}
     for got, was in zip(served, sent["sessions"], strict=True):
-        assert set(got) == set(was)
-        for key in set(got) - set_by_the_hub:
+        assert set(got) == set(was) | {"harness"}
+        assert got["harness"] == "claude-code"  # which 0.2.0 did not say
+        for key in set(was) - set_by_the_hub:
             assert got[key] == (was[key][:500] if key == "note" and was[key] else was[key]), key
 
 

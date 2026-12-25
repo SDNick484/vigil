@@ -32,6 +32,7 @@ from typing import IO, Literal
 
 from vigil.config import ResumeConfig
 from vigil.flags import FlagRefused, check, merge
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.claude.cli import (
     SESSION_ID,
     Capabilities,
@@ -249,6 +250,16 @@ def _method(caps: Capabilities, cfg: ResumeConfig, env: Mapping[str, str]) -> Li
     )
 
 
+def check_harness(session: SessionRow, action: str) -> None:
+    """Raise ResumeRefused unless `session` is one of Claude Code's: `action` runs `claude` on its
+    id, which means nothing, or another session, to `claude` when another harness gave it."""
+    if session.harness != CLAUDE_CODE:
+        raise ResumeRefused(
+            f"cannot {action}: {short_id(session.session_id)} is a session of {session.harness}, "
+            f"and vigil can {action} only Claude Code sessions"
+        )
+
+
 def plan_resume(
     session: SessionRow,
     caps: Capabilities,
@@ -259,7 +270,8 @@ def plan_resume(
 ) -> ResumePlan:
     """Decide how to resume `session`. Starts nothing (it only looks at the filesystem and PATH).
 
-    Raises ResumeRefused when the session is open in an ordinary terminal, its folder is gone,
+    Raises ResumeRefused when it is not a Claude Code session (`check_harness`), it is open in an
+    ordinary terminal, its folder is gone,
     neither `claude --bg` nor tmux is available, `claude` is not on PATH, or the config is bad.
     A session already running in the background is attached to, never started again. While
     `TERMINAL_ALLOWED` is False a live session with a Remote Control link (`joinable_link`) gets a
@@ -272,6 +284,7 @@ def plan_resume(
     (a default flag they also have takes their value), and are refused unless `vigil.flags.check`
     allows them; a live session is joined or attached to as it is, without them.
     """
+    check_harness(session, "resume")
     session_id = session.session_id
     if not SESSION_ID.fullmatch(session_id):
         raise ResumeRefused(f"not a valid session id: {session_id!r}")

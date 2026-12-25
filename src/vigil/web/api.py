@@ -44,6 +44,7 @@ from vigil.resume import (
     ResumePlan,
     ResumeRefused,
     attach_argv,
+    check_harness,
     execute,
     joinable_link,
     plan_resume,
@@ -69,10 +70,10 @@ class SessionOut(SessionRecord):
 
 class SessionDetailOut(SessionOut):
     """One session with its resume chain (oldest first) and the command that resumes it by hand,
-    as `vigil show --json` prints it."""
+    as `vigil show --json` prints it (null for a session of another harness)."""
 
     chain: list[SessionOut]
-    resume_command: str
+    resume_command: str | None
 
 
 class ProjectOut(BaseModel):
@@ -281,7 +282,7 @@ def session_detail(request: Request, session_id: str) -> dict[str, object]:
         row = get_session(conn, session_id)
         if row is None:
             raise HTTPException(status_code=404, detail=_no_session(session_id))
-        links = chain(conn, row.chain_id)
+        links = chain(conn, row.chain_id, row.harness)
     row, *links = _with_status(request, [row, *links])
     data = session_to_dict(row)
     data["chain"] = [session_to_dict(link) for link in links]
@@ -565,6 +566,7 @@ def restart_remote(
 def _restart(web: WebState, conn: sqlite3.Connection, row: SessionRow, action: Action) -> _Started:
     """Stop `row` and start it again, once `action` is recorded, unless it can already be joined.
     Raises ResumeRefused, or AuditError with nothing stopped."""
+    check_harness(row, "restart")
     caps, listed = web.live.get(fresh=True)
     live = listed or {}
     running = live.get(row.session_id)
@@ -724,8 +726,16 @@ def meta(
         if row is None:
             return refusal_response(404, _no_session(session_id))
         if fields:
-            set_meta(conn, row.session_id, label=label, note=note, pinned=pinned, archived=archived)
-        updated = get_session(conn, row.session_id)
+            set_meta(
+                conn,
+                row.session_id,
+                row.harness,
+                label=label,
+                note=note,
+                pinned=pinned,
+                archived=archived,
+            )
+        updated = get_session(conn, row.session_id, row.harness)
     if updated is None:  # removed by a concurrent rescan meanwhile
         return refusal_response(404, _no_session(session_id))
     (updated,) = _with_status(request, [updated])
