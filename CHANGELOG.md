@@ -20,8 +20,10 @@ All notable changes to this project are recorded here, in the style of
 - The `observe` scope, which opens the pages, the API, and the live stream and can change nothing; an optional `name` for each `[[server.tokens]]` entry; and an audit log of every control action, chained by hash, copied to the hub with the live view on, and checked by `vigil audit verify`. An action that cannot be recorded is refused.
 - The workspaces of delegations (`vigil.delegate`), which nothing uses yet: a fresh copy of an allowed repository for a worker, and fetching, measuring, taking, and discarding its work without running a program the worker left there.
 - A parser that tells which files, and which of their lines, a shell command read, searched, or removed, and gives up on what it is not sure of (`vigil.touches.shell`). Nothing uses it yet (#147).
+- A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. Nothing fills it yet (#147).
 
 ### Changed
+- The design allows a map of the files that agents read and edit, on the dev machine only: file paths and line numbers are local data and never events (ADR 0018, #147). Nothing uses it yet.
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
 - `deploy/alpine/install.sh` refuses, and changes nothing, on a host where ha-deploy deploys the hub (`/opt/vigil/current` exists).
 - `/healthz` and `/api/v1/health` report the commit from a `COMMIT` file that also names the repository on a second line, as ha-deploy writes it; the repository is not shown.

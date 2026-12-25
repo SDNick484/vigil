@@ -130,6 +130,7 @@ def test_default_flags_error_names_the_flag_and_why(tmp_path: Path) -> None:
         "fleet = true",
         "[fleet]\nenabled = 'yes'",
         "[fleet]\nenabled = 1",
+        "[fleet]\ntouches = 'no'",
         "port = ",
     ],
 )
@@ -508,6 +509,16 @@ def test_hub_client_refused(tmp_path: Path, text: str, where: str) -> None:
 def test_fleet_is_off_by_default(tmp_path: Path) -> None:
     assert load_config(write(tmp_path, "")).fleet.enabled is False
     assert load_config(write(tmp_path, "[fleet]\nenabled = true\n")).fleet.enabled is True
+
+
+def test_touches_are_on_with_the_fleet_and_can_be_turned_off(tmp_path: Path) -> None:
+    def keeps(text: str) -> bool:
+        return load_config(write(tmp_path, text)).fleet.keeps_touches
+
+    assert keeps("") is False
+    assert keeps("[fleet]\ntouches = true\n") is False
+    assert keeps("[fleet]\nenabled = true\n") is True
+    assert keeps("[fleet]\nenabled = true\ntouches = false\n") is False
 
 
 def test_unknown_fleet_key_raises(tmp_path: Path) -> None:
