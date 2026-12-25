@@ -788,13 +788,14 @@ Stated plainly, because several of these cannot be fixed by vigil:
 
 ### Running git for the map
 
-The map asks git which files a repository has, and an agent may have written that repository's
-configuration. So the map runs only `git ls-files` and `git status`, with the environment, the
-overrides, and the flags of the next section, and with `GIT_NO_LAZY_FETCH=1`, so that a partial
-clone fetches nothing. With those overrides a `filter.<name>.clean` program can still run on
-`git status`, because its name is not known beforehand. The map therefore reads the configuration
-first, and does not run `git status` in a repository that names a filter program: it then shows the
-files without saying which are changed.
+The map asks git which files a repository has and which of them are changed, and an agent may have
+written that repository's configuration. With every override of the next section set, a
+`filter.<name>.clean` program can still run on `git status`, because its name is not known
+beforehand. So, as with a workspace, `git status` runs with an empty git directory of vigil's own
+that borrows the repository's objects and reads its index. Of the repository's configuration, git
+is told only settings from a fixed list about how files are compared, such as `core.fileMode`,
+none of which can name a program or a file. With `GIT_NO_LAZY_FETCH=1`, a partial clone fetches
+nothing. The repository is not written to.
 
 ### Running git against a workspace
 
