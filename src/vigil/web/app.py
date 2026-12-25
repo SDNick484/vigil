@@ -22,11 +22,12 @@ from vigil.fleet.store import open_store
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
-from vigil.paths import data_dir, fleet_path, index_path
+from vigil.paths import data_dir, fleet_path, index_path, touches_path
 from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
 from vigil.review.store import fail_if_running, fail_running
+from vigil.touches import store as touches
 from vigil.web import (
     LiveStatus,
     WebState,
@@ -108,7 +109,8 @@ def create_app(
     With `config.fleet.enabled`, a vigil that is not a hub keeps a fleet store of its own, made by
     the first pass, and collects this machine's events into it while it runs; with `config.hub`
     too, they are sent to that hub (`vigil.fleet.service`). A hub does neither, whatever the
-    setting says.
+    setting says. Which files the sessions used is kept apart from the events, for a day
+    (`vigil.touches`); without `config.fleet.keeps_touches`, that store is deleted.
 
     Every control action is recorded in the audit log (`vigil.fleet.audit`), which is in the fleet
     store too: with fleet off, the first such action creates it. A hub has no such action.
@@ -216,9 +218,13 @@ def create_app(
                 web.pusher,
                 fleet_changes,
             )
+        # In the background: nothing waits for a store that somebody else holds.
+        keep_or_discard = touches.run if config.fleet.keeps_touches else touches.discard
+        expiring = asyncio.create_task(keep_or_discard(touches_path()), name="vigil-touches")
         try:
             yield
         finally:
+            await fleet_service.end(expiring)
             if web.fleet_tasks is not None:
                 await fleet_service.stop(web.feed, web.fleet_tasks)
                 web.fleet_tasks = None
