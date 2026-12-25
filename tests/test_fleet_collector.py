@@ -955,6 +955,194 @@ def test_the_final_read_of_a_session_lists_its_agents_again(
     assert stepped.count("tool.started") == before + 2
 
 
+def aged(paths: Sequence[Path], seconds: float) -> None:
+    """Make `paths` look last written `seconds` ago."""
+    at = time.time() - seconds
+    for path in paths:
+        os.utime(path, (at, at))
+
+
+def writer(main: Path) -> Callable[[], None]:
+    """Adds one tool call to `main` at each call."""
+    lines = 0
+
+    def write() -> None:
+        nonlocal lines
+        lines += 1
+        append_tool_call(main, f"more{lines}", "Read")
+
+    return write
+
+
+def test_an_idle_live_pass_costs_nothing_for_an_agent_that_stopped_writing(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Few agents of a workflow are ever marked finished.
+    main = install_one_transcript(claude_home, lines=2)
+    *quiet, working = install_agents(main, 301, finished=False)
+    aged(quiet, 600)
+    registry = write_registry(claude_home, SESSION)
+    stepped.until(3)
+    assert stepped.count("agent.started") == 301 and stepped.count("agent.finished") == 0
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(4)
+    assert sorted(calls.stats) == sorted(map(str, [registry, main, working]))
+    assert calls.opens == [str(registry)]
+    assert calls.listings == [str(registry.parent)]
+
+
+def test_an_agent_that_wrote_two_minutes_ago_is_still_read_by_every_pass(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (thinking,) = install_agents(main, 1, finished=False)
+    aged([thinking], collector.QUIET_AFTER - 30)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(6)
+    assert calls.stats.count(str(thinking)) >= 3  # and once more when the files are listed
+
+
+def test_a_writing_session_looks_at_a_quiet_agent_once_in_five_seconds(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    quiet = install_agents(main, 300, finished=False)
+    aged(quiet, 600)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(13, step=0.5, each=writer(main))
+    assert stepped.count("tool.started") == 1 + 300 + 20
+    assert not [path for path in calls.opens if path.endswith(".meta.json")]
+    looks = Counter(path for path in calls.stats if "agent-open" in path)
+    assert len(looks) == 300 and max(looks.values()) <= 3
+
+
+def test_an_agent_quiet_for_hours_is_looked_at_once_a_minute(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    quiet = install_agents(main, 50, finished=False)
+    aged(quiet, 4 * 3600)
+    write_registry(claude_home, SESSION)
+    stepped.until(10)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(130, step=0.5, each=writer(main))
+    looks = Counter(path for path in calls.stats if "agent-open" in path)
+    assert len(looks) == 50 and max(looks.values()) <= 2
+
+
+def test_a_quiet_agent_that_writes_again_is_read_by_every_pass(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    quiet = install_agents(main, 300, finished=False)
+    aged(quiet, 600)
+    write_registry(claude_home, SESSION)
+    stepped.until(3)
+    write = writer(main)
+    stepped.until(7, step=0.5, each=write)
+    before = stepped.count("tool.started")
+    append_tool_call(quiet[7], "again", "Grep")
+    stepped.until(12, step=0.5, each=write)
+    assert stepped.count("tool.started") == before + 10 + 1
+    append_tool_call(quiet[7], "and-again", "Grep")
+    stepped.until(12.5, step=0.5)
+    assert stepped.count("tool.started") == before + 10 + 2
+
+
+def test_a_quiet_agent_that_writes_again_while_its_parent_waits_is_read(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    quiet = install_agents(main, 3, finished=False)
+    aged(quiet, 4 * 3600)
+    write_registry(claude_home, SESSION)
+    stepped.until(40)
+    before = stepped.count("tool.started")
+    append_tool_call(quiet[1], "again", "Grep")
+    stepped.until(40 + collector.SETTLED_MOST + collector.DISCOVER_EVERY)
+    assert stepped.count("tool.started") == before + 1
+
+
+def test_a_quiet_agent_marked_finished_is_finished_when_its_session_ends(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (agent,) = install_agents(main, 1, finished=False)
+    aged([agent], 600)
+    registry = write_registry(claude_home, SESSION)
+    stepped.until(8)
+    assert stepped.count("agent.finished") == 0
+    agent.with_suffix(".meta.json").write_text('{"finished": true}')
+    registry.unlink()
+    stepped.until(stepped.now + 0.5, step=0.5)
+    assert stepped.count("agent.finished") == 1
+
+
+def test_a_quiet_agent_marked_finished_is_finished_by_the_next_sweep(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    (agent,) = install_agents(main, 1, finished=False)
+    aged([agent], 600)
+    write_registry(claude_home, SESSION)
+    stepped.until(8)
+    agent.with_suffix(".meta.json").write_text('{"finished": true}')
+    stepped.sweep()
+    assert stepped.count("agent.finished") == 1
+    # Then it writes again, and is read as any finished agent that does.
+    append_tool_call(agent, "again", "Grep")
+    before = stepped.count("tool.started")
+    stepped.until(8 + 2 * collector.DISCOVER_EVERY)
+    assert stepped.count("tool.started") == before + 1
+
+
+def test_the_main_transcript_is_never_left_alone(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    aged([main], 4 * 3600)
+    write_registry(claude_home, SESSION)
+    stepped.until(40)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.until(45)
+    assert calls.stats.count(str(main)) == 5
+
+
+def test_live_passes_over_quiet_agents_store_what_one_sweep_stores(
+    stepped: Stepped, claude_home: Path, tmp_path: Path
+) -> None:
+    main = install_one_transcript(claude_home, lines=3)
+    install_agents(main, 4)
+    quiet = install_agents(main, 6, finished=False)
+    aged(quiet, 900)
+    write_registry(claude_home, SESSION)
+    write = writer(main)
+    stepped.until(20, step=0.5, each=write)
+    append_tool_call(quiet[2], "again", "Grep")
+    quiet[4].with_suffix(".meta.json").write_text('{"finished": true}')
+    stepped.until(100, step=0.5, each=write)
+    stepped.sweep()
+
+    def ids(db: Path, names: str) -> set[str]:
+        with closing(open_store(db)) as conn:
+            return {row[0] for row in conn.execute(f"SELECT id FROM events WHERE {names}")}
+
+    with closing(open_store(tmp_path / "once.db")) as conn:
+        collect_files(conn, claude_home, "desk")
+    from_files = "name NOT LIKE 'session.%' AND name != 'adapter.drift'"
+    assert ids(stepped.db, from_files) == ids(tmp_path / "once.db", from_files)
+    assert ids(tmp_path / "once.db", "name = 'tool.started'")
+
+
 def test_a_live_session_that_moves_is_followed(
     stepped: Stepped, claude_home: Path, caplog: pytest.LogCaptureFixture
 ) -> None:

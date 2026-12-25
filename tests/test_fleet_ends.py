@@ -516,7 +516,8 @@ def test_a_finished_agent_that_is_resumed_finishes_twice(
     second = T0 + minutes(30)
     add_call(agent, "last", second)
     agent.with_suffix(".meta.json").write_text('{"finished": true}')
-    passes(stepped, 5)
+    # The file looked last written weeks ago, so by now it is looked at once a minute.
+    passes(stepped, 50)
     lane = now_drawn(stepped.db)["done0"]
     assert lane.end == second
     assert [s.state for s in lane.segments] == ["running", "ended", "running"]

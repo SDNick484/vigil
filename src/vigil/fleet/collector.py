@@ -72,7 +72,16 @@ LAST_LOOK = 5.0
 """Seconds after a live session's last change when its files are listed once more: an agent may
 start to write only after its parent's last line."""
 FINISHED_EVERY = 5.0
-"""The least time (s) between two looks at whether a live session's finished agents run again."""
+"""The least time (s) between two looks at whether a live session's settled agents run again."""
+QUIET_AFTER = 120.0
+"""Seconds since an agent's file was last written after which it is settled whatever its meta file
+says: few agents of a workflow are ever marked finished, and a session can hold hundreds."""
+QUIET_RATIO = 240.0
+"""A settled file last written `n` seconds ago is looked at once in `n / QUIET_RATIO` seconds: once
+in `FINISHED_EVERY` for the first twenty minutes, as that is the least,"""
+SETTLED_MOST = 60.0
+"""and once in this many (s) at most, which it comes to after four hours. The looks are made when
+a session's files are listed, so a look can come up to `FINISHED_EVERY` seconds after it is due."""
 FOLDERS_EVERY = 5.0
 """The least time (s) between two listings of `projects/` made for lookups that missed."""
 LOG_EVERY = 60.0
@@ -134,6 +143,8 @@ class CollectStats:
     """`drift` by harness version and name."""
     partial: int = 0
     """Files that hold more than one read took."""
+    unchanged_since: float | None = field(default=None, compare=False)
+    """For one source that was not read: when it was last written, in epoch seconds."""
 
 
 DRIFT = "drift"
@@ -214,6 +225,13 @@ def _counts(names: Counter[str]) -> str:
     return ",".join(f"{name}={count}" for name, count in sorted(kept.items()))
 
 
+def _silent_for(stats: CollectStats) -> float:
+    """Seconds since the one source of `stats`, which was not read, was last written. The two
+    times can come from two clocks, when the Claude home is on a Windows drive: seconds apart at
+    most, against `QUIET_AFTER`."""
+    return 0.0 if stats.unchanged_since is None else time.time() - stats.unchanged_since
+
+
 def _row_key(key: str, *, finished: bool) -> str:
     """What the source `key` is recorded under. The meta file can say "finished" after the
     transcript's last line was read: a finished source is recorded under a key of its own, so that
@@ -230,7 +248,7 @@ def _collect_source(
     known = get_source(conn, key)
     status = source.path.stat()
     if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
-        return CollectStats(0, 0, Counter())
+        return CollectStats(0, 0, Counter(), unchanged_since=status.st_mtime)
     if source.finished:
         # A read under way is recorded under the plain key, and goes before what an earlier finish
         # left under the other one.
@@ -480,8 +498,14 @@ class _Tracked:
     settled_at: float
     """When `settled` was last checked."""
     settled: dict[str, Path] = field(default_factory=dict)
-    """The finished agents, by key, that were found unchanged since they were read. Live passes
-    leave them alone until one changes: a finished agent runs again when it is sent a message."""
+    """The agents, by key, that were found unchanged since they were read, and are finished or
+    `quiet`. Live passes leave them alone until one changes: a finished agent runs again when it
+    is sent a message."""
+    quiet: set[str] = field(default_factory=set)
+    """The keys in `settled` of agents that are not marked finished, and were last written more
+    than `QUIET_AFTER` seconds ago."""
+    due: dict[str, float] = field(default_factory=dict)
+    """When to look at a settled agent again, for those looked at since they settled."""
     changed: bool = False
     """Whether something new was read: a new agent is announced by a line of its parent."""
     last_look: float | None = None
@@ -581,11 +605,18 @@ class _Passes:
                 if tracked is None
                 else self._settled(conn, tracked, at_once=is_last or ended)
             )
+            quiet = set() if tracked is None else tracked.quiet & settled.keys()
+            if ended:
+                # Listed once more, for a meta file that said "finished" after they settled.
+                settled = {key: path for key, path in settled.items() if key not in quiet}
+                quiet = set()
+            due = {} if tracked is None else tracked.due
+            due = {key: at for key, at in due.items() if key in settled}
             sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
             if folder is None or missing:
                 self._forget(session)
                 return False
-            tracked = _Tracked(folder, sources, now, settled_at, settled)
+            tracked = _Tracked(folder, sources, now, settled_at, settled, quiet, due)
             tracked.last_look = None if is_last else last_look
             self.tracked[session] = tracked
         for source in tracked.sources:
@@ -612,6 +643,9 @@ class _Passes:
                     tracked.note_change(now)
                 elif source.finished:
                     tracked.settled[source.key] = source.path
+                elif source.kind != "main" and _silent_for(stats) >= QUIET_AFTER:
+                    tracked.settled[source.key] = source.path
+                    tracked.quiet.add(source.key)
         return True
 
     def _queue(self, source: SourceFile) -> None:
@@ -622,19 +656,25 @@ class _Passes:
         self, conn: sqlite3.Connection, tracked: _Tracked, *, at_once: bool
     ) -> tuple[dict[str, Path], float]:
         """The agents of `tracked` that are still settled, and when that was checked: one `stat`
-        each, at most once in `FINISHED_EVERY` seconds unless `at_once`."""
+        each, at most once in `FINISHED_EVERY` seconds unless `at_once`, and less often the longer
+        ago the file was written (`QUIET_RATIO`). `tracked.due` is brought up to date."""
         now = self.clock()
         if not at_once and now < tracked.settled_at + FINISHED_EVERY:
             return tracked.settled, tracked.settled_at
         settled: dict[str, Path] = {}
         for key, path in tracked.settled.items():
+            if not at_once and now < tracked.due.get(key, now):
+                settled[key] = path
+                continue
             try:
                 status = path.stat()
-                known = get_source(conn, _row_key(key, finished=True))
+                known = get_source(conn, _row_key(key, finished=key not in tracked.quiet))
             except OSError, sqlite3.Error:
                 continue  # if it is still there, reading it reports what is wrong
             if known is not None and known[:2] == (status.st_size, status.st_mtime_ns):
                 settled[key] = path
+                wait = (time.time() - status.st_mtime) / QUIET_RATIO
+                tracked.due[key] = now + min(max(wait, FINISHED_EVERY), SETTLED_MOST)
         return settled, now
 
     def _forget(self, session: str) -> None:
@@ -706,7 +746,8 @@ class _Passes:
                 if stats.files_read and tracked is not None:
                     # The next live pass will not see that change.
                     tracked.note_change(self.clock())
-                    tracked.settled.pop(source.key, None)  # a finished agent that ran again
+                    tracked.settled.pop(source.key, None)  # a settled agent that ran again
+                    tracked.quiet.discard(source.key)
             return last_seq(conn)
 
     def flush_drift(self, *, everything: bool = False) -> int:
