@@ -52,6 +52,8 @@ table, whether the grant covers the method and path (403 naming the scope needed
 `/healthz`, as above, needs none):
 
 - `read`: GET and HEAD on `/api/v1/*` only.
+- `observe`: GET and HEAD on everything but ingest: the pages, the API, and the stream. Any other
+  method is refused before the path is looked at, so no route can be open to it by mistake.
 - `push`: `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and
   `POST /ingest/{name}/events` for its own `name` only.
 - `full`: everything else vigil's pages can do; not ingest.
@@ -63,7 +65,7 @@ The guard records how a request was let in as `scope["vigil.access"]` (`local`, 
 import ipaddress
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Literal, NamedTuple
 from urllib.parse import quote, urlsplit
 
@@ -301,7 +303,9 @@ def _remote(scope: Scope, headers: Headers, host: str, auth: AuthSettings) -> Ad
         # The browser sends the cookie on its own, so it is checked against cross-site requests.
         if not safe and not is_same_origin(headers.get("origin"), host):
             return _json(403, _CROSS_ORIGIN)
-        return Admitted("cookie" if signed_in else "public", FULL)
+        if signed_in:
+            return Admitted("cookie", replace(FULL, who=auth.login_name))
+        return Admitted("public", FULL)
     if auth.can_log_in and _wants_page(scope, headers):
         return _login_redirect(scope)
     return _json(
@@ -407,6 +411,8 @@ def _needs(scope: str) -> Refusal:
 def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
     """None when `grant` covers `method` on `path`, else a 403 naming the scope needed:
 
+    - `observe` covers no method but GET and HEAD, whatever the path, and those everywhere but
+      under `/ingest/`.
     - Ingest (anything under `/ingest/`) is only ever `PUT /ingest/{name}/sessions`,
       `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` with a `push` grant bound
       to `name`; `full` does not cover it either.
@@ -415,6 +421,8 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
     - `push` covers nothing else.
     - GET and HEAD on `/healthz` need no grant, so any covers them.
     """
+    if grant.scope == "observe" and method not in SAFE_METHODS:
+        return _needs("full: observe may only read")
     if path.startswith(INGEST_PREFIX):
         name = path[len(INGEST_PREFIX) :].partition("/")[0]
         ingest = _INGEST.fullmatch(path)
@@ -426,7 +434,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
         ):
             return None
         return _needs(f"push for {name}" if name else "push")
-    if grant.scope == "full" or (method in SAFE_METHODS and path == HEALTH_PATH):
+    if grant.scope in ("full", "observe") or (method in SAFE_METHODS and path == HEALTH_PATH):
         return None
     api_read = method in SAFE_METHODS and path.startswith(API_PREFIX)
     if grant.scope == "read" and api_read:

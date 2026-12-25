@@ -55,6 +55,7 @@ from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.config import ConfigError
 from vigil.config_edit import add_default_flags
 from vigil.flags import FlagRefused, check, parse_suggested
+from vigil.fleet.audit import Action, ActionName
 from vigil.index.queries import SessionRow, get_session, vigil_launch_flags
 from vigil.paths import config_path
 from vigil.peers import (
@@ -95,6 +96,7 @@ from vigil.web.api import (
     resume_answer,
     start_resume,
 )
+from vigil.web.audit import audited
 from vigil.web.pages import templates, token_numbers
 
 log = logging.getLogger(__name__)
@@ -331,38 +333,45 @@ def start_review(request: Request, session_id: str) -> dict[str, object] | JSONR
         if row is None:
             return _refusal(404, _no_session(session_id))
         try:
-            check_reviewable(row)
+            with audited(request, "review", session=row.session_id) as action:
+                check_reviewable(row)
+                claim_slot(web.review_slot, conn)
+                review_id = _begin(web, conn, row, action)
         except ReviewRefused as refused:
             return _refusal(409, refused.reason)
-        try:
-            claim_slot(web.review_slot, conn)
         except ReviewBusy as busy:
             return _refusal(409, str(busy), review_id=busy.review_id)
-        started = False
-        try:
-            refresh_catalog(conn)
-            caps, _ = web.live.get()
-            pending = begin_review(
-                row,
-                web.config.review,
-                current_catalog(conn),
-                web.config.resume.default_flags,
-                conn,
-                claude_version=caps.version,
-            )
-            threading.Thread(
-                target=_run_in_background,
-                args=(web, pending),
-                name=f"vigil-review-{pending.review_id}",
-                daemon=True,
-            ).start()
-            started = True
-            return {"ok": True, "review_id": pending.review_id}
-        except ReviewRefused as refused:
-            return _refusal(409, refused.reason)
-        finally:
-            if not started:
-                web.review_slot.finish()
+    return {"ok": True, "review_id": review_id}
+
+
+def _begin(web: WebState, conn: sqlite3.Connection, row: SessionRow, action: Action) -> int:
+    """Start the review of `row` in the background, once `action` is recorded, and return its id.
+    The caller has claimed the slot, which is given back when the review does not start. Raises
+    ReviewRefused, or AuditError."""
+    started = False
+    try:
+        action.allow()
+        refresh_catalog(conn)
+        caps, _ = web.live.get()
+        pending = begin_review(
+            row,
+            web.config.review,
+            current_catalog(conn),
+            web.config.resume.default_flags,
+            conn,
+            claude_version=caps.version,
+        )
+        threading.Thread(
+            target=_run_in_background,
+            args=(web, pending),
+            name=f"vigil-review-{pending.review_id}",
+            daemon=True,
+        ).start()
+        started = True
+        return pending.review_id
+    finally:
+        if not started:
+            web.review_slot.finish()
 
 
 @router.get("/sessions/{session_id}/reviews/{review_id}", response_class=HTMLResponse)
@@ -461,25 +470,20 @@ def _suggestion(
     return row, suggestion
 
 
-def _flag_suggestion(
-    conn: sqlite3.Connection, review_id: int, index: int
-) -> tuple[SessionRow, list[str]] | JSONResponse:
-    """The session of review `review_id` and the flags of its suggestion `index`, checked against
-    the installed claude's catalog; or the refusal to answer with (`_suggestion`'s, or 409 when
-    its flag is refused)."""
-    found = _suggestion(conn, review_id, index, "flag")
-    if isinstance(found, JSONResponse):
-        return found
-    row, suggestion = found
+def _suggested_flags(conn: sqlite3.Connection, suggestion: Suggestion) -> list[str]:
+    """The flags of a flag `suggestion`, checked against the installed claude's catalog. Raises
+    FlagRefused."""
     if not suggestion.flag_name:
-        return _refusal(409, "not a flag suggestion")
-    try:
-        tokens = check(
-            parse_suggested(suggestion.flag_name, suggestion.flag_value), current_catalog(conn)
-        )
-    except FlagRefused as refused:
-        return _refusal(409, refused.reason)
-    return row, tokens
+        raise FlagRefused("not a flag suggestion")
+    tokens = parse_suggested(suggestion.flag_name, suggestion.flag_value)
+    return check(tokens, current_catalog(conn))
+
+
+def _on_suggestion(
+    request: Request, name: ActionName, row: SessionRow, review_id: int, index: int
+) -> Action:
+    """The context to act in on suggestion `index` of review `review_id`, of session `row`."""
+    return audited(request, name, session=row.session_id, review=review_id, suggestion=index)
 
 
 _ACTION_RESPONSES: dict[int | str, dict[str, Any]] = {
@@ -503,16 +507,22 @@ def resume_with_suggestion(
     flag is refused (before anything is launched) or the resume is."""
     web = state(request)
     with connection(request) as conn:
-        found = _flag_suggestion(conn, review_id, index)
+        found = _suggestion(conn, review_id, index, "flag")
         if isinstance(found, JSONResponse):
             return found
-        row, tokens = found
-        with session_lock(row.session_id):
-            caps, live = web.live.get(fresh=True)
-            try:
-                started = start_resume(web, conn, row, caps, live, tokens)
-            except ResumeRefused as refused:
-                return _refusal(409, refused.reason, restartable=refused.restartable)
+        row, suggestion = found
+        try:
+            with (
+                session_lock(row.session_id),
+                _on_suggestion(request, "resume", row, review_id, index) as action,
+            ):
+                tokens = _suggested_flags(conn, suggestion)
+                caps, live = web.live.get(fresh=True)
+                started = start_resume(web, conn, row, caps, live, action, tokens)
+        except FlagRefused as refused:
+            return _refusal(409, refused.reason)
+        except ResumeRefused as refused:
+            return _refusal(409, refused.reason, restartable=refused.restartable)
     return resume_answer(web, started)
 
 
@@ -535,15 +545,17 @@ def start_new_with_suggestion(
     web = state(request)
     new_id = str(uuid.uuid4())
     with connection(request) as conn:
-        found = _flag_suggestion(conn, review_id, index)
+        found = _suggestion(conn, review_id, index, "flag")
         if isinstance(found, JSONResponse):
             return found
-        row, tokens = found
-        caps, _ = web.live.get()
+        row, suggestion = found
         try:
-            plan = plan_start_new(row.cwd, tokens, caps, web.config.resume, os.environ, new_id)
-            started = launch_plan(plan, conn)
-        except ResumeRefused as refused:
+            with _on_suggestion(request, "start", row, review_id, index) as action:
+                tokens = _suggested_flags(conn, suggestion)
+                caps, _ = web.live.get()
+                plan = plan_start_new(row.cwd, tokens, caps, web.config.resume, os.environ, new_id)
+                started = launch_plan(plan, conn, action)
+        except (FlagRefused, ResumeRefused) as refused:
             return _refusal(409, refused.reason)
     return resume_answer(web, started)
 
@@ -562,15 +574,20 @@ def always_use_suggestion(
     then)."""
     web = state(request)
     with connection(request) as conn:
-        found = _flag_suggestion(conn, review_id, index)
-    if isinstance(found, JSONResponse):
-        return found
-    _, tokens = found
-    try:
-        add_default_flags(config_path(), tokens)
-        web.reload_config()
-    except ConfigError as error:
-        return _refusal(409, str(error))
+        found = _suggestion(conn, review_id, index, "flag")
+        if isinstance(found, JSONResponse):
+            return found
+        row, suggestion = found
+        try:
+            with _on_suggestion(request, "always-use", row, review_id, index) as action:
+                tokens = _suggested_flags(conn, suggestion)
+                action.allow()
+                add_default_flags(config_path(), tokens)
+                web.reload_config()
+        except FlagRefused as refused:
+            return _refusal(409, refused.reason)
+        except ConfigError as error:
+            return _refusal(409, str(error))
     return {"ok": True, "default_flags": list(web.config.resume.default_flags)}
 
 
@@ -683,10 +700,12 @@ def apply_suggestion(
         return found
     row, suggestion = found
     try:
-        change = _plan(row, suggestion, web.config.claude_home)
-        if change.before_hash != before_hash:
-            raise ApplyRefused(CHANGED)
-        apply_change(change, web.config.claude_home)
+        with _on_suggestion(request, "apply", row, review_id, index) as action:
+            change = _plan(row, suggestion, web.config.claude_home)
+            if change.before_hash != before_hash:
+                raise ApplyRefused(CHANGED)
+            action.allow()
+            apply_change(change, web.config.claude_home)
     except (ResumeRefused, ApplyRefused) as refused:
         return _refusal(409, refused.reason)
     return {"ok": True, "path": str(change.target)}

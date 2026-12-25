@@ -3,7 +3,7 @@
 
 Remote access is on only when `server.token_file`, `[[server.tokens]]` or `[server.access]` is
 set (`ServerConfig.remote_enabled`). Every token is a `Credential` with a `Grant`: a scope (`read`,
-`push` for one machine, or `full`; `server.token_file` is `full`). Then:
+`observe`, `push` for one machine, or `full`; `server.token_file` is `full`). Then:
 
 - API clients send a token in every request: `Authorization: Bearer <token>`. The request may do
   what the token's grant allows (`vigil.web.security.authorize`).
@@ -35,7 +35,7 @@ import secrets
 import stat
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any
 
@@ -182,6 +182,9 @@ class Grant:
     """The credential is one a browser sends on its own (a user signed in through Cloudflare
     Access), so, as for the cookie, a request that changes something needs this service's
     `Origin`. It says how the grant arrived, not what it allows, so it is not part of equality."""
+    who: str | None = field(default=None, compare=False, repr=False)
+    """Who it was given to, for the audit log: a token's name, or the identity that Access vouches
+    for. Never a credential, and, as above, not part of equality."""
 
 
 FULL = Grant("full")
@@ -237,6 +240,13 @@ class AuthSettings:
         """Whether there is a `full` token to log in with (else no login page and no cookie)."""
         return any(credential.grant.scope == "full" for credential in self.credentials)
 
+    @property
+    def login_name(self) -> str:
+        """Who a session cookie stands for: the `full` token when there is one, else `login`, as
+        the cookie does not say which of them it was made with."""
+        full = [c.grant.who for c in self.credentials if c.grant.scope == "full"]
+        return full[0] if len(full) == 1 and full[0] else "login"
+
     def _cookie_secret(self) -> bytes:
         # With one full token this is its digest, as before scopes, so existing cookies stay
         # valid; with several, a digest of all of them.
@@ -286,10 +296,14 @@ def _load_credentials(server: ServerConfig) -> tuple[Credential, ...]:
     AuthError when a file cannot be used or two of them hold the same token."""
     named: list[tuple[str, Credential]] = []
     if server.token_file is not None:
-        named.append(("server.token_file", Credential(load_token(server.token_file), FULL)))
+        grant = replace(FULL, who="server.token_file")
+        named.append(("server.token_file", Credential(load_token(server.token_file), grant)))
     for number, entry in enumerate(server.tokens, start=1):
         where = f"server.tokens[{number}]"
-        credential = Credential(load_token(entry.file), Grant(entry.scope, entry.machine))
+        grant = Grant(entry.scope, entry.machine, who=entry.name or where)
+        credential = Credential(load_token(entry.file), grant)
+        if entry.name is not None and token_matches(entry.name, credential.token):
+            raise AuthError(f"{where}.name is the token itself; a name is written in the audit log")
         for name, other in named:
             if token_matches(credential.token, other.token):
                 raise AuthError(f"{where} holds the same token as {name}; give each its own token")

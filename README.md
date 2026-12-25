@@ -293,15 +293,16 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `server.allowed_hosts` | `[]` | Extra host names remote clients may reach vigil by (the `Host` header, without port; IPv6 in brackets), e.g. a Tailscale name. Needs remote access (`server.token_file` or `server.tokens`). |
 | `server.tokens` | `[]` | More access tokens, each with a scope, as `[[server.tokens]]` tables; any of them turns remote access on. See Scopes under [Remote access](#remote-access). |
 | `server.tokens[].file` | required | File holding the token. Same rules as `server.token_file`. |
-| `server.tokens[].scope` | required | What the token may do: `"read"`, `"push"` or `"full"`. |
+| `server.tokens[].scope` | required | What the token may do: `"read"`, `"observe"`, `"push"`, or `"full"`. |
 | `server.tokens[].machine` | unset | The one machine a `"push"` token may push for (required for `"push"`, not allowed otherwise): 1 to 63 letters, digits, `-` and `_`. |
+| `server.tokens[].name` | unset | What the [audit log](#audit-log) calls whoever used the token: 1 to 63 letters, digits, `-`, and `_`, different for each token, and not `loopback`, `login`, `cli`, or `unknown`. Without it, the token's place in the config, such as `server.tokens[1]`. |
 | `server.access` | unset | Cloudflare Access verification, as a `[server.access]` table; it turns remote access on, and then every proxied request needs a valid Access assertion. See Behind Cloudflare Access under [Remote access](#remote-access). |
 | `server.access.team_domain` | required | Your team's domain, `<team>.cloudflareaccess.com` (no scheme or path). The signing keys come from `https://<team_domain>/cdn-cgi/access/certs`. |
 | `server.access.aud` | required | The Access application's audience (AUD) tag, or a list of tags; an assertion must name one of them. |
 | `server.access.emails` | `[]` | User emails (any case) that get `full` access when signed in through Access. |
 | `server.access.service_tokens` | `[]` | Access service tokens, as `[[server.access.service_tokens]]` tables. |
 | `server.access.service_tokens[].client_id` | required | The service token's client ID (`<id>.access`). Each may be listed once. |
-| `server.access.service_tokens[].scope` | required | What the service token may do: `"read"`, `"push"` or `"full"`. |
+| `server.access.service_tokens[].scope` | required | What the service token may do: `"read"`, `"observe"`, `"push"`, or `"full"`. |
 | `server.access.service_tokens[].machine` | unset | As `server.tokens[].machine`: required for `"push"`, not allowed otherwise. |
 | `machine` | host name | What the machine column calls this machine when [peers](#peers) are listed. 1 to 63 printable characters. With `[hub]` it is required and is the name this machine pushes as: 1 to 63 letters, digits, `-` and `_`. |
 | `peers` | `[]` | Other machines' vigil services whose sessions this one lists, as `[[peers]]` tables; see [Peers](#peers). |
@@ -893,6 +894,7 @@ each in its own file and each with a scope:
 | Scope | Allows |
 | --- | --- |
 | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
+| `observe` | `GET` and `HEAD` on everything but ingest: the pages, `/live`, the API, and its change stream. It can start, change, and send nothing. |
 | `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for its bound `name` only. |
 | `full` | Everything vigil's own pages can do (and, on a hub, browsing its pages). Not ingest. |
 
@@ -909,6 +911,10 @@ Any of them turns remote access on, as `server.token_file` does; each file follo
 and two entries holding the same token stop vigil with an error. A request its token does not
 cover gets 403 naming the scope it needs. Only a `full` token logs a browser in. Local requests
 need no token and can do everything but ingest.
+
+`observe` is for a tool or a proxy that can send the token with each request, such as a wall display
+of `/live`. It shows whatever the pages show, titles and short texts of sessions included. A
+browser cannot log in with it, and an email in `server.access.emails` always gets `full`.
 
 **Browsers** are sent to `/login`, where you paste the token once. vigil then sets a session
 cookie (`vigil_session`) that lasts 30 days: HttpOnly, SameSite=Lax, and Secure when the page
@@ -978,6 +984,50 @@ itself; `server.token_file` and `[[server.tokens]]` are only needed for direct r
 
 **Linking to a machine from a hub** needs the machine reachable on the LAN: see
 [Opening a machine's pages from the hub](#opening-a-machines-pages-from-the-hub).
+
+## Audit log
+
+vigil keeps a record of what it did on this machine: every Resume, Restart with Remote Control,
+Start, Review, Apply, and Always use, from the web and from `vigil resume` and `vigil review`. The
+record is a table in `$XDG_DATA_HOME/vigil/fleet.db`, which the first such action creates, with the
+[live view](#live-view-experimental) on or off. vigil never changes or deletes a row. A row holds:
+
+| | |
+| --- | --- |
+| When, and what | The time and the action. |
+| Who asked | `loopback` (this machine), `cli` (a command), the token's `name` (`server.token_file` for the token in that file), `login` (a browser, when there is more than one `full` token), or the email or client ID that Cloudflare Access vouches for. Never a token. |
+| On what | The session's id, the review and the suggestion, or the project folder's name. Never a path, and nothing at all about a prompt. |
+| Under which settings | A SHA-256 of `[resume]` and `[review]`, which changes when they do. |
+| The outcome | `allowed`, `joined` (the session was running, and its link was given), or `refused`. An action that was allowed and then went wrong has a second row, `failed`. |
+| The chain | The hash of the row before it, and its own. |
+
+The row is written before the action, and when it cannot be written (a full disk, say) the action
+is refused. A request that vigil turns away at the door (no valid credential, or a scope that does
+not cover it), that names nothing it knows, or that lacks its confirmation writes no row. An action
+on a [peer](#peers)'s session is recorded by the peer.
+
+`vigil audit verify` checks the chain and prints the first broken row. It exits with 1 when there
+is one, and with 2 when the log cannot be read. What that does and does not prove:
+
+- It finds a row that was edited, and a row that was deleted before the last one.
+- It does **not** find rows deleted from the end, or a deleted `fleet.db`: what is left is a valid,
+  shorter chain.
+- It does **not** find a chain that was made again. The hashes have no secret, so anything that runs
+  as your user can change a row and compute every hash after it.
+
+With the live view on and `[hub]` set, each row is also sent to the hub as an `audit.recorded`
+event, with who asked, its number, and its hash, but without the review and suggestion numbers. That
+copy is what shows the last two: a row the hub has already received cannot be changed or cut on the
+machine without the two differing. It proves nothing about rows the hub never got. A compromised
+machine can withhold a row, change it before it is sent, or send ones it made up, under its own name
+only. Rows written with the live view off are not sent, then or later.
+
+vigil does not compare the two for you yet. `vigil audit verify` prints the number of rows and the
+last hash. On the hub, in vigil's data folder, this prints the newest ones it has from a machine
+(`vigil.audit.seq` is the row's number):
+
+    sqlite3 -readonly fleet.db "SELECT observed_at, attrs FROM events
+        WHERE name = 'audit.recorded' AND machine = 'laptop' ORDER BY seq DESC LIMIT 5"
 
 ## Joining from a phone
 
@@ -1310,6 +1360,7 @@ a bearer token is not accepted in its place.
 | You, in a browser | Access sign-in, email in `server.access.emails` | `full` | Browse the hub's pages: sessions list, session pages, `/api/v1`. Not ingest. |
 | A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for that machine only. |
 | A reader (a dashboard, a script) | Access service token with `scope = "read"`, or a `read` `[[server.tokens]]` token | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
+| A viewer (a wall display) | Access service token with `scope = "observe"`, or an `observe` `[[server.tokens]]` token | `observe` | `GET` and `HEAD` on the pages, `/live`, and `/api/v1/*`. Nothing that changes anything, and not ingest. |
 | A monitor | None (vigil asks for none; what is in front of it may) | none | `GET` and `HEAD` on `/healthz` only. |
 | A program on the hub itself | None: requests from `127.0.0.1` | `full` | Everything but ingest. |
 

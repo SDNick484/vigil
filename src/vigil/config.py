@@ -17,9 +17,10 @@ Mode = Literal["local", "hub"]
 """What a vigil is: `local` indexes this machine's sessions; `hub` indexes nothing and keeps the
 sessions machines push to it (`vigil.hub`), and never runs `claude`."""
 
-AccessScope = Literal["read", "push", "full"]
+AccessScope = Literal["read", "observe", "push", "full"]
 """What a remote credential may do (`vigil.web.security.authorize`): `read` is GET and HEAD on
-`/api/v1/*`; `push` is a hub's ingest for one machine; `full` is everything vigil's pages do."""
+`/api/v1/*`; `observe` is GET and HEAD on the pages too, and nothing that acts; `push` is a hub's
+ingest for one machine; `full` is everything vigil's pages do."""
 
 
 Share = Literal["snippets", "titles", "none"]
@@ -57,6 +58,8 @@ class TokenConfig:
     scope: AccessScope
     machine: str | None = None
     """The machine name a `push` token may push for (required for `push`, absent otherwise)."""
+    name: str | None = None
+    """What the audit log calls who used the token; None for its place in the config."""
 
 
 @dataclass(frozen=True)
@@ -327,19 +330,35 @@ def _parse_tokens(value: Any) -> tuple[TokenConfig, ...]:
     tokens: list[TokenConfig] = []
     for number, table in enumerate(cast(list[dict[str, Any]], value), start=1):
         where = f"server.tokens[{number}]"
-        _check_keys(table, {"file", "scope", "machine"}, where)
+        _check_keys(table, {"file", "scope", "machine", "name"}, where)
         for key in ("file", "scope"):
             if key not in table:
                 raise ConfigError(f"`{where}.{key}` is missing")
         scope, machine = _scope_and_machine(table, where)
+        name = _token_name(table["name"], f"{where}.name") if "name" in table else None
+        if name is not None and any(token.name == name for token in tokens):
+            raise ConfigError(f"`{where}.name`: {name!r} is given twice")
         tokens.append(
             TokenConfig(
                 file=_token_path(table["file"], f"{where}.file"),
                 scope=scope,
                 machine=machine,
+                name=name,
             )
         )
     return tuple(tokens)
+
+
+RESERVED_NAMES = frozenset({"loopback", "login", "cli", "unknown"})
+"""What the audit log calls who asked when it was not a token, so no token may be called so."""
+
+
+def _token_name(value: Any, where: str) -> str:
+    """The `name` of a `[[server.tokens]]` entry: a machine name's characters."""
+    name = check_machine_name(value, where)
+    if name.lower() in RESERVED_NAMES:
+        raise ConfigError(f"`{where}`: {name!r} has a meaning of its own in the audit log")
+    return name
 
 
 def _scope_and_machine(table: dict[str, Any], where: str) -> tuple[AccessScope, str | None]:

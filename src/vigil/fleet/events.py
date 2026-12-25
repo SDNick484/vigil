@@ -229,6 +229,7 @@ ATTRS: Mapping[str, AttrKind] = {
     "vigil.drift.name": Name(),
     "vigil.drift.count": Count(),
     "vigil.drift.counts": Counts(),
+    "vigil.audit.seq": Count(),
 }
 """Every attribute an event may carry, and what its value may be."""
 

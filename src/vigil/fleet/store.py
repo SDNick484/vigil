@@ -77,8 +77,15 @@ MAX_AHEAD = timedelta(days=1)
 taken, and changes nothing else: the store takes only a later state, so it would freeze its run
 until then. A collector has no other clock to hold its own events against."""
 
-NOT_OF_A_RUN = frozenset({"adapter.drift"})
-"""The events that are about an adapter, not about a run. They are stored and draw no run."""
+NOT_OF_A_RUN = frozenset(
+    {
+        "adapter.drift",
+        "audit.recorded",
+    }
+)
+"""The events that are not about a run: `adapter.drift` is about an adapter, and `audit.recorded`
+about what vigil did. Both are stored and draw no run. Such an event must carry a run of its own,
+never a real run's id, because the queries by run read every event of it."""
 
 _opening = threading.Lock()
 """Held while a store is created (`open_store`)."""
@@ -89,8 +96,10 @@ def open_store(path: Path) -> sqlite3.Connection:
     Opening one that exists writes nothing, and waits for nobody who writes.
 
     A new one is created by one thread of this process at a time: two connections that create the
-    same file together can fail with "database is locked", whatever their timeout. That is enough,
-    since only one process, the service, opens a given `fleet.db`."""
+    same file together can fail with "database is locked", whatever their timeout. The service is
+    the process that opens a given `fleet.db`, but for a command that records what it does
+    (`vigil.fleet.audit`): one that creates the file at the same moment can fail, and does nothing
+    then."""
     if not _has_content(path):
         with _opening:
             if not _has_content(path):

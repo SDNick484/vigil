@@ -136,7 +136,8 @@ class AccessVerifier:
         self._clock = clock
         self._monotonic = monotonic
         self._services = {
-            token.client_id: Grant(token.scope, token.machine) for token in config.service_tokens
+            token.client_id: Grant(token.scope, token.machine, who=token.client_id)
+            for token in config.service_tokens
         }
         self._keys: dict[str, RSAPublicKey] = {}
         self._fetched_at: float | None = None
@@ -241,7 +242,7 @@ class AccessVerifier:
         email = claims.get("email")
         if isinstance(email, str) and email:
             if email.lower() in self.config.emails:
-                return Grant("full", browser=True)
+                return Grant("full", browser=True, who=email)
             return f"identity not allowed: {_shown(email)}"
         client_id = claims.get("common_name")
         if isinstance(client_id, str) and client_id:

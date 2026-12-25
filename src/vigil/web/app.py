@@ -15,6 +15,7 @@ import vigil
 from vigil.commit import running_commit
 from vigil.config import Config
 from vigil.fleet import service as fleet_service
+from vigil.fleet.audit import AuditError, AuditLog
 from vigil.fleet.store import open_store
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
@@ -40,6 +41,7 @@ from vigil.web import (
     start_pages,
     watcher,
 )
+from vigil.web.audit import refuse_unrecorded
 from vigil.web.security import LoopbackGuard
 
 # Append point: include a router by appending one line.
@@ -102,6 +104,9 @@ def create_app(
     the first pass, and collects this machine's events into it while it runs; with `config.hub`
     too, they are sent to that hub (`vigil.fleet.service`). A hub does neither, whatever the
     setting says.
+
+    Every control action is recorded in the audit log (`vigil.fleet.audit`), which is in the fleet
+    store too: with fleet off, the first such action creates it. A hub has no such action.
     """
     remote = auth.load_auth(config.server, data_dir(), access_transport=access_transport)
     is_hub = config.mode == "hub"
@@ -118,6 +123,12 @@ def create_app(
         web.hub = HubStore(data_dir() / HUB_DIR, config.machines, config.hub_mode.stale_after)
     if is_hub or config.fleet.enabled:
         web.fleet = functools.partial(open_store, fleet_path())
+    if not is_hub:
+        web.audit = AuditLog(
+            functools.partial(open_store, fleet_path()),
+            local_machine(config),
+            emit=config.fleet.enabled,
+        )
     hub_config = config.hub if not is_hub else None
     if hub_config is not None:
         web.pusher = HubPusher(hub_config, local_machine(config), transport=hub_transport)
@@ -217,5 +228,6 @@ def create_app(
     app.state.vigil_auth = remote
     for router in ROUTERS:
         app.include_router(router)
+    app.add_exception_handler(AuditError, refuse_unrecorded)
     app.add_middleware(LoopbackGuard, auth=remote)
     return app

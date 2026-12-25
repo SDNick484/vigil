@@ -214,7 +214,7 @@ def test_server_tokens_parsed(tmp_path: Path) -> None:
         ('file = "relative/t"\nscope = "read"', "server.tokens[1].file"),
         ('scope = "read"', "server.tokens[1].file"),
         ('file = "/tmp/t"', "server.tokens[1].scope"),
-        ('file = "/tmp/t"\nscope = "read"\nname = "x"', "server.tokens[1].name"),
+        ('file = "/tmp/t"\nscope = "read"\nnickname = "x"', "server.tokens[1].nickname"),
         (
             'file = "/tmp/t"\nscope = "read"\n\n[[server.tokens]]\nfile = "/tmp/u"\nscope = 3',
             "server.tokens[2].scope",

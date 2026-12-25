@@ -31,6 +31,7 @@ COMMANDS.append(import_module("vigil.commands.setup").COMMAND)
 COMMANDS.append(import_module("vigil.commands.doctor").COMMAND)
 COMMANDS.append(import_module("vigil.commands.upgrade").COMMAND)
 COMMANDS.append(import_module("vigil.commands.analyze").COMMAND)
+COMMANDS.append(import_module("vigil.commands.audit").COMMAND)
 
 
 def build_parser() -> argparse.ArgumentParser:
