@@ -22,9 +22,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
 
-from vigil import claude_cli, paths, setup
+from vigil import paths, setup
 from vigil.config import Config, ConfigError, load_config
 from vigil.fleet.outbox import HUB
+from vigil.harness.claude import cli as claude_cli
 from vigil.harness.claude import events as claude_events
 from vigil.index.db import to_db
 from vigil.mounts import library_polls, watch_mode

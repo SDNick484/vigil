@@ -48,8 +48,8 @@ from vigil.analysis.records import (
     read_records,
     when,
 )
+from vigil.harness.claude.transcript import COMMAND_NAME, COMMAND_OUTPUT, prompt_text
 from vigil.review.numbers import result_size, token_count
-from vigil.transcript import COMMAND_NAME, COMMAND_OUTPUT, prompt_text
 
 INTERRUPT_MARKER = "[Request interrupted by user"
 AGENT_TOOLS = frozenset({"Agent", "Task"})

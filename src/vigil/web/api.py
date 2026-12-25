@@ -19,10 +19,11 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 import vigil
-from vigil.catalog import current_catalog
-from vigil.claude_cli import Capabilities, LiveSession
 from vigil.commands import resume_command
 from vigil.fleet.audit import Action
+from vigil.harness.claude.catalog import current_catalog
+from vigil.harness.claude.cli import Capabilities, LiveSession
+from vigil.harness.claude.remote import find_transcript, wait_for_remote_url
 from vigil.hub import find_hub_session, hub_projects, hub_rows
 from vigil.index.db import to_db
 from vigil.index.queries import (
@@ -37,7 +38,6 @@ from vigil.index.queries import (
     set_meta,
 )
 from vigil.peers import ResumeForwardError, filter_sessions
-from vigil.remote import find_transcript, wait_for_remote_url
 from vigil.resume import (
     TERMINAL_ALLOWED,
     Launched,

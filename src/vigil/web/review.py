@@ -51,11 +51,11 @@ from vigil.apply import (
     project_folder,
     user_target_path,
 )
-from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.config import ConfigError
 from vigil.config_edit import add_default_flags
 from vigil.flags import FlagRefused, check, parse_suggested
 from vigil.fleet.audit import Action, ActionName
+from vigil.harness.claude.catalog import CatalogEntry, current_catalog, refresh_catalog
 from vigil.index.queries import SessionRow, get_session, vigil_launch_flags
 from vigil.paths import config_path
 from vigil.peers import (

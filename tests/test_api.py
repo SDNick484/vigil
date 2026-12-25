@@ -14,9 +14,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import NO_JOB, VigilEnv, freeze_tree, thaw_tree
-from vigil import __version__, claude_cli
-from vigil.claude_cli import LiveSession
+from vigil import __version__
 from vigil.config import load_config
+from vigil.harness.claude import cli as claude_cli
+from vigil.harness.claude.cli import LiveSession
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session, list_sessions
 from vigil.index.scanner import link_chains, scan

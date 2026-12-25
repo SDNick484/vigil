@@ -10,8 +10,14 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import FakeBin
-from vigil import claude_cli
-from vigil.catalog import CatalogEntry, current_catalog, parse_help, refresh_catalog, short_to_long
+from vigil.harness.claude import cli as claude_cli
+from vigil.harness.claude.catalog import (
+    CatalogEntry,
+    current_catalog,
+    parse_help,
+    refresh_catalog,
+    short_to_long,
+)
 from vigil.index.db import connect
 
 FIXTURES = Path(__file__).parent / "fixtures" / "claude_help"

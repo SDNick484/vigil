@@ -8,8 +8,8 @@ Three sources, all already in the index:
 - `launches` (from vigil's resumes and, when enabled, shell history): subcommands and flag names.
   History stores flags as typed, so short flags are normalized here to their long names with the
   catalog (`-n` counts as `--name`).
-- the catalog of the installed `claude` (`vigil.catalog`): never-used is the catalog's top-level
-  flags and subcommands that no launch used.
+- the catalog of the installed `claude` (`vigil.harness.claude.catalog`): never-used is the
+  catalog's top-level flags and subcommands that no launch used.
 
 Launches carry no project, so `launch_flags` and `never_used` are always global; only `features`
 follows `project_key`.
@@ -23,9 +23,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from vigil.catalog import CatalogEntry, current_catalog, refresh_catalog, short_to_long
 from vigil.config import Config
-from vigil.history import import_history
+from vigil.harness.claude.catalog import (
+    CatalogEntry,
+    current_catalog,
+    refresh_catalog,
+    short_to_long,
+)
+from vigil.harness.claude.history import import_history
 from vigil.index.db import from_db, to_db
 
 

@@ -21,16 +21,16 @@ from typing import cast
 
 from fastapi import HTTPException, Request
 
-from vigil.claude_cli import (
+from vigil.config import Config, load_config
+from vigil.fleet.audit import AuditLog
+from vigil.fleet.feed import FleetFeed
+from vigil.fleet.service import FleetTasks
+from vigil.harness.claude.cli import (
     Capabilities,
     LiveSession,
     capabilities,
     live_sessions_or_none,
 )
-from vigil.config import Config, load_config
-from vigil.fleet.audit import AuditLog
-from vigil.fleet.feed import FleetFeed
-from vigil.fleet.service import FleetTasks
 from vigil.harness.claude.live import LiveRun
 from vigil.hub import HubStore
 from vigil.peers import PeerHub

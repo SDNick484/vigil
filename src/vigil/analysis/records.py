@@ -1,8 +1,8 @@
 """Reading transcript records for the analysis, and cleaning what is kept of them.
 
-Lines are decoded as `vigil.transcript` decodes them: invalid UTF-8 is replaced, a line that is
-not a JSON object is skipped (and counted), a blank line is ignored, and a final line with no
-newline is never read, even when it is valid JSON (Claude Code may be writing it).
+Lines are decoded as `vigil.harness.claude.transcript` decodes them: invalid UTF-8 is replaced, a
+line that is not a JSON object is skipped (and counted), a blank line is ignored, and a final line
+with no newline is never read, even when it is valid JSON (Claude Code may be writing it).
 
 Every name or id the analysis keeps from a transcript goes through `clean_name`: it must be a
 string; every character whose Unicode category starts with `C` (controls, format characters such
@@ -18,8 +18,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from vigil.harness.claude.transcript import decode_record, parse_timestamp
 from vigil.index.db import to_db
-from vigil.transcript import decode_record, parse_timestamp
 
 FORMAT = 1
 """The report format. It rises when a field's meaning changes; adding a field does not raise it."""

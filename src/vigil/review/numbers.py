@@ -1,7 +1,7 @@
 """Where a session's tokens went, computed from its transcript with no Claude involved.
 
-Read from the transcript (the schema is undocumented; see `vigil.transcript` for how lines are
-decoded tolerantly, and the fields below as found in Claude Code 2.1.312):
+Read from the transcript (the schema is undocumented; see `vigil.harness.claude.transcript` for how
+lines are decoded tolerantly, and the fields below as found in Claude Code 2.1.312):
 
 - A *turn* is one API response: a non-sidechain `assistant` record with a `message.usage` object.
   Claude Code writes one record per content block of a response, each repeating the response's
@@ -19,7 +19,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from vigil.transcript import decode_record, parse_timestamp
+from vigil.harness.claude.transcript import decode_record, parse_timestamp
 
 TOP_TOOL_OUTPUTS = 10
 

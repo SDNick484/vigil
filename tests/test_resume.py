@@ -15,11 +15,11 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import Call, FakeBin
-from vigil.claude_cli import Capabilities, LiveSession
 from vigil.config import ResumeConfig
+from vigil.harness.claude.cli import Capabilities, LiveSession
+from vigil.harness.claude.remote import find_transcript, wait_for_remote_url
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow
-from vigil.remote import find_transcript, wait_for_remote_url
 from vigil.resume import (
     TERMINAL_ALLOWED,
     Launched,

@@ -23,8 +23,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
-from vigil.catalog import current_catalog
 from vigil.commands import resume_command
+from vigil.harness.claude.catalog import current_catalog
 from vigil.hub import HubSession, hub_rows
 from vigil.index.queries import (
     SessionRow,

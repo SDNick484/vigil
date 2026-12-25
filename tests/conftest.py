@@ -717,7 +717,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> list[uvicorn.Server]:
     return servers
 
 
-from vigil import claude_cli  # noqa: E402
+from vigil.harness.claude import cli as claude_cli  # noqa: E402
 
 
 @pytest.fixture(autouse=True)

@@ -30,10 +30,10 @@ from enum import Enum, auto
 from hashlib import sha256
 from typing import Annotated, Any, TypedDict, cast, get_args, get_type_hints
 
+from vigil.harness.claude.transcript import MAX_REMOTE_URLS, REMOTE_URL
 from vigil.index.db import to_db
 from vigil.index.queries import SessionRow, Status, WaitingOn
 from vigil.resume import short_id
-from vigil.transcript import MAX_REMOTE_URLS, REMOTE_URL
 
 SNAPSHOT_FORMAT = 1
 """The version of the wire format, sent as `format` and refused when it is another."""

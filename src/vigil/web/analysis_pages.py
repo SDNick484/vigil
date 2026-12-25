@@ -19,7 +19,7 @@ from fastapi.responses import HTMLResponse
 from vigil.analysis import load_report, project_report
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.render import NOT_RECORDED, count, duration
-from vigil.catalog import current_catalog
+from vigil.harness.claude.catalog import current_catalog
 from vigil.index.queries import get_session
 from vigil.peers import PeerReview, local_machine
 from vigil.review.store import list_reviews

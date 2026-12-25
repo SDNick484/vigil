@@ -2,8 +2,8 @@
 
 import pytest
 
-from vigil.catalog import CatalogEntry
 from vigil.flags import RULES, FlagRefused, check, choices_from_help, parse_suggested
+from vigil.harness.claude.catalog import CatalogEntry
 
 
 def entry(name: str, description: str = "", parent: str | None = None) -> CatalogEntry:

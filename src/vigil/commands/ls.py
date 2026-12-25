@@ -5,9 +5,9 @@ import json
 import sys
 from datetime import datetime
 
-from vigil.claude_cli import capabilities, live_sessions_or_none
 from vigil.commands import open_index
 from vigil.config import Config
+from vigil.harness.claude.cli import capabilities, live_sessions_or_none
 from vigil.index.queries import SessionRow, list_sessions
 from vigil.resume import short_id
 from vigil.serialize import apply_status

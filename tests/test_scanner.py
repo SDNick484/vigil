@@ -16,11 +16,11 @@ from tests.conftest import (
     install_fixture_transcripts,
     thaw_tree,
 )
+from vigil.harness.claude.transcript import ParseResult, SessionFacts, parse_transcript
 from vigil.index import scanner
 from vigil.index.db import connect
 from vigil.index.queries import get_session
 from vigil.index.scanner import ScanStats, scan
-from vigil.transcript import ParseResult, SessionFacts, parse_transcript
 
 PLAIN = "7fb815ab-28b5-4123-85d0-64e6fd3b4141"
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"

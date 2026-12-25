@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from markupsafe import escape
 
 from tests.conftest import VigilEnv
-from vigil.claude_cli import Capabilities, LiveSession
+from vigil.harness.claude.cli import Capabilities, LiveSession
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import link_chains

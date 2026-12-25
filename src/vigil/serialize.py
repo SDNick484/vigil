@@ -7,7 +7,7 @@ from collections.abc import Iterable
 from dataclasses import replace
 from pathlib import Path
 
-from vigil.claude_cli import Capabilities, LiveSession
+from vigil.harness.claude.cli import Capabilities, LiveSession
 from vigil.index.queries import SessionRow, Status
 from vigil.waiting import waiting_on
 

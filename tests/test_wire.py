@@ -21,11 +21,11 @@ from fastapi.testclient import TestClient
 import vigil
 from tests.conftest import PUSH_LAPTOP, READ, HubEnv, snapshot_body
 from vigil.config import Config, Peer
+from vigil.harness.claude.transcript import MAX_REMOTE_URLS
 from vigil.hub import HubStore
 from vigil.index.queries import SessionRow
 from vigil.peers import fetch_peer_sessions
 from vigil.push import build_snapshot
-from vigil.transcript import MAX_REMOTE_URLS
 from vigil.web import LiveStatus
 from vigil.wire import (
     FIELDS,

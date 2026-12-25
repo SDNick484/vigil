@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from tests.conftest import FakeBin
-from vigil import claude_cli
-from vigil.claude_cli import (
+from vigil.harness.claude import cli as claude_cli
+from vigil.harness.claude.cli import (
     Capabilities,
     LiveSession,
     background_job,

@@ -11,9 +11,9 @@ question. The end of its transcript tells those apart:
 - `reply`: the last main-chain record is an assistant message with no tool call (its turn ended).
 
 Main-chain records are `user` and `assistant` records that are neither sidechain nor meta records
-(`vigil.transcript`); every other record (system, attachments, snapshots, titles) is skipped. The
-assistant message is the run of assistant records after the last `user` one, which must all carry
-the same `message.id`.
+(`vigil.harness.claude.transcript`); every other record (system, attachments, snapshots, titles) is
+skipped. The assistant message is the run of assistant records after the last `user` one, which must
+all carry the same `message.id`.
 
 Claude Code's registry file for the process (`vigil.harness.claude.live`) says what a waiting
 session waits for (`waitingFor`), and it has the first word (`with_registry`): a permission prompt
@@ -43,7 +43,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, cast
 
-from vigil.claude_cli import LiveSession
+from vigil.harness.claude.cli import LiveSession
 from vigil.harness.claude.live import LiveRun, read_registry
 from vigil.index.queries import WaitingOn
 

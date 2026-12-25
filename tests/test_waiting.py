@@ -11,7 +11,7 @@ import pytest
 
 from tests.conftest import freeze_tree
 from vigil import waiting
-from vigil.claude_cli import LiveSession, parse_live_sessions
+from vigil.harness.claude.cli import LiveSession, parse_live_sessions
 from vigil.waiting import TAIL_BYTES, classify_tail, transcript_end, waiting_on, with_registry
 
 SESSION = "22222222-2222-4222-8222-222222222222"

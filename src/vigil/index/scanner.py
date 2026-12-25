@@ -32,9 +32,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
 
+from vigil.harness.claude.transcript import FeatureKind, SessionFacts, parse_transcript
 from vigil.index.db import from_db, to_db, urls_from_db
 from vigil.projects import project_for
-from vigil.transcript import FeatureKind, SessionFacts, parse_transcript
 
 log = logging.getLogger(__name__)
 

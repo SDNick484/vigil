@@ -8,8 +8,8 @@ from typing import Any
 import pytest
 
 from tests.conftest import FakeBin, freeze_tree
-from vigil.catalog import CatalogEntry
 from vigil.config import ReviewConfig
+from vigil.harness.claude.catalog import CatalogEntry
 from vigil.index.queries import get_session
 from vigil.review.numbers import SessionNumbers, TurnTokens, compute_numbers
 from vigil.review.runner import (
