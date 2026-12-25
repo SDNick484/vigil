@@ -71,7 +71,8 @@ def _features(
 ) -> list[FeatureUse]:
     rows = conn.execute(
         "SELECT f.kind, f.name, SUM(f.count) AS total, MAX(s.last_activity_at) AS last "
-        "FROM session_features f JOIN sessions s ON s.session_id = f.session_id "
+        "FROM session_features f JOIN sessions s "
+        "ON s.harness = f.harness AND s.session_id = f.session_id "
         "WHERE (?1 IS NULL OR s.project_key = ?1) AND (?2 IS NULL OR s.last_activity_at >= ?2) "
         "GROUP BY f.kind, f.name ORDER BY total DESC, f.kind, f.name",
         (project_key, to_db(since)),

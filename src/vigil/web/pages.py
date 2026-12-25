@@ -24,12 +24,14 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.templating import Jinja2Templates
 
 from vigil.commands import resume_command
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.claude.catalog import current_catalog
 from vigil.hub import HubSession, hub_rows
 from vigil.index.queries import (
     SessionRow,
     chain,
     get_session,
+    harnesses,
     list_projects,
     list_sessions,
     vigil_launch_flags,
@@ -137,6 +139,20 @@ templates.env.globals["restart_url"] = restart_url
 templates.env.globals["row_key"] = row_key
 templates.env.globals["wall_clock"] = wall_clock
 templates.env.globals["resume_command"] = resume_command
+
+
+def is_claude_code(row: SessionRow) -> bool:
+    """Whether vigil can resume, restart, review, and analyze `row`."""
+    return row.harness == CLAUDE_CODE
+
+
+def harness_name(row: SessionRow) -> str:
+    """What to call the harness of `row`: its name when vigil knows one, else its id."""
+    return "Claude Code" if is_claude_code(row) else row.harness
+
+
+templates.env.globals["is_claude_code"] = is_claude_code
+templates.env.globals["harness_name"] = harness_name
 
 
 def _stale(row: SessionRow) -> bool:
@@ -286,8 +302,10 @@ def sessions_page(
     quiet_machines: list[tuple[str, datetime | None]] = []
     rows: list[SessionRow]
     if web.hub is not None:
+        every = hub_rows(web.hub, web.config)
+        present = {row.harness for row in every}
         found = filter_sessions(
-            hub_rows(web.hub, web.config),
+            every,
             query=q or None,
             project_key=project or None,
             include_archived=all_,
@@ -307,11 +325,13 @@ def sessions_page(
                 collapse_chains=not all_,
                 limit=LIST_LIMIT,
             )
+            present = harnesses(conn)
         caps, live = web.live.get()
         rows = apply_status(rows, caps, live)
     if web.config.peers:
         merged = with_machine(rows, local_machine(web.config))
         for name, result in web.peers.results().items():
+            present |= {row.harness for row in result.sessions}
             merged += filter_sessions(
                 result.sessions,
                 query=q or None,
@@ -335,6 +355,7 @@ def sessions_page(
         "project": project,
         "all": all_,
         "machines": bool(web.config.peers) or web.hub is not None,
+        "harnesses": len(present) > 1,
         "hub": web.hub is not None,
         "last_seen": last_seen,
         "quiet_machines": quiet_machines,
@@ -352,8 +373,10 @@ def sessions_page(
 
 
 def token_numbers(row: SessionRow, flags: list[str]) -> SessionNumbers | None:
-    """The session's token numbers, or None when its transcript cannot be read or holds no usage
-    (the panel is then left out)."""
+    """The session's token numbers, or None when it is not a Claude Code session, or its transcript
+    cannot be read or holds no usage (the panel is then left out)."""
+    if not is_claude_code(row):
+        return None
     try:
         numbers = compute_numbers(Path(row.transcript_path), flags)
     except OSError:
@@ -371,9 +394,10 @@ def session_page(request: Request, session_id: str) -> Any:
     state."""
     with connection(request) as conn:
         row = get_session(conn, session_id)
-        links = chain(conn, row.chain_id) if row is not None else []
+        links = chain(conn, row.chain_id, row.harness) if row is not None else []
         flags = vigil_launch_flags(conn, row.session_id) if row is not None else []
-        reviews = list_reviews(conn, row.session_id) if row is not None else []
+        reviews = list_reviews(conn, row.session_id, row.harness) if row is not None else []
+        present = harnesses(conn)
         catalog = current_catalog(conn)
     if row is None:
         return render(request, "session_detail.html", {"row": None, "ident": session_id}, 404)
@@ -389,7 +413,8 @@ def session_page(request: Request, session_id: str) -> Any:
         "busy": busy_keys([row]),
         "at_desk": TERMINAL_ALLOWED.get(),
         "numbers": token_numbers(row, flags),
-        "reviews": reviews,
+        "reviews": reviews if is_claude_code(row) else None,
+        "harnesses": len(present) > 1,
         "review_peer": None,
         "catalog": catalog,
         "review_budget": web.config.review.max_budget_usd,
@@ -437,13 +462,15 @@ def peer_session_page(request: Request, peer: str, session_id: str) -> Any:
         path = f"/api/v1/sessions/{ident}/numbers"
         status, answer = hub.forward(peer, "GET", path, timeout=PEER_TIMEOUT)
         numbers = numbers_from_peer(answer) if status == 200 else None
-        reviews, reviews_error = peer_reviews(hub, peer, row.session_id)
+        if is_claude_code(row):
+            reviews, reviews_error = peer_reviews(hub, peer, row.session_id)
     context = {
         "row": row,
         "chain": [],
         "command": resume_command(row),
         "machine": peer,
         "result": result,
+        "harnesses": len({one.harness for one in result.sessions}) > 1,
         "open_links": open_links([row]),
         "busy": busy_keys([row]),
         "at_desk": TERMINAL_ALLOWED.get(),

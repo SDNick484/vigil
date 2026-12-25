@@ -22,20 +22,22 @@
   <p><a href="{{ row.remote_url }}" rel="noopener">Last Remote Control link</a>
     <span class="muted">works only if the session is still running</span></p>
   {% endif %}
-  {% if row.machine_url %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}" rel="noopener">Resume on {{ row.machine }}</a></p>{% endif %}
-  {% if row.machine_url %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ row.machine }}</a></p>{% endif %}
+  {% if row.machine_url and is_claude_code(row) %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}" rel="noopener">Resume on {{ row.machine }}</a></p>{% endif %}
+  {% if row.machine_url and is_claude_code(row) %}<p><a href="{{ row.machine_url }}/sessions/{{ row.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ row.machine }}</a></p>{% endif %}
   {% set command = resume_command(row) %}
+  {% if command %}
   <p>
     <code id="command">{{ command }}</code>
     <button type="button" data-copy="{{ command }}"
             onclick="navigator.clipboard.writeText(this.dataset.copy)">Copy</button>
   </p>
+  {% endif %}
 </section>
 
 <section>
   <h2>Last exchange</h2>
   {% if row.last_user %}<h3>You</h3><pre>{{ row.last_user }}</pre>{% endif %}
-  {% if row.last_assistant %}<h3>Claude</h3><pre>{{ row.last_assistant }}</pre>{% endif %}
+  {% if row.last_assistant %}<h3>{{ "Claude" if is_claude_code(row) else harness_name(row) }}</h3><pre>{{ row.last_assistant }}</pre>{% endif %}
   {% if not row.last_user and not row.last_assistant %}<p class="muted">Nothing stored.</p>{% endif %}
 </section>
 
@@ -46,6 +48,7 @@
     <dt>Status</dt><dd><span class="status status-{{ row.status }}">{{ row.status }}</span>{% set waiting = waiting_label(row) %}{% if waiting %} <span class="waiting waiting-{{ row.waiting_on }}">{{ waiting }}</span>{% endif %}</dd>
     <dt>Project</dt><dd><a href="/?project={{ row.project_key|urlencode }}">{{ row.project_label }}</a>
       <span class="muted">{{ row.project_key }}</span></dd>
+    {% if harnesses %}<dt>Harness</dt><dd>{{ harness_name(row) }}</dd>{% endif %}
     <dt>Machine</dt><dd>{{ row.machine }}</dd>
     <dt>Folder</dt><dd><code>{{ row.cwd or "-" }}</code></dd>
     <dt>Branch</dt><dd>{{ row.git_branch or "-" }}</dd>
@@ -56,7 +59,7 @@
     <dt>Received</dt><dd>{{ row.received_at|when }}</dd>
     <dt>Messages</dt><dd>{{ row.message_count }}</dd>
     <dt>Models</dt><dd>{{ row.models|join(", ") or "-" }}</dd>
-    <dt>Claude Code</dt><dd>{{ row.version or "-" }}</dd>
+    <dt>{{ harness_name(row) }}</dt><dd>{{ row.version or "-" }}</dd>
     <dt>Continues</dt><dd>{{ row.previous_session_id[:8] if row.previous_session_id else "-" }}</dd>
     <dt>Transcript</dt><dd><code>{{ row.transcript_path or "-" }}</code> <span class="muted">on {{ row.machine }}</span></dd>
   </dl>

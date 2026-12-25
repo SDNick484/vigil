@@ -747,3 +747,17 @@ from vigil.paths import config_path  # noqa: E402
 def desk(tmp_path: Path) -> Desk:
     """An owner's repository, and vigil's delegations in a data directory beside it."""
     return make_desk(tmp_path)
+
+
+# No test may open the owner's own vigil data.
+@pytest.fixture(scope="session", autouse=True)
+def nobodys_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """`HOME`, and so vigil's config and data folders, for the whole run: an empty folder. A test
+    that sets no home of its own, or undoes the one it had, is left with this one. The real index
+    would get the migrations of the code under test, which the installed vigil may not know."""
+    home = tmp_path_factory.mktemp("nobody")
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setenv("HOME", str(home))
+        for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
+            patched.delenv(name, raising=False)
+        yield home

@@ -56,8 +56,9 @@ def load_report(conn: sqlite3.Connection, row: SessionRow) -> dict[str, Any]:
     path = Path(row.transcript_path)
     current = fingerprint(path)
     found = conn.execute(
-        "SELECT format, fingerprint, report FROM session_analysis WHERE session_id = ?",
-        (row.session_id,),
+        "SELECT format, fingerprint, report FROM session_analysis "
+        "WHERE harness = ? AND session_id = ?",
+        (row.harness, row.session_id),
     ).fetchone()
     if found is not None and found[0] == records.FORMAT and found[1] == current:
         cached = _decode(found[2])
@@ -68,8 +69,10 @@ def load_report(conn: sqlite3.Connection, row: SessionRow) -> dict[str, Any]:
         with conn:
             conn.execute(
                 "INSERT OR REPLACE INTO session_analysis "
-                "(session_id, format, fingerprint, computed_at, report) VALUES (?, ?, ?, ?, ?)",
+                "(harness, session_id, format, fingerprint, computed_at, report) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
                 (
+                    row.harness,
                     row.session_id,
                     records.FORMAT,
                     current,

@@ -399,6 +399,7 @@ Each session has the same fields as `vigil ls --json` (and `vigil show --json` f
 | Field | Meaning |
 | --- | --- |
 | `id`, `short_id` | The session id and its first 8 characters. |
+| `harness` | The harness the session ran in: `claude-code`. A session id is unique only within its harness. |
 | `name` | vigil's label if set, else Claude Code's title, else null. |
 | `title`, `label`, `note` | Claude Code's title; vigil's own label and note. |
 | `pinned`, `archived` | vigil's own flags. |
@@ -506,7 +507,7 @@ On a hub (`mode = "hub"`), machines push their sessions and events to three more
   "live_checked_at": "<ISO or null>", "sessions": [...]}`, where each session has the fields of
   `GET /api/v1/sessions` (at most 500). The hub checks it strictly: a known field with the wrong
   type, a time that is not ISO 8601 or a session without `id` or `chain_id` refuses the whole
-  body; unknown fields are ignored, a `status` the hub does not know is read as `unknown`, a
+  body; unknown fields are ignored, a session without `harness` is read as `claude-code`, a `status` the hub does not know is read as `unknown`, a
   `waiting_on` other than `permission`, `question` or `reply` (or beside `busy: true`) is read as
   null, and text is cut to 500 characters. It answers
   `{"ok": true, "received_at": "<ISO>"}`, or `{"ok": false, "reason": "<why>"}` with 403 (no

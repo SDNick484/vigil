@@ -24,9 +24,14 @@ def hub_session_page(request: Request, name: str, session_id: str) -> Any:
     where to continue it. An unknown session is a 404 page."""
     web = state(request)
     hub = web.hub
-    row = find_hub_session(hub_rows(hub, web.config), session_id, name) if hub else None
+    rows = hub_rows(hub, web.config) if hub else []
+    row = find_hub_session(rows, session_id, name)
     if hub is None or row is None:
         return render(request, "hub_session.html", {"row": None, "ident": session_id}, 404)
     seen = next((m.last_seen_at for m in hub.machines() if m.name == row.machine), None)
-    context = {"row": row, "last_seen": seen or row.received_at}
+    context = {
+        "row": row,
+        "last_seen": seen or row.received_at,
+        "harnesses": len({one.harness for one in rows}) > 1,
+    }
     return render(request, "hub_session.html", context)

@@ -11,8 +11,9 @@
   {% if row.pinned %}<span class="badge">pinned</span>{% endif %}
   {% if row.archived %}<span class="badge">archived</span>{% endif %}
 </h1>
-<p><a href="{{ session_url(row) }}/analysis">Analysis</a> <span class="muted">where the time, tokens, and cost went</span></p>
+{% if is_claude_code(row) %}<p><a href="{{ session_url(row) }}/analysis">Analysis</a> <span class="muted">where the time, tokens, and cost went</span></p>{% endif %}
 
+{% if is_claude_code(row) %}
 <section>
   <h2>Resume</h2>
   {% set link = open_links.get(row_key(row)) %}
@@ -31,11 +32,12 @@
   </form>
   {% if row.status == "background" and not (result and result.stale) %}{% with s = row, result_id = "resume-result" %}{% include "_restart_confirm.html" %}{% endwith %}{% endif %}
 </section>
+{% endif %}
 
 <section>
   <h2>Last exchange</h2>
   {% if row.last_user %}<h3>You</h3><pre>{{ row.last_user }}</pre>{% endif %}
-  {% if row.last_assistant %}<h3>Claude</h3><pre>{{ row.last_assistant }}</pre>{% endif %}
+  {% if row.last_assistant %}<h3>{{ "Claude" if is_claude_code(row) else harness_name(row) }}</h3><pre>{{ row.last_assistant }}</pre>{% endif %}
   {% if not row.last_user and not row.last_assistant %}<p class="muted">Nothing indexed.</p>{% endif %}
 </section>
 
@@ -90,6 +92,7 @@
     <dt>Status</dt><dd><span class="status status-{{ row.status }}">{{ row.status }}</span>{% set waiting = waiting_label(row) %}{% if waiting %} <span class="waiting waiting-{{ row.waiting_on }}">{{ waiting }}</span>{% endif %}</dd>
     <dt>Project</dt><dd><a href="/?project={{ row.project_key|urlencode }}">{{ row.project_label }}</a>
       <span class="muted">{{ row.project_key }}</span></dd>
+    {% if harnesses %}<dt>Harness</dt><dd>{{ harness_name(row) }}</dd>{% endif %}
     <dt>Machine</dt><dd>{{ machine }}</dd>
     <dt>Folder</dt><dd><code>{{ row.cwd or "-" }}</code></dd>
     <dt>Branch</dt><dd>{{ row.git_branch or "-" }}</dd>
@@ -99,7 +102,7 @@
     <dt>Last activity</dt><dd>{{ row.last_activity_at|when }}</dd>
     <dt>Messages</dt><dd>{{ row.message_count }}</dd>
     <dt>Models</dt><dd>{{ row.models|join(", ") or "-" }}</dd>
-    <dt>Claude Code</dt><dd>{{ row.version or "-" }}</dd>
+    <dt>{{ harness_name(row) }}</dt><dd>{{ row.version or "-" }}</dd>
     <dt>Continues</dt><dd>{% if row.previous_session_id %}<a href="{{ session_url(row, row.previous_session_id) }}">{{ row.previous_session_id[:8] }}</a>{% else %}-{% endif %}</dd>
     <dt>Transcript</dt><dd><code>{{ row.transcript_path }}</code></dd>
   </dl>
@@ -126,7 +129,7 @@
 {% else %}
 <section>
   <h2>Label and note</h2>
-  <p class="muted">Kept by vigil only; Claude's own files are never changed. Empty clears.</p>
+  <p class="muted">Kept by vigil only; the harness's own files are never changed. Empty clears.</p>
   <form class="meta" method="post" action="/sessions/{{ row.session_id }}/meta"
         hx-post="/sessions/{{ row.session_id }}/meta" hx-target="#meta-result">
     <label>Label <input type="text" name="label" value="{{ row.label or '' }}"></label>

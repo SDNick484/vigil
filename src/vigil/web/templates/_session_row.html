@@ -19,24 +19,30 @@
     {% if waiting %}<span class="waiting waiting-{{ s.waiting_on }}">{{ waiting }}</span>{% endif %}
     {% if s.git_branch %}<code>{{ s.git_branch }}</code>{% endif %}
     {% if s.last_activity_at %}<time datetime="{{ s.last_activity_at.isoformat() }}">{{ s.last_activity_at|when }}</time>{% endif %}
+    {% if harnesses %}<span class="harness">{{ harness_name(s) }}</span>{% endif %}
     {% if machines %}<span class="machine">{{ s.machine }}</span>{% endif %}
   </div>
   {% if hub %}
   <div class="actions">
     {% if s.open_url %}<a class="open" href="{{ s.open_url }}" rel="noopener">Open</a>{% endif %}
-    {% if s.machine_url %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}" rel="noopener">Resume on {{ s.machine }}</a>{% endif %}
-    {% if s.machine_url %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ s.machine }}</a>{% endif %}
-    <button type="button" data-copy="{{ resume_command(s) }}"
+    {% if s.machine_url and is_claude_code(s) %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}" rel="noopener">Resume on {{ s.machine }}</a>{% endif %}
+    {% if s.machine_url and is_claude_code(s) %}<a href="{{ s.machine_url }}/sessions/{{ s.session_id|urlencode }}/analysis" rel="noopener">Analysis on {{ s.machine }}</a>{% endif %}
+    {% set command = resume_command(s) %}
+    {% if command %}
+    <button type="button" data-copy="{{ command }}"
             onclick="navigator.clipboard.writeText(this.dataset.copy)">Copy command</button>
+    {% endif %}
     {% if live == "background" %}{% set attach = attach_command(s) %}<span class="attach"><code hidden>{{ attach }}</code><button type="button" class="copy" data-copy="{{ attach }}">Copy attach</button></span>{% endif %}
   </div>
   {% else %}
   <div class="actions">
     {% if link %}<a class="open" href="{{ link }}" rel="noopener">{{ "Open in Claude" if at_desk else "Open" }}</a>{% endif %}
+    {% if is_claude_code(s) %}
     <form method="post" action="{{ resume_url(s) }}"
           hx-post="{{ resume_url(s) }}" hx-target="#resume-{{ key }}">
       <button type="submit">Resume</button>
     </form>
+    {% endif %}
     {% if live == "background" %}{% set attach = attach_command(s) %}<span class="attach"><code hidden>{{ attach }}</code><button type="button" class="copy" data-copy="{{ attach }}">Copy attach</button></span>{% endif %}
     <span class="result" id="resume-{{ key }}" aria-live="polite"></span>
   </div>

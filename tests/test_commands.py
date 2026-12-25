@@ -14,6 +14,7 @@ from vigil.commands import resume_command
 from vigil.commands.ls import format_time
 from vigil.index.db import connect, from_db
 from vigil.index.queries import get_session
+from vigil.paths import config_path, index_path
 from vigil.wire import session_to_dict
 
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"  # titled "fixture-named"
@@ -110,7 +111,7 @@ def test_ls_json_shape(vigil_env: VigilEnv, capsys: pytest.CaptureFixture[str]) 
     assert len(sessions) == 7
     named = next(s for s in sessions if s["id"] == NAMED)
     assert set(named) == {
-        "id", "short_id", "name", "title", "label", "note", "pinned", "archived", "cwd",
+        "id", "short_id", "harness", "name", "title", "label", "note", "pinned", "archived", "cwd",
         "git_branch", "version", "first_prompt", "last_user", "last_assistant", "started_at",
         "last_activity_at", "message_count", "models", "previous_id", "chain_id", "machine",
         "project_key", "project_label", "transcript_path", "status",
@@ -418,3 +419,11 @@ def test_resume_command_in_a_pushed_home_folder(
     row = get_session(index_db, NEWEST)
     assert row is not None
     assert resume_command(replace(row, cwd=cwd)) == expected + f"claude --resume {NEWEST}"
+
+
+def test_a_test_that_undoes_its_home_does_not_get_the_real_one(
+    vigil_env: VigilEnv, monkeypatch: pytest.MonkeyPatch, nobodys_home: Path
+) -> None:
+    monkeypatch.undo()
+    assert index_path().is_relative_to(nobodys_home)
+    assert config_path().is_relative_to(nobodys_home)
