@@ -24,6 +24,7 @@ All notable changes to this project are recorded here, in the style of
 - A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. Nothing fills it yet (#147).
 
 ### Changed
+- The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
 - The index can hold sessions of more than one harness: it is rebuilt on first start (migration 0009), every row is kept, and what you typed (labels, notes, pins, and archived marks) is also kept as it was in the table `session_meta_before_0009`. Restart `vigil serve` after the upgrade; an older vigil cannot write to the new index (#110).
 - Sessions in the JSON API, in `--json` output, and in what a machine pushes have a `harness` (`claude-code` when a machine does not send it). Resume, restart, and review refuse a session of another harness, and pages name the harness only when there is more than one (#110).
 - The modules that know Claude Code's files and command line are under `vigil.harness.claude`, behind the `vigil.harness.Harness` protocol. `vigil.claude_cli`, `vigil.transcript`, `vigil.catalog`, `vigil.history`, `vigil.remote`, and `vigil.waiting` re-export them for one release (#109).
