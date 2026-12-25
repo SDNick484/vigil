@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from watchfiles import Change
 
 from tests.conftest import freeze_tree, thaw_tree
 from tests.test_fleet_collector import append_tool_call, install_one_transcript, write_registry
@@ -317,11 +318,11 @@ def test_notifications_index_a_new_line(
     db = tmp_path / "index.db"
     seen: list[int] = []
 
-    async def fake_watch(*args: Any, **kwargs: Any) -> AsyncIterator[set[str]]:
+    async def fake_watch(*args: Any, **kwargs: Any) -> AsyncIterator[set[tuple[Change, str]]]:
         yield set()  # the watch is in place
         seen.append(messages(db))
         append_tool_call(path, "t9", "Read")
-        yield {str(path)}
+        yield {(Change.modified, str(path))}
         seen.append(messages(db))
         raise Stop
 
@@ -329,3 +330,125 @@ def test_notifications_index_a_new_line(
     with pytest.raises(Stop):
         asyncio.run(watcher.run(lambda: connect(db), claude_home))
     assert seen == [2, 3]
+
+
+def test_notifications_scan_only_the_transcript_that_changed(
+    table: Callable[..., None],
+    claude_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = install_one_transcript(claude_home, 2, session=SESSION)
+    other = install_one_transcript(claude_home, 2, session=SESSION.replace("1", "2"))
+    agent = path.with_suffix("") / "subagents" / "agent-a1.jsonl"
+    agent.parent.mkdir(parents=True)
+    db = tmp_path / "index.db"
+    scans: list[ScanStats] = []
+    told: list[list[Path]] = []
+    marks: list[int] = []
+
+    async def fake_watch(*args: Any, **kwargs: Any) -> AsyncIterator[set[tuple[Change, str]]]:
+        yield set()  # the watch is in place
+        marks.append(len(scans))
+        # A line of an agent: the index holds no such file.
+        append_tool_call(agent, "a1", "Read")
+        yield {(Change.added, str(agent))}
+        marks.append(len(scans))
+        append_tool_call(path, "t9", "Read")
+        append_tool_call(agent, "a2", "Read")
+        yield {(Change.modified, str(path)), (Change.modified, str(agent))}
+        marks.append(len(scans))
+        other.unlink()
+        yield {(Change.deleted, str(other))}
+        marks.append(len(scans))
+        raise Stop
+
+    monkeypatch.setattr(watcher, "awatch", fake_watch)
+    with pytest.raises(Stop):
+        asyncio.run(
+            watcher.run(
+                lambda: connect(db), claude_home, on_scan=scans.append, on_change=told.append
+            )
+        )
+    assert marks == [2, 2, 3, 4]  # at start and once the watch is in place; none for the agent
+    assert [stats.everything for stats in scans] == [True, True, False, True]
+    assert scans[2].files_seen == 1 and scans[3].files_seen == 1
+    assert [sorted(paths) for paths in told] == [[agent], sorted([path, agent])]
+    assert messages(db) == 3
+
+
+def test_a_change_named_by_a_path_outside_projects_scans_everything(
+    table: Callable[..., None],
+    claude_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = install_one_transcript(claude_home, 2, session=SESSION)
+    elsewhere = tmp_path / "other name" / "projects" / path.parent.name / path.name
+    scans: list[ScanStats] = []
+
+    async def fake_watch(*args: Any, **kwargs: Any) -> AsyncIterator[set[tuple[Change, str]]]:
+        yield set()
+        append_tool_call(path, "t9", "Read")
+        yield {(Change.modified, str(elsewhere))}
+        raise Stop
+
+    monkeypatch.setattr(watcher, "awatch", fake_watch)
+    with pytest.raises(Stop):
+        asyncio.run(
+            watcher.run(lambda: connect(tmp_path / "index.db"), claude_home, on_scan=scans.append)
+        )
+    assert [stats.everything for stats in scans] == [True, True, True]
+    assert messages(tmp_path / "index.db") == 3
+
+
+def test_a_failed_scan_of_one_transcript_is_followed_by_one_of_everything(
+    table: Callable[..., None],
+    claude_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = install_one_transcript(claude_home, 2, session=SESSION)
+    db = tmp_path / "index.db"
+    scans: list[ScanStats] = []
+    fail = False
+
+    def factory() -> sqlite3.Connection:
+        if fail:
+            raise sqlite3.OperationalError("database is locked")
+        return connect(db)
+
+    async def fake_watch(*args: Any, **kwargs: Any) -> AsyncIterator[set[tuple[Change, str]]]:
+        nonlocal fail
+        yield set()
+        fail = True
+        append_tool_call(path, "t9", "Read")
+        yield {(Change.modified, str(path))}
+        fail = False
+        yield set()  # a tick with no change
+        raise Stop
+
+    monkeypatch.setattr(watcher, "awatch", fake_watch)
+    with pytest.raises(Stop):
+        asyncio.run(watcher.run(factory, claude_home, on_scan=scans.append))
+    assert [stats.everything for stats in scans] == [True, True, True]
+    assert messages(db) == 3
+
+
+def test_polling_tells_which_transcripts_changed(
+    table: Callable[..., None], claude_home: Path, tmp_path: Path
+) -> None:
+    table((tmp_path, "9p"))
+    path = install_one_transcript(claude_home, 2, session=SESSION)
+    write_registry(claude_home, SESSION)
+    told: list[list[Path]] = []
+
+    def after_pass(number: int) -> bool:
+        if number == 2:
+            append_tool_call(path, "t9", "Read")
+        return number == 4
+
+    scans = run_polling(claude_home, tmp_path / "index.db", after_pass, on_change=told.append)
+    assert told == [[path]]
+    # Only the scan at the start was one of everything.
+    assert [stats.everything for stats in scans] == [True, False]

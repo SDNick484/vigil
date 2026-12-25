@@ -23,7 +23,7 @@ from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO, Any
 
 from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
@@ -241,6 +241,46 @@ def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: s
     )
 
 
+def _main_source(claude_home: Path, path: Path, session: str) -> SourceFile:
+    return SourceFile(
+        key=_relative_key(claude_home, path),
+        path=path,
+        session=session,
+        run=session,
+        parent_run=None,
+        kind="main",
+        label=None,
+        model=None,
+        depth=0,
+        finished=False,
+    )
+
+
+def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> SourceFile | None:
+    """The source that the file `path` is, as `discover` lists it, or None when it is none. Also
+    None, with no look at the file, when it belongs to one of the sessions in `skip`. For a file
+    that is known to have changed: it lists no folder."""
+    try:
+        project, *rest = path.relative_to(claude_home / "projects").parts
+    except ValueError:
+        return None
+    if not rest or path.suffix != ".jsonl":
+        return None
+    session = path.stem if len(rest) == 1 else rest[0]
+    if _id(session) is None or session in skip:
+        return None
+    if len(rest) == 1:
+        return _main_source(claude_home, path, session) if path.is_file() else None
+    if rest[1] != "subagents":
+        return None
+    inside = PurePosixPath(*rest[2:])
+    kind = next((kind for pattern, kind in _AGENT_FILES if inside.full_match(pattern)), None)
+    run = _id(path.stem.removeprefix("agent-"))
+    if kind is None or run is None or not path.is_file():
+        return None
+    return _agent_source(claude_home, path, session, run, kind)
+
+
 def discover_session(
     claude_home: Path, project_dir: Path, session: str, *, skip: Collection[str] = ()
 ) -> list[SourceFile]:
@@ -252,20 +292,7 @@ def discover_session(
     sources: list[SourceFile] = []
     main = project_dir / f"{session}.jsonl"
     if main.is_file():
-        sources.append(
-            SourceFile(
-                key=_relative_key(claude_home, main),
-                path=main,
-                session=session,
-                run=session,
-                parent_run=None,
-                kind="main",
-                label=None,
-                model=None,
-                depth=0,
-                finished=False,
-            )
-        )
+        sources.append(_main_source(claude_home, main, session))
     subagents = project_dir / session / "subagents"
     for pattern, kind in _AGENT_FILES:
         for path in sorted(subagents.glob(pattern)):

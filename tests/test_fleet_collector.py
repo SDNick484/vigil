@@ -8,7 +8,7 @@ import os
 import sqlite3
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -438,6 +438,7 @@ class Loop:
         self.live_passes = 0
         self.store: Callable[[], sqlite3.Connection] = lambda: open_store(db)
         self.scanned: asyncio.Event
+        self.changes: deque[Path] | None = None
         self.task: asyncio.Task[None]
 
         def counted_discover(home: Path) -> list[SourceFile]:
@@ -464,6 +465,7 @@ class Loop:
                     "desk",
                     self.feed,
                     self.scanned,
+                    changes=self.changes,
                     live_every=0.005,
                     clock=self.clock,
                 )
@@ -1141,6 +1143,51 @@ def test_live_passes_over_quiet_agents_store_what_one_sweep_stores(
     from_files = "name NOT LIKE 'session.%' AND name != 'adapter.drift'"
     assert ids(stepped.db, from_files) == ids(tmp_path / "once.db", from_files)
     assert ids(tmp_path / "once.db", "name = 'tool.started'")
+
+
+OTHER_SESSION = "22222222-2222-4222-8222-222222222222"
+
+
+def test_a_changed_transcript_of_a_session_that_is_not_running_is_read_without_a_sweep(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    other = install_one_transcript(claude_home, lines=3, session=OTHER_SESSION)
+    (agent,) = install_agents(other, 1)
+    stepped.sweep()
+    stepped.until(3)
+    before = stepped.count("tool.started")
+    append_tool_call(other, "later", "Read")
+    append_tool_call(agent, "later-too", "Read")
+    append_tool_call(main, "mine", "Read")
+    listed = len(stepped.listings)
+    with monkeypatch.context() as patch:
+        calls = FileCalls(claude_home, patch)
+        stepped.passes.queue_changed([other, agent, main, other])
+        assert [source.path for source in stepped.passes.pending] == [other, agent]
+        while stepped.passes.pending:
+            stepped.passes.sweep_slice()
+    assert stepped.count("tool.started") == before + 2
+    assert not calls.listings and len(stepped.listings) == listed
+    assert not [path for path in calls.stats if SESSION in path]  # the live pass reads that one
+    stepped.until(4)
+    assert stepped.count("tool.started") == before + 3
+
+
+def test_run_reads_the_changes_it_is_told_of_without_a_sweep(loop: Loop) -> None:
+    other = install_one_transcript(loop.claude_home, lines=3, session=OTHER_SESSION)
+    changes: deque[Path] = deque()
+    loop.changes = changes
+
+    async def body() -> None:
+        await until(lambda: loop.sweeps == 1 and loop.count("tool.started") == 2)
+        append_tool_call(other, "later", "Read")
+        changes.append(other)
+        await until(lambda: loop.count("tool.started") == 3)
+        assert loop.sweeps == 1 and not changes
+
+    loop.run(body)
 
 
 def test_a_live_session_that_moves_is_followed(

@@ -9,6 +9,7 @@ type of an exception: an exception's own text can hold a path or a transcript li
 
 import asyncio
 import contextlib
+import functools
 import logging
 import os
 import secrets
@@ -47,6 +48,7 @@ from vigil.harness.claude.events import (
     is_finished,
     parse_source,
     read_mark,
+    source_of,
 )
 from vigil.harness.claude.live import (
     ENDED,
@@ -710,6 +712,14 @@ class _Passes:
                 found.append(session)
         return found
 
+    def queue_changed(self, paths: Iterable[Path]) -> None:
+        """Queue, for the slices of a sweep, the sources among `paths`, files that were seen to
+        change, that no live pass reads. It looks at each such file and lists no folder."""
+        for path in paths:
+            source = source_of(self.claude_home, path, skip=self.tracked)
+            if source is not None:
+                self._queue(source)
+
     def list_sources(self) -> _Listing:
         """Every source, session folder, and project folder. It opens no connection and changes
         nothing here, so it may run beside the other calls. Raises `OSError` when `projects/`
@@ -764,6 +774,7 @@ async def run(
     feed: FleetFeed,
     scanned: asyncio.Event,
     *,
+    changes: deque[Path] | None = None,
     live_every: float = 0.5,
     sweep_every: float = 300.0,
     sweep_gap: float = 30.0,
@@ -771,6 +782,8 @@ async def run(
 ) -> None:
     """Collect until cancelled: a live pass every `live_every` seconds, and a sweep at start,
     `sweep_every` seconds after the last one, and when `scanned` is set. A sweep clears `scanned`.
+    The files in `changes`, which the caller adds to as it sees them change, are taken out and read
+    without a sweep (`_Passes.queue_changed`).
     When it is set again within `sweep_gap` seconds of a sweep that did, it stays set until then.
     A sweep whose files cannot be listed is tried again after `sweep_gap` seconds, and what was
     known before it stays, `scanned` included.
@@ -808,6 +821,13 @@ async def run(
                     after_scan = scanned.is_set()
                     scanned.clear()
                     listing = asyncio.create_task(asyncio.to_thread(passes.list_sources))
+
+            if changes:
+                seen = [changes.popleft() for _ in range(len(changes))]
+                try:
+                    await in_thread(functools.partial(passes.queue_changed, seen))
+                except Exception as error:
+                    failures.report("cannot look at a changed file", error)
 
             if clock() >= next_live:
                 try:
