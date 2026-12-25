@@ -183,6 +183,13 @@ class FleetConfig:
 
     enabled: bool = False
     """Whether this machine collects content-free events from its Claude Code sessions."""
+    touches: bool = True
+    """Whether it also keeps, for a day and never sent, which files they used (`vigil.touches`)."""
+
+    @property
+    def keeps_touches(self) -> bool:
+        """Whether touches are kept: only with the collector, which finds them."""
+        return self.enabled and self.touches
 
 
 @dataclass(frozen=True)
@@ -530,11 +537,14 @@ def _parse_review(raw: dict[str, Any]) -> ReviewConfig:
 
 def _parse_fleet(raw: dict[str, Any]) -> FleetConfig:
     table = _table(raw, "fleet")
-    _check_keys(table, {"enabled"}, "fleet")
+    _check_keys(table, {"enabled", "touches"}, "fleet")
     enabled = table.get("enabled", FleetConfig().enabled)
     if not isinstance(enabled, bool):
         raise ConfigError("`fleet.enabled` must be true or false")
-    return FleetConfig(enabled=enabled)
+    touches = table.get("touches", FleetConfig().touches)
+    if not isinstance(touches, bool):
+        raise ConfigError("`fleet.touches` must be true or false")
+    return FleetConfig(enabled=enabled, touches=touches)
 
 
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")

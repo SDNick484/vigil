@@ -35,3 +35,8 @@ def index_path() -> Path:
 def fleet_path() -> Path:
     """The fleet store: ``$XDG_DATA_HOME/vigil/fleet.db``."""
     return data_dir() / "fleet.db"
+
+
+def touches_path() -> Path:
+    """The touch store: ``$XDG_DATA_HOME/vigil/touches.db``."""
+    return data_dir() / "touches.db"
