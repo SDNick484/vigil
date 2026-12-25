@@ -22,7 +22,9 @@ from vigil.fleet.collector import DriftTotals, collect_files
 from vigil.fleet.events import MAX_DRIFT_NAMES, Counts, parse_event, to_wire
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import append, batch_after, open_store, runs_between
-from vigil.harness.claude.events import VERIFIED, SourceFile, is_verified, parse_source
+from vigil.harness import CLAUDE_CODE, Source
+from vigil.harness.adapters import claude_code
+from vigil.harness.claude.events import VERIFIED, is_verified, parse_source
 
 HANDMADE_DRIFT = FIXTURE_TRANSCRIPTS / "handmade" / "drift"
 VERSION_FOLDERS = sorted(
@@ -35,7 +37,7 @@ def drift_of(folder: Path) -> Counter[str]:
     drift: Counter[str] = Counter()
     for path in folder.rglob("*.jsonl"):
         kind = "subagent" if path.name.startswith("agent-") else "main"
-        source = SourceFile(path.name, path, path.stem, path.stem, None, kind, None, None, 0, False)
+        source = Source(path.name, path, path.stem, path.stem, None, kind, None, None, 0, False)
         drift += parse_source(source, 0, machine="desk").drift
     return drift
 
@@ -115,7 +117,7 @@ class Now:
 
 def test_a_day_is_one_event_per_version_once_it_is_over(db: sqlite3.Connection) -> None:
     now = Now()
-    totals = DriftTotals("desk", now)
+    totals = DriftTotals(CLAUDE_CODE, "desk", now)
     totals.add(Counter({("2.1.355", "bad_line"): 1, (None, "bad_id"): 2}))
     totals.add(Counter({("2.1.355", "bad_line"): 4, ("2.1.312", "unknown_record:a"): 1}))
     assert not totals.due()
@@ -139,14 +141,14 @@ def test_a_day_is_one_event_per_version_once_it_is_over(db: sqlite3.Connection) 
 
 def test_two_runs_of_the_collector_keep_both_counts(db: sqlite3.Connection) -> None:
     for _ in range(2):
-        totals = DriftTotals("desk", Now())
+        totals = DriftTotals(CLAUDE_CODE, "desk", Now())
         totals.add(Counter({("2.1.355", "bad_line"): 1}))
         totals.flush(db, everything=True)
     assert [e["counts"] for e in drift_events(db)] == ["bad_line=1", "bad_line=1"]
 
 
 def test_what_does_not_fit_one_event_is_counted_as_other(db: sqlite3.Connection) -> None:
-    totals = DriftTotals("desk", Now())
+    totals = DriftTotals(CLAUDE_CODE, "desk", Now())
     names = {("2.1.355", f"unknown_record:t{n:02d}"): 100 - n for n in range(30)}
     totals.add(Counter(names) + Counter({("2.1.355", "other"): 7}))
     totals.flush(db, everything=True)
@@ -182,7 +184,7 @@ def test_counts_that_are_taken() -> None:
 
 
 def test_a_pass_counts_drift_by_version(db: sqlite3.Connection, drift_home: Path) -> None:
-    assert collect_files(db, drift_home, "desk").versioned == {
+    assert collect_files(db, claude_code(drift_home), "desk").versioned == {
         ("2.1.312", "unknown_record:future-record"): 1,
         ("2.1.312", "missing_field:turn_duration.durationMs"): 1,
     }
@@ -197,7 +199,7 @@ def test_run_stores_the_drift_when_it_stops(tmp_path: Path, drift_home: Path) ->
         task = asyncio.create_task(
             collector.run(
                 lambda: open_store(path),
-                drift_home,
+                claude_code(drift_home),
                 "desk",
                 feed,
                 asyncio.Event(),

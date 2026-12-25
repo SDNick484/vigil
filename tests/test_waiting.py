@@ -1,5 +1,5 @@
-"""What a live session waits for from a person (`vigil.waiting`), on synthetic transcripts with
-placeholder content."""
+"""What a live session waits for from a person (`vigil.harness.claude.waiting`), on synthetic
+transcripts with placeholder content."""
 
 import json
 import os

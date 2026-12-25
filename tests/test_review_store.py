@@ -8,6 +8,7 @@ from typing import cast
 import pytest
 
 from tests.conftest import install_fixture_transcripts
+from vigil.harness.adapters import claude_code
 from vigil.index import db
 from vigil.index.db import connect
 from vigil.index.scanner import scan
@@ -205,7 +206,7 @@ def test_migration_0008_old_rows_have_no_verdict(
     assert (8, "0008_review_verdict.sql") in [(v, name) for v, name, _ in every]
     monkeypatch.setattr(db, "migrations", lambda package: [m for m in every if m[0] < 8])
     conn = connect(path)
-    scan(conn, claude_home)
+    scan(conn, claude_code(claude_home))
     review_id = insert(conn)
     with conn:  # done, as a vigil from before verdicts stored it
         conn.execute(

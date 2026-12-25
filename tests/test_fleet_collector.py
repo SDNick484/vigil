@@ -43,8 +43,11 @@ from vigil.fleet.store import (
     run_state,
     set_source,
 )
-from vigil.harness.claude.events import Parsed, SourceFile, discover, parse_source
-from vigil.harness.claude.live import LiveRun
+from vigil.harness import CLAUDE_CODE, Harness, LiveRun, Parsed, Source
+from vigil.harness.adapters import claude_code as claude
+from vigil.harness.claude import events as claude_events
+from vigil.harness.claude.adapter import ClaudeCode
+from vigil.harness.claude.events import discover, parse_source
 
 SUBAGENT_SESSION = "7bf4d32d-3526-48a2-9532-46c8ec375e87"
 SESSION = "11111111-1111-4111-8111-111111111111"
@@ -123,20 +126,20 @@ def count(conn: sqlite3.Connection, name: str) -> int:
 def test_a_second_pass_stores_nothing_new(fleet_db: sqlite3.Connection, claude_home: Path) -> None:
     install_fixture_transcripts(claude_home)
     freeze_tree(claude_home)
-    first = collect_files(fleet_db, claude_home, "desk")
+    first = collect_files(fleet_db, claude(claude_home), "desk")
     assert first.events_new == last_seq(fleet_db) > 0
-    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(0, 0, Counter())
+    assert collect_files(fleet_db, claude(claude_home), "desk") == CollectStats(0, 0, Counter())
 
 
 def test_an_unchanged_file_is_not_opened(
     fleet_db: sqlite3.Connection, claude_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     install_one_transcript(claude_home, lines=2)
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     opened: list[str] = []
 
     def record(
-        source: SourceFile,
+        source: Source,
         offset: int,
         *,
         machine: str,
@@ -146,8 +149,8 @@ def test_an_unchanged_file_is_not_opened(
         opened.append(source.key)
         return parse_source(source, offset, machine=machine, home=home, limit=limit)
 
-    monkeypatch.setattr(collector, "parse_source", record)
-    assert collect_files(fleet_db, claude_home, "desk").files_read == 0
+    monkeypatch.setattr(claude_events, "parse_source", record)
+    assert collect_files(fleet_db, claude(claude_home), "desk").files_read == 0
     assert opened == []
 
 
@@ -155,10 +158,10 @@ def test_appended_lines_are_read_from_the_stored_offset(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     path = install_one_transcript(claude_home, lines=2)
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     before = last_seq(fleet_db)
     append_tool_call(path, call_id="t9", name="Grep")
-    stats = collect_files(fleet_db, claude_home, "desk")
+    stats = collect_files(fleet_db, claude(claude_home), "desk")
     assert stats.files_read == 1 and last_seq(fleet_db) == before + 1
     assert stats.events_new == 1
 
@@ -167,15 +170,15 @@ def test_a_file_that_shrank_is_read_again_without_duplicates(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     path = install_one_transcript(claude_home, lines=6)
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     before = last_seq(fleet_db)
     path.write_bytes(b"".join(path.read_bytes().splitlines(keepends=True)[:3]))
-    stats = collect_files(fleet_db, claude_home, "desk")
+    stats = collect_files(fleet_db, claude(claude_home), "desk")
     assert (stats.files_read, stats.events_new) == (1, 0)
     assert last_seq(fleet_db) == before
     # The new offset is the end of the shorter file, so what is added next is read.
     append_tool_call(path, call_id="t9", name="Grep")
-    assert collect_files(fleet_db, claude_home, "desk").events_new == 1
+    assert collect_files(fleet_db, claude(claude_home), "desk").events_new == 1
 
 
 def test_a_transcript_too_short_to_tell_is_read_again_only_when_it_grows(
@@ -183,18 +186,18 @@ def test_a_transcript_too_short_to_tell_is_read_again_only_when_it_grows(
 ) -> None:
     path = install_one_transcript(claude_home, lines=1)
     path.write_text('{"type":"mode"}\n')
-    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(1, 0, Counter())
-    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(0, 0, Counter())
+    assert collect_files(fleet_db, claude(claude_home), "desk") == CollectStats(1, 0, Counter())
+    assert collect_files(fleet_db, claude(claude_home), "desk") == CollectStats(0, 0, Counter())
     append_tool_call(path, call_id="t1", name="Read")
-    assert collect_files(fleet_db, claude_home, "desk").events_new == 2
+    assert collect_files(fleet_db, claude(claude_home), "desk").events_new == 2
 
 
 def test_a_finished_subagent_gets_one_finish_event(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     install_fixture_transcripts(claude_home)
-    collect_files(fleet_db, claude_home, "desk")
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     assert count(fleet_db, "agent.finished") == 1
 
 
@@ -205,17 +208,17 @@ def test_a_subagent_marked_finished_after_its_last_line_is_finished(
     (meta,) = (projects / FIXTURE_PROJECT_DIR / SUBAGENT_SESSION / "subagents").glob("*.meta.json")
     finished = meta.read_text()
     meta.write_text(json.dumps({**json.loads(finished), "finished": False}))
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     assert count(fleet_db, "agent.finished") == 0
     meta.write_text(finished)  # the transcript itself does not change
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     row = fleet_db.execute(
         "SELECT observed_at FROM events WHERE name = 'agent.finished'"
     ).fetchone()
     transcript = meta.with_name(meta.name.replace(".meta.json", ".jsonl"))
     modified = datetime.fromtimestamp(transcript.stat().st_mtime, UTC)
     assert datetime.fromisoformat(row["observed_at"]) == modified
-    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(0, 0, Counter())
+    assert collect_files(fleet_db, claude(claude_home), "desk") == CollectStats(0, 0, Counter())
 
 
 def test_a_file_that_is_gone_or_fails_is_named_and_skipped(
@@ -230,7 +233,7 @@ def test_a_file_that_is_gone_or_fails_is_named_and_skipped(
     sources[0].path.unlink()
 
     def parse(
-        source: SourceFile,
+        source: Source,
         offset: int,
         *,
         machine: str,
@@ -241,8 +244,8 @@ def test_a_file_that_is_gone_or_fails_is_named_and_skipped(
             raise ValueError("placeholder content")
         return parse_source(source, offset, machine=machine, home=home, limit=limit)
 
-    monkeypatch.setattr(collector, "parse_source", parse)
-    assert collect_files(fleet_db, claude_home, "desk", sources).files_read == 1
+    monkeypatch.setattr(claude_events, "parse_source", parse)
+    assert collect_files(fleet_db, claude(claude_home), "desk", sources).files_read == 1
     assert [record.getMessage() for record in caplog.records] == [
         f"fleet: cannot read {sources[0].key}: FileNotFoundError",
         f"fleet: cannot read {sources[1].key}: ValueError",
@@ -254,14 +257,16 @@ def test_drift_is_counted(fleet_db: sqlite3.Connection, claude_home: Path) -> No
     path = install_one_transcript(claude_home, lines=1)
     with path.open("ab") as handle:
         handle.write(_line("brand-new-record", "u2") + b"not json\n")
-    drift = collect_files(fleet_db, claude_home, "desk").drift
+    drift = collect_files(fleet_db, claude(claude_home), "desk").drift
     assert drift == {"unknown_record:brand-new-record": 1, "bad_line": 1}
 
 
 def test_live_sources_cover_known_sessions_and_name_unknown_ones(claude_home: Path) -> None:
     install_fixture_transcripts(claude_home)
     folders = session_folders(discover(claude_home))
-    sources, missing = live_sources(claude_home, folders, [SUBAGENT_SESSION, "not-seen-yet"])
+    sources, missing = live_sources(
+        claude(claude_home), folders, [SUBAGENT_SESSION, "not-seen-yet"]
+    )
     assert sorted(s.kind for s in sources) == ["main", "subagent"] and missing == {"not-seen-yet"}
 
 
@@ -270,8 +275,8 @@ def test_reading_only_given_sources_leaves_the_rest(
 ) -> None:
     install_fixture_transcripts(claude_home)
     one = [s for s in discover(claude_home) if s.kind == "main"][:1]
-    assert collect_files(fleet_db, claude_home, "desk", one).files_read == 1
-    assert collect_files(fleet_db, claude_home, "desk").files_read > 1
+    assert collect_files(fleet_db, claude(claude_home), "desk", one).files_read == 1
+    assert collect_files(fleet_db, claude(claude_home), "desk").files_read > 1
 
 
 def test_a_transcript_that_moved_adds_no_event(
@@ -282,11 +287,11 @@ def test_a_transcript_that_moved_adds_no_event(
         handle.write(_line("system", "u-turn", subtype="turn_duration", durationMs=5))
         handle.write(_line("system", "u-compact", subtype="compact_boundary"))
     install_agents(path, 2)
-    assert collect_files(fleet_db, claude_home, "desk").files_read == 3
+    assert collect_files(fleet_db, claude(claude_home), "desk").files_read == 3
     before = last_seq(fleet_db)
     assert count(fleet_db, "turn.finished") == count(fleet_db, "context.compacted") == 1
     path.parent.rename(path.parent.with_name("-home-user-src-app-worktree"))
-    assert collect_files(fleet_db, claude_home, "desk") == CollectStats(3, 0, Counter())
+    assert collect_files(fleet_db, claude(claude_home), "desk") == CollectStats(3, 0, Counter())
     assert last_seq(fleet_db) == before
 
 
@@ -294,9 +299,9 @@ def test_a_fork_gets_events_of_its_own(fleet_db: sqlite3.Connection, claude_home
     path = install_one_transcript(claude_home, lines=2)
     with path.open("ab") as handle:
         handle.write(_line("system", "u-turn", subtype="turn_duration", durationMs=5))
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     path.with_name("s-fork.jsonl").write_bytes(path.read_bytes())
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     rows = fleet_db.execute(
         "SELECT session, name FROM events WHERE name != 'tool.started' ORDER BY session, name"
     )
@@ -314,9 +319,9 @@ def test_collect_live_records_changes_only(fleet_db: sqlite3.Connection, claude_
     write_registry(claude_home, "s1")
     freeze_tree(claude_home)
     at = datetime.now(UTC)
-    first, new = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    first, new = collect_live(fleet_db, claude(claude_home), "desk", {}, at=at)
     assert new == 1 and first["s1"].state == "running"
-    second, new = collect_live(fleet_db, claude_home, "desk", first, at=at)
+    second, new = collect_live(fleet_db, claude(claude_home), "desk", first, at=at)
     assert new == 0 and second == first
 
 
@@ -324,10 +329,10 @@ def test_a_session_that_ended_while_no_collector_ran_becomes_idle(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     append(fleet_db, [state_event("s1", T0, "running")])
-    before = recorded_runs(fleet_db, "desk")
+    before = recorded_runs(fleet_db, CLAUDE_CODE, "desk")
     assert before == {"s1": LiveRun("s1", "running", None, T0, None, 0)}
     at = T0 + timedelta(hours=1)
-    after, new = collect_live(fleet_db, claude_home, "desk", before, at=at)
+    after, new = collect_live(fleet_db, claude(claude_home), "desk", before, at=at)
     assert new == 1 and after["s1"].state == "idle"
     assert live_states(fleet_db, "desk", "claude-code") == []
     row = fleet_db.execute("SELECT state, state_source FROM runs").fetchone()
@@ -340,7 +345,7 @@ def test_a_forgotten_session_that_comes_back_is_stamped_after_its_stored_state(
     append(fleet_db, [state_event("s1", T0 + timedelta(seconds=60), "idle", source="inferred")])
     write_registry(claude_home, "s1", "busy")
     at = T0 + timedelta(seconds=120)
-    after, new = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    after, new = collect_live(fleet_db, claude(claude_home), "desk", {}, at=at)
     assert new == 1 and after["s1"].at == at
     row = run_state(fleet_db, "desk", "claude-code", "s1")
     assert row is not None and (row.state, row.state_at) == ("running", at)
@@ -357,12 +362,12 @@ def test_a_session_that_ends_after_the_clock_was_set_back_is_idle(
 ) -> None:
     at = T0 + timedelta(seconds=10)
     registry = write_registry(claude_home, "s1", updated_at=at)
-    runs, _ = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    runs, _ = collect_live(fleet_db, claude(claude_home), "desk", {}, at=at)
     registry.unlink()
     at -= timedelta(seconds=2)
     for minute in range(13):
         now = at + timedelta(minutes=minute)
-        runs, _ = collect_live(fleet_db, claude_home, "desk", runs, at=now)
+        runs, _ = collect_live(fleet_db, claude(claude_home), "desk", runs, at=now)
     assert runs == {} and store_state(fleet_db) == "idle"
 
 
@@ -371,12 +376,12 @@ def test_a_session_that_goes_busy_while_the_clock_is_behind_is_running(
 ) -> None:
     at = T0 + timedelta(seconds=10)
     write_registry(claude_home, "s1", "idle", updated_at=at)
-    runs, _ = collect_live(fleet_db, claude_home, "desk", {}, at=at)
+    runs, _ = collect_live(fleet_db, claude(claude_home), "desk", {}, at=at)
     at -= timedelta(seconds=3)
     write_registry(claude_home, "s1", "busy", updated_at=at)
     for second in range(5):
         now = at + timedelta(seconds=second)
-        runs, _ = collect_live(fleet_db, claude_home, "desk", runs, at=now)
+        runs, _ = collect_live(fleet_db, claude(claude_home), "desk", runs, at=now)
     assert store_state(fleet_db) == "running"
 
 
@@ -441,7 +446,7 @@ class Loop:
         self.changes: deque[Path] | None = None
         self.task: asyncio.Task[None]
 
-        def counted_discover(home: Path) -> list[SourceFile]:
+        def counted_discover(home: Path) -> list[Source]:
             self.sweeps += 1
             return discover(home)
 
@@ -450,7 +455,7 @@ class Loop:
             self.live_passes += 1
             return result
 
-        monkeypatch.setattr(collector, "discover", counted_discover)
+        monkeypatch.setattr(claude_events, "discover", counted_discover)
         monkeypatch.setattr(collector, "collect_live", counted_live)
 
     def run(self, body: Callable[[], Awaitable[None]]) -> None:
@@ -461,7 +466,7 @@ class Loop:
             self.task = asyncio.create_task(
                 collector.run(
                     lambda: self.store(),
-                    self.claude_home,
+                    claude(self.claude_home),
                     "desk",
                     self.feed,
                     self.scanned,
@@ -656,21 +661,21 @@ class Stepped:
         self.lookups: list[float] = []
         self.listings: list[float] = []
         self.passes = collector._Passes(
-            lambda: open_store(db), claude_home, "desk", clock=lambda: self.now
+            lambda: open_store(db), claude(claude_home), "desk", clock=lambda: self.now
         )
-        find, list_folders = collector._find_folder, collector._project_folders
+        find, list_folders = collector._find_folder, ClaudeCode.folders
 
-        def counted_find(folders: Sequence[Path], session: str) -> Path | None:
+        def counted_find(harness: Harness, folders: Sequence[Path], session: str) -> Path | None:
             if not self.lookups or self.lookups[-1] != self.now:
                 self.lookups.append(self.now)
-            return find(folders, session)
+            return find(harness, folders, session)
 
-        def counted_list(home: Path) -> list[Path]:
+        def counted_list(harness: ClaudeCode) -> list[Path]:
             self.listings.append(self.now)
-            return list_folders(home)
+            return list_folders(harness)
 
         monkeypatch.setattr(collector, "_find_folder", counted_find)
-        monkeypatch.setattr(collector, "_project_folders", counted_list)
+        monkeypatch.setattr(ClaudeCode, "folders", counted_list)
 
         self.db = db
 
@@ -1139,7 +1144,7 @@ def test_live_passes_over_quiet_agents_store_what_one_sweep_stores(
             return {row[0] for row in conn.execute(f"SELECT id FROM events WHERE {names}")}
 
     with closing(open_store(tmp_path / "once.db")) as conn:
-        collect_files(conn, claude_home, "desk")
+        collect_files(conn, claude(claude_home), "desk")
     from_files = "name NOT LIKE 'session.%' AND name != 'adapter.drift'"
     assert ids(stepped.db, from_files) == ids(tmp_path / "once.db", from_files)
     assert ids(tmp_path / "once.db", "name = 'tool.started'")
@@ -1282,7 +1287,7 @@ def test_an_unreadable_live_file_is_not_logged_by_every_pass(
     write_registry(claude_home, SESSION)
 
     def refuse(
-        source: SourceFile,
+        source: Source,
         offset: int,
         *,
         machine: str,
@@ -1291,7 +1296,7 @@ def test_an_unreadable_live_file_is_not_logged_by_every_pass(
     ) -> Parsed:
         raise PermissionError("placeholder")
 
-    monkeypatch.setattr(collector, "parse_source", refuse)
+    monkeypatch.setattr(claude_events, "parse_source", refuse)
     stepped.until(60)
     assert caplog.text.count("cannot read") == 1
 
@@ -1450,7 +1455,7 @@ def test_run_survives_failing_passes_and_logs_no_content(
     broken = True
     real_live = collector.collect_live
 
-    def discover_or_fail(home: Path) -> list[SourceFile]:
+    def discover_or_fail(home: Path) -> list[Source]:
         if broken:
             failed["sweep"] += 1
             raise RuntimeError("secret /home/user/src/app")
@@ -1462,7 +1467,7 @@ def test_run_survives_failing_passes_and_logs_no_content(
             raise RuntimeError("secret /home/user/src/app")
         return real_live(*args, **kwargs)
 
-    monkeypatch.setattr(collector, "discover", discover_or_fail)
+    monkeypatch.setattr(claude_events, "discover", discover_or_fail)
     monkeypatch.setattr(collector, "collect_live", live_or_fail)
 
     async def body() -> None:
@@ -1488,14 +1493,14 @@ def test_a_source_that_cannot_be_stored_does_not_stop_the_sweep(
 
     def collect(
         conn: sqlite3.Connection,
-        home: Path,
+        harness: Harness,
         machine: str,
-        sources: Sequence[SourceFile] | None = None,
+        sources: Sequence[Source] | None = None,
         **kwargs: Any,
     ) -> CollectStats:
         if sources and sources[0].session == "s0":
             raise sqlite3.OperationalError("placeholder")
-        return collect_files(conn, home, machine, sources, **kwargs)
+        return collect_files(conn, harness, machine, sources, **kwargs)
 
     monkeypatch.setattr(collector, "collect_files", collect)
 
@@ -1513,12 +1518,12 @@ def test_live_passes_run_during_a_sweep(loop: Loop, monkeypatch: pytest.MonkeyPa
     real_live = collector.collect_live
     listing = threading.Event()
 
-    def slow_discover(home: Path) -> list[SourceFile]:
+    def slow_discover(home: Path) -> list[Source]:
         listing.wait(10)
         return discover(home)
 
     def slow_parse(
-        source: SourceFile,
+        source: Source,
         offset: int,
         *,
         machine: str,
@@ -1533,8 +1538,8 @@ def test_live_passes_run_during_a_sweep(loop: Loop, monkeypatch: pytest.MonkeyPa
         order.append("live")
         return real_live(*args, **kwargs)
 
-    monkeypatch.setattr(collector, "discover", slow_discover)
-    monkeypatch.setattr(collector, "parse_source", slow_parse)
+    monkeypatch.setattr(claude_events, "discover", slow_discover)
+    monkeypatch.setattr(claude_events, "parse_source", slow_parse)
     monkeypatch.setattr(collector, "collect_live", live)
     monkeypatch.setattr(collector, "SLICE_SECONDS", 0.015)
 
@@ -1584,7 +1589,7 @@ def test_a_session_in_the_home_folder_is_collected_as_tilde(
         "message": {"content": "placeholder"},
     }
     (project / "s1.jsonl").write_text(json.dumps(line) + "\n")
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude(claude_home), "desk")
     (attrs,) = fleet_db.execute(
         "SELECT attrs FROM events WHERE name = 'session.started'"
     ).fetchone()

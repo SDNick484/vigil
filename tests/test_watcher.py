@@ -21,6 +21,7 @@ from tests.conftest import (
     freeze_tree,
 )
 from vigil.config import load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
 from vigil.web import watcher
@@ -97,7 +98,7 @@ def run_watcher(
                 done.set()
 
         task = asyncio.create_task(
-            watcher.run(conn_factory, claude_home, on_scan=on_scan, **options)
+            watcher.run(conn_factory, claude_code(claude_home), on_scan=on_scan, **options)
         )
         try:
             await asyncio.wait_for(done.wait(), timeout)

@@ -6,7 +6,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from vigil.harness.claude.events import SourceFile, parse_source
+from vigil.harness import Source
+from vigil.harness.claude.events import parse_source
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "make_fixture.py"
 MARK = "LEAK"
@@ -87,7 +88,7 @@ def test_the_fixture_holds_no_content_and_parses_the_same(tmp_path: Path) -> Non
     call, other = records[1]["message"]["content"][1:]
     assert (call["name"], other["name"], call["input"]) == ("mcp__server__tool", "Tool", {})
     assert call["id"] == records[2]["message"]["content"][0]["tool_use_id"]
-    source = SourceFile(written.name, written, session, session, None, "main", None, None, 0, False)
+    source = Source(written.name, written, session, session, None, "main", None, None, 0, False)
     parsed = parse_source(source, 0, machine="desk")
     assert parsed.drift == {"unknown_record:new-kind": 1, "bad_line": 1}
     assert {e.name for e in parsed.events} >= {"usage.recorded", "tool.started", "tool.finished"}

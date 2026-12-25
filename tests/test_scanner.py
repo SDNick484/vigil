@@ -16,8 +16,10 @@ from tests.conftest import (
     install_fixture_transcripts,
     thaw_tree,
 )
-from vigil.harness.claude.transcript import ParseResult, SessionFacts, parse_transcript
-from vigil.index import scanner
+from vigil.harness import ParseResult, SessionFacts
+from vigil.harness.adapters import claude_code as claude
+from vigil.harness.claude import transcript as claude_transcript
+from vigil.harness.claude.transcript import parse_transcript
 from vigil.index.db import connect
 from vigil.index.queries import get_session
 from vigil.index.scanner import ScanStats, scan
@@ -61,7 +63,7 @@ def parse_calls(monkeypatch: pytest.MonkeyPatch) -> list[Call]:
         calls.append((path, start_offset, prior))
         return parse_transcript(path, start_offset, prior)
 
-    monkeypatch.setattr(scanner, "parse_transcript", spy)
+    monkeypatch.setattr(claude_transcript, "parse_transcript", spy)
     return calls
 
 
@@ -96,14 +98,14 @@ def full_scan_dump(tmp_path: Path, path: Path, session_id: str) -> dict[str, Any
     target.write_bytes(path.read_bytes())
     fresh = connect(tmp_path / "fresh.db")
     try:
-        scan(fresh, home)
+        scan(fresh, claude(home))
         return dump(fresh, session_id)
     finally:
         fresh.close()
 
 
 def test_scan_indexes_all_fixtures(home: Path, conn: sqlite3.Connection) -> None:
-    stats = scan(conn, home)
+    stats = scan(conn, claude(home))
     assert stats == ScanStats(files_seen=7, files_parsed=7, sessions_updated=7, errors=0)
     ids = [r["session_id"] for r in conn.execute("SELECT session_id FROM sessions ORDER BY 1")]
     assert ids == sorted([*REAL_IDS, HANDMADE])
@@ -124,7 +126,7 @@ def test_scan_indexes_all_fixtures(home: Path, conn: sqlite3.Connection) -> None
 def test_subagent_transcript_does_not_replace_parent(home: Path, conn: sqlite3.Connection) -> None:
     subagents = transcript(home, MCP_AGENT).with_suffix("") / "subagents"
     assert any(subagents.glob("agent-*.jsonl"))  # the layout under test is really there
-    scan(conn, home)
+    scan(conn, claude(home))
     row = conn.execute(
         "SELECT transcript_path, message_count FROM sessions WHERE session_id = ?", (MCP_AGENT,)
     ).fetchone()
@@ -138,9 +140,9 @@ def test_subagent_transcript_does_not_replace_parent(home: Path, conn: sqlite3.C
 def test_rescan_unchanged_parses_nothing(
     home: Path, conn: sqlite3.Connection, parse_calls: list[Call]
 ) -> None:
-    scan(conn, home)
+    scan(conn, claude(home))
     parse_calls.clear()
-    stats = scan(conn, home)
+    stats = scan(conn, claude(home))
     assert stats == ScanStats(files_seen=7, files_parsed=0, sessions_updated=0, errors=0)
     assert parse_calls == []
 
@@ -149,7 +151,7 @@ def test_append_reads_only_tail(
     home: Path, conn: sqlite3.Connection, parse_calls: list[Call]
 ) -> None:
     path = transcript(home, PLAIN)
-    scan(conn, home)
+    scan(conn, claude(home))
     before = dump(conn, PLAIN)
     size = path.stat().st_size
     assert offset_of(conn, path) == size
@@ -163,7 +165,7 @@ def test_append_reads_only_tail(
         handle.write(json.dumps(record) + "\n")
     parse_calls.clear()
 
-    stats = scan(conn, home)
+    stats = scan(conn, claude(home))
 
     assert stats.files_parsed == 1
     [(called_path, start, prior)] = parse_calls
@@ -203,13 +205,13 @@ def test_large_growing_file_reads_only_appended_bytes(
             handle.write(record(n))
     size = path.stat().st_size
     assert size > 30_000_000
-    scan(conn, claude_home)
+    scan(conn, claude(claude_home))
     tail = record(3_000) + record(3_001)
     with path.open("ab") as handle:
         handle.write(tail)
     parse_calls.clear()
 
-    scan(conn, claude_home)
+    scan(conn, claude(claude_home))
 
     [(_, start, prior)] = parse_calls
     assert start == size
@@ -227,7 +229,7 @@ def test_partial_last_line_reread_next_scan(
     cut = last_line_start + (len(data) - last_line_start) // 2
     path.write_bytes(data[:cut])  # Claude Code is mid-write
 
-    scan(conn, home)
+    scan(conn, claude(home))
     assert offset_of(conn, path) == last_line_start
     partial = dump(conn, COMMAND)
     assert partial["message_count"] == parse_transcript(path).facts.message_count
@@ -235,7 +237,7 @@ def test_partial_last_line_reread_next_scan(
     with path.open("ab") as handle:
         handle.write(data[cut:])
     parse_calls.clear()
-    scan(conn, home)
+    scan(conn, claude(home))
 
     [(_, start, _)] = parse_calls
     assert start == last_line_start
@@ -252,7 +254,7 @@ def test_incremental_scan_matches_full_scan(
     lines = data.splitlines(keepends=True)
     for end in (len(lines) // 3, 2 * len(lines) // 3, len(lines)):
         path.write_bytes(b"".join(lines[:end]))
-        scan(conn, home)
+        scan(conn, claude(home))
     assert dump(conn, session_id) == full_scan_dump(tmp_path, path, session_id)
 
 
@@ -260,13 +262,13 @@ def test_truncated_file_reparsed(
     home: Path, conn: sqlite3.Connection, parse_calls: list[Call]
 ) -> None:
     path = transcript(home, COMMAND)
-    scan(conn, home)
+    scan(conn, claude(home))
     full_count = dump(conn, COMMAND)["message_count"]
     lines = path.read_bytes().splitlines(keepends=True)
     path.write_bytes(b"".join(lines[: len(lines) // 2]))
     parse_calls.clear()
 
-    scan(conn, home)
+    scan(conn, claude(home))
 
     [(_, start, prior)] = parse_calls
     assert start == 0
@@ -281,12 +283,12 @@ def test_rewritten_file_reparsed(
 ) -> None:
     """A file replaced by longer content that does not extend the old is parsed from the start."""
     path = transcript(home, NAMED)
-    scan(conn, home)
+    scan(conn, claude(home))
     size = path.stat().st_size
     path.write_bytes(b"x" * size + path.read_bytes())  # no newline where the old content ended
     parse_calls.clear()
 
-    scan(conn, home)
+    scan(conn, claude(home))
 
     [(_, start, _)] = parse_calls
     assert start == 0
@@ -303,16 +305,16 @@ def test_unreadable_file_counted_and_others_indexed(
             raise PermissionError(path)
         return real_parse(path, start_offset, prior)
 
-    monkeypatch.setattr(scanner, "parse_transcript", parse)
-    stats = scan(conn, home)
+    monkeypatch.setattr(claude_transcript, "parse_transcript", parse)
+    stats = scan(conn, claude(home))
     assert stats.errors == 1
     assert stats.sessions_updated == 6
     assert (
         conn.execute("SELECT 1 FROM file_state WHERE path = ?", (str(broken),)).fetchone() is None
     )
 
-    monkeypatch.setattr(scanner, "parse_transcript", real_parse)
-    assert scan(conn, home).sessions_updated == 1
+    monkeypatch.setattr(claude_transcript, "parse_transcript", real_parse)
+    assert scan(conn, claude(home)).sessions_updated == 1
 
 
 def snapshot(root: Path) -> dict[str, tuple[int, int, bytes | None]]:
@@ -330,8 +332,8 @@ def test_never_writes_claude_home(home: Path, tmp_path: Path) -> None:
     before = snapshot(home)
     conn = connect(tmp_path / "data" / "index.db")
     try:
-        assert scan(conn, home).sessions_updated == 7
-        assert scan(conn, home).files_parsed == 0
+        assert scan(conn, claude(home)).sessions_updated == 7
+        assert scan(conn, claude(home)).files_parsed == 0
     finally:
         conn.close()
     after = snapshot(home)
@@ -340,7 +342,7 @@ def test_never_writes_claude_home(home: Path, tmp_path: Path) -> None:
 
 
 def test_missing_projects_folder(claude_home: Path, conn: sqlite3.Connection) -> None:
-    assert scan(conn, claude_home) == ScanStats()
+    assert scan(conn, claude(claude_home)) == ScanStats()
 
 
 def test_concurrent_scanners_do_not_count_twice(
@@ -348,7 +350,7 @@ def test_concurrent_scanners_do_not_count_twice(
 ) -> None:
     """The service's watcher and a CLI command may scan the same index at once."""
     path = transcript(home, PLAIN)
-    scan(conn, home)
+    scan(conn, claude(home))
     before = dump(conn, PLAIN)["message_count"]
     record = {"type": "user", "sessionId": PLAIN, "message": {"role": "user", "content": "again"}}
     with path.open("a") as handle:
@@ -359,13 +361,13 @@ def test_concurrent_scanners_do_not_count_twice(
     def parse_while_other_scans(
         path: Path, start_offset: int = 0, prior: SessionFacts | None = None
     ) -> ParseResult:
-        monkeypatch.setattr(scanner, "parse_transcript", real_parse)
-        assert scan(other, home).sessions_updated == 1  # the other scanner gets there first
+        monkeypatch.setattr(claude_transcript, "parse_transcript", real_parse)
+        assert scan(other, claude(home)).sessions_updated == 1  # the other scanner gets there first
         return real_parse(path, start_offset, prior)
 
-    monkeypatch.setattr(scanner, "parse_transcript", parse_while_other_scans)
+    monkeypatch.setattr(claude_transcript, "parse_transcript", parse_while_other_scans)
     try:
-        stats = scan(conn, home)
+        stats = scan(conn, claude(home))
     finally:
         other.close()
     assert stats.sessions_updated == 0
@@ -377,7 +379,7 @@ def test_remote_url_stored_and_listed(home: Path, conn: sqlite3.Connection) -> N
         FIXTURE_TRANSCRIPTS / "handmade" / "remote-control.jsonl",
         home / "projects" / HANDMADE_PROJECT_DIR / "remote-control.jsonl",
     )
-    scan(conn, home)
+    scan(conn, claude(home))
     row = get_session(conn, REMOTE)
     assert row is not None
     assert row.remote_url == "https://claude.ai/code/session_PLACEHOLDER02"
@@ -395,7 +397,7 @@ def test_remote_url_stored_and_listed(home: Path, conn: sqlite3.Connection) -> N
     }
     with path.open("a") as handle:
         handle.write(json.dumps(newer) + "\n")
-    scan(conn, home)
+    scan(conn, claude(home))
     row = get_session(conn, REMOTE)
     assert row is not None
     assert row.remote_url == "https://claude.ai/code/session_PLACEHOLDER03"
@@ -408,7 +410,7 @@ def test_remote_urls_stored(home: Path, conn: sqlite3.Connection) -> None:
         FIXTURE_TRANSCRIPTS / "handmade" / "remote-control.jsonl",
         home / "projects" / HANDMADE_PROJECT_DIR / "remote-control.jsonl",
     )
-    scan(conn, home)
+    scan(conn, claude(home))
     row = get_session(conn, REMOTE)
     assert row is not None
     assert row.remote_urls == (

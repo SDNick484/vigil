@@ -22,7 +22,9 @@ from vigil.fleet import collector
 from vigil.fleet.collector import collect_files
 from vigil.fleet.events import Event
 from vigil.fleet.store import get_source, live_states, open_store, run_state
-from vigil.harness.claude.events import SourceFile, discover, parse_source
+from vigil.harness import Source
+from vigil.harness.adapters import claude_code
+from vigil.harness.claude.events import discover, parse_source
 
 
 def ids(events: list[Event]) -> list[str]:
@@ -33,11 +35,11 @@ def stored(conn: sqlite3.Connection) -> list[str]:
     return sorted(row[0] for row in conn.execute("SELECT id FROM events"))
 
 
-def whole(source: SourceFile) -> list[str]:
+def whole(source: Source) -> list[str]:
     return ids(parse_source(source, 0, machine="desk").events)
 
 
-def in_parts(source: SourceFile, limit: int) -> list[str]:
+def in_parts(source: Source, limit: int) -> list[str]:
     offset = 0
     found: list[str] = []
     for _ in range(1000):
@@ -89,7 +91,7 @@ def test_the_stored_offset_moves_on_until_the_end(
     path = install_one_transcript(claude_home, lines=8)
     offsets: list[int] = []
     for _ in range(20):
-        stats = collect_files(fleet_db, claude_home, "desk", limit=300)
+        stats = collect_files(fleet_db, claude_code(claude_home), "desk", limit=300)
         known = get_source(fleet_db, discover(claude_home)[0].key)
         assert known is not None
         offsets.append(known[2])
@@ -97,15 +99,15 @@ def test_the_stored_offset_moves_on_until_the_end(
             break
     assert offsets == sorted(set(offsets))
     assert len(offsets) > 3 and offsets[-1] == path.stat().st_size
-    assert collect_files(fleet_db, claude_home, "desk", limit=300).files_read == 0
+    assert collect_files(fleet_db, claude_code(claude_home), "desk", limit=300).files_read == 0
     with contextlib.closing(open_store(tmp_path / "whole.db")) as other:
-        collect_files(other, claude_home, "desk")
+        collect_files(other, claude_code(claude_home), "desk")
         assert stored(fleet_db) == stored(other)
 
 
 def read_all(conn: sqlite3.Connection, claude_home: Path, limit: int = 300) -> None:
     for _ in range(100):
-        if not collect_files(conn, claude_home, "desk", limit=limit).partial:
+        if not collect_files(conn, claude_code(claude_home), "desk", limit=limit).partial:
             return
     raise AssertionError("the read never ended")
 
@@ -120,7 +122,7 @@ def test_a_file_replaced_while_partly_read_is_read_from_the_start(
     fleet_db: sqlite3.Connection, claude_home: Path, lines: int
 ) -> None:
     path = install_one_transcript(claude_home, lines=8)
-    assert collect_files(fleet_db, claude_home, "desk", limit=600).partial
+    assert collect_files(fleet_db, claude_code(claude_home), "desk", limit=600).partial
     new = [_line("user", "n-first", message={"content": "placeholder"})]
     for number in range(1, lines):
         block = {"type": "tool_use", "id": f"new{number}", "name": "Grep", "input": {}}
@@ -136,7 +138,7 @@ def test_a_file_cut_short_of_what_was_read_is_read_again(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     path = install_one_transcript(claude_home, lines=8)
-    assert collect_files(fleet_db, claude_home, "desk", limit=900).partial
+    assert collect_files(fleet_db, claude_code(claude_home), "desk", limit=900).partial
     path.write_bytes(path.read_bytes().splitlines(keepends=True)[0])
     read_all(fleet_db, claude_home)
     append_tool_call(path, "t9", "Grep")
@@ -156,7 +158,7 @@ def test_a_finished_agent_is_finished_only_once_read_whole(
     def finishes() -> list[int]:
         found: list[int] = []
         for _ in range(100):
-            stats = collect_files(fleet_db, claude_home, "desk", limit=300)
+            stats = collect_files(fleet_db, claude_code(claude_home), "desk", limit=300)
             found.append(count(fleet_db, "agent.finished"))
             if not stats.partial:
                 return found
@@ -169,7 +171,7 @@ def test_a_finished_agent_is_finished_only_once_read_whole(
         append_tool_call(agent, f"b{number}", "Read")
     second = finishes()
     assert len(second) > 3 and set(second[:-1]) == {1} and second[-1] == 2
-    assert collect_files(fleet_db, claude_home, "desk", limit=300).files_read == 0
+    assert collect_files(fleet_db, claude_code(claude_home), "desk", limit=300).files_read == 0
 
 
 def test_a_session_still_being_read_is_neither_ended_nor_idle(
@@ -179,7 +181,7 @@ def test_a_session_still_being_read_is_neither_ended_nor_idle(
     install_one_transcript(claude_home, lines=12)
     registry = write_registry(claude_home, SESSION)
     db = tmp_path / "fleet.db"
-    passes = collector._Passes(lambda: open_store(db), claude_home, "desk")
+    passes = collector._Passes(lambda: open_store(db), claude_code(claude_home), "desk")
     passes.start_sweep(passes.list_sources())
     passes.pending.clear()  # the sweep has not come to it: the live pass reads it first
 

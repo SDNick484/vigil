@@ -71,10 +71,10 @@ def _is_wsl() -> bool:
     return "microsoft" in platform.uname().release.lower()
 
 
-def watch_mode(claude_home: Path) -> WatchMode:
-    """How to watch the transcripts under `claude_home`. With no mount table to read, it waits for
-    notifications, as on any local disk."""
-    mount = mount_of(claude_home / "projects")
+def watch_mode(folder: Path) -> WatchMode:
+    """How to watch the transcripts under `folder` (`Harness.root`). With no mount table to read, it
+    waits for notifications, as on any local disk."""
+    mount = mount_of(folder)
     if mount is None:
         return WatchMode(False, "the mount table could not be read")
     where = f"a {mount.fstype} mount"

@@ -22,6 +22,7 @@ from vigil import cli
 from vigil.analysis import DETAIL_KEYS, analyze_session, summary_of
 from vigil.analysis.render import render_session
 from vigil.config import load_config
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import scan
 from vigil.web.app import create_app
@@ -49,7 +50,7 @@ def env(vigil_env: VigilEnv, analysis_home: Path) -> VigilEnv:
 def api(env: VigilEnv) -> Iterator[TestClient]:
     """The web service over the same index, to compare `--json` with what the API serves."""
     conn = connect(env.index)
-    scan(conn, env.claude_home)
+    scan(conn, claude_code(env.claude_home))
     conn.close()
     app = create_app(load_config(), conn_factory=lambda: connect(env.index), start_watcher=False)
     with TestClient(app, base_url=LOOPBACK_URL, headers={"Origin": LOOPBACK_URL}) as client:

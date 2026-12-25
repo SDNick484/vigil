@@ -20,15 +20,15 @@ import re
 import zlib
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import IO, Any
 
 from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
+from vigil.harness import CLAUDE_CODE as HARNESS
+from vigil.harness import Parsed, Source, VersionRange
 
-HARNESS = "claude-code"
 HEAD = 200
 """Lines of a main transcript searched for a `cwd`: it opens with state records that have none."""
 VERIFIED = ("2.1.312", "2.1.325")
@@ -36,7 +36,6 @@ VERIFIED = ("2.1.312", "2.1.325")
 The adapter runs on any version; outside this range it says so."""
 OTHER = "other"
 """What drift is counted under when the name it has may not be sent."""
-_RELEASE = re.compile(r"(\d{1,6})\.(\d{1,6})\.(\d{1,6})")
 
 # The record types counted by name in transcripts of Claude Code 2.1.304 to 2.1.355.
 _KNOWN_TYPES = frozenset(
@@ -105,47 +104,6 @@ type _Fact = tuple[str, str | None, Mapping[str, object]]
 attributes before cleaning."""
 
 
-@dataclass(frozen=True, slots=True)
-class SourceFile:
-    """One transcript file and what is known of its run without reading it."""
-
-    key: str  # path relative to the Claude home: what is read, and changes when the file moves
-    path: Path
-    session: str
-    run: str  # the session id for a main transcript, else the agent id
-    parent_run: str | None
-    kind: str  # "main", "subagent", or "workflow"
-    label: str | None  # meta agentType, for a subagent
-    model: str | None
-    depth: int
-    finished: bool  # meta "finished", for a subagent
-
-    @property
-    def id_key(self) -> str:
-        """What the ids of this source's own events are made from, wherever the file is."""
-        if self.kind == "main":
-            return f"main/{self.session}"
-        return f"agent/{self.session}/{self.run}"
-
-
-@dataclass(frozen=True, slots=True)
-class Parsed:
-    """What one read of a source found."""
-
-    events: list[Event]
-    offset: int
-    """Where the next read starts: the end of the last complete line."""
-    drift: Counter[str]
-    """What this version of the adapter did not understand, by name only: `unknown_record:<type>`,
-    `missing_field:<record>.<field>`, `bad_line`, or `bad_id`."""
-    versioned: Counter[tuple[str | None, str]] = field(default_factory=Counter)
-    """The same counts by the Claude Code version that wrote the record, and name."""
-    more: bool = False
-    """Whether the read stopped at its limit, before the last complete line."""
-    mark: int = 0
-    """When `more`, the `read_mark` of the file up to `offset`."""
-
-
 def _utf8(text: str) -> str:
     """`text` with what UTF-8 cannot encode (a lone surrogate) replaced."""
     return text.encode(errors="replace").decode()
@@ -156,17 +114,9 @@ def _drift_name(value: object) -> str:
     return value if isinstance(value, str) and _TYPE_NAME.accepts(value) else OTHER
 
 
-def _release(version: str) -> tuple[int, ...] | None:
-    match = _RELEASE.fullmatch(version)
-    return None if match is None else tuple(int(part) for part in match.groups())
-
-
 def is_verified(version: str) -> bool:
     """True when `version` is in the `VERIFIED` range. One that is not `x.y.z` never is."""
-    release = _release(version)
-    oldest, newest = (_release(end) for end in VERIFIED)
-    assert oldest is not None and newest is not None
-    return release is not None and oldest <= release <= newest
+    return VersionRange(*VERIFIED).holds(version)
 
 
 def _missing_fields(record: _Record) -> Iterator[str]:
@@ -224,10 +174,10 @@ def _text(value: object) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: str) -> SourceFile:
+def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: str) -> Source:
     meta = _meta(path)
     depth = meta.get("spawnDepth")
-    return SourceFile(
+    return Source(
         key=_relative_key(claude_home, path),
         path=path,
         session=session,
@@ -241,8 +191,8 @@ def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: s
     )
 
 
-def _main_source(claude_home: Path, path: Path, session: str) -> SourceFile:
-    return SourceFile(
+def _main_source(claude_home: Path, path: Path, session: str) -> Source:
+    return Source(
         key=_relative_key(claude_home, path),
         path=path,
         session=session,
@@ -256,7 +206,7 @@ def _main_source(claude_home: Path, path: Path, session: str) -> SourceFile:
     )
 
 
-def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> SourceFile | None:
+def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> Source | None:
     """The source that the file `path` is, as `discover` lists it, or None when it is none. Also
     None, with no look at the file, when it belongs to one of the sessions in `skip`. For a file
     that is known to have changed: it lists no folder."""
@@ -283,13 +233,13 @@ def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> S
 
 def discover_session(
     claude_home: Path, project_dir: Path, session: str, *, skip: Collection[str] = ()
-) -> list[SourceFile]:
+) -> list[Source]:
     """The sources of one session in `project_dir`: its main transcript and its agents' files.
     The ids come from file names, and a file whose name is not one is skipped. An agent's file
-    whose key (`SourceFile.key`) is in `skip` is left out, untouched but for the listing."""
+    whose key (`Source.key`) is in `skip` is left out, untouched but for the listing."""
     if _id(session) is None:
         return []
-    sources: list[SourceFile] = []
+    sources: list[Source] = []
     main = project_dir / f"{session}.jsonl"
     if main.is_file():
         sources.append(_main_source(claude_home, main, session))
@@ -304,9 +254,9 @@ def discover_session(
     return sources
 
 
-def discover(claude_home: Path) -> list[SourceFile]:
+def discover(claude_home: Path) -> list[Source]:
     """Every source under `claude_home`, sorted by key."""
-    sources: list[SourceFile] = []
+    sources: list[Source] = []
     for project in (claude_home / "projects").glob("*"):
         sessions = {path.stem for path in project.glob("*.jsonl")}
         sessions |= {path.parent.name for path in project.glob("*/subagents")}
@@ -370,7 +320,7 @@ def _lines(handle: IO[bytes], offset: int) -> Iterator[tuple[int, int, _Record |
         start = end
 
 
-def _is_copy(source: SourceFile, record: _Record) -> bool:
+def _is_copy(source: Source, record: _Record) -> bool:
     """True for an `assistant` record a fork copied from the session it was forked from."""
     requested = record.get("requestSessionId")
     return (
@@ -446,7 +396,7 @@ def _session_fact(cwd: str | None, origin: str, home: str | None) -> _Fact:
     return "session.started", "started", attrs
 
 
-def _agent_fact(source: SourceFile) -> _Fact:
+def _agent_fact(source: Source) -> _Fact:
     attrs: dict[str, object] = {
         "gen_ai.agent.name": _label(source.label),
         "gen_ai.request.model": source.model,
@@ -534,7 +484,7 @@ def _time(value: object) -> datetime | None:
 
 
 def _event(
-    source: SourceFile,
+    source: Source,
     *,
     machine: str,
     name: str,
@@ -561,7 +511,7 @@ def _event(
 
 
 def _record_event(
-    source: SourceFile,
+    source: Source,
     fact: _Fact,
     record: _Record,
     *,
@@ -598,7 +548,7 @@ def read_mark(path: Path, offset: int) -> int:
 
 
 def parse_source(
-    source: SourceFile,
+    source: Source,
     offset: int,
     *,
     machine: str,
@@ -687,13 +637,13 @@ def parse_source(
     return Parsed(events, end, drift, versioned, more, mark)
 
 
-def is_finished(source: SourceFile) -> bool:
+def is_finished(source: Source) -> bool:
     """Whether the meta file of `source` says now that it finished. Claude Code 2.1.355 writes that
     file again, without "finished", when a finished agent is sent a message and runs on."""
     return _meta(source.path).get("finished") is True
 
 
-def finish_event(source: SourceFile, *, machine: str, at: datetime, offset: int) -> Event:
+def finish_event(source: Source, *, machine: str, at: datetime, offset: int) -> Event:
     """`agent.finished`, for a source whose meta file says it finished, read up to `offset`. An
     agent that runs again after it finished has a longer transcript when it finishes again, so
     each finish has an id of its own, and one that is read twice does not."""

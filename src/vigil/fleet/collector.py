@@ -1,4 +1,4 @@
-"""The collector: Claude Code's files on this machine into the fleet store.
+"""The collector: a harness's files on this machine into the fleet store.
 
 There are two kinds of pass. A live pass reads the session registry and the files of the sessions
 it shows. A sweep reads every source whose size or modification time changed. `run` repeats both
@@ -11,7 +11,6 @@ import asyncio
 import contextlib
 import functools
 import logging
-import os
 import secrets
 import sqlite3
 import stat
@@ -24,6 +23,7 @@ from pathlib import Path
 
 from vigil.fleet.events import MAX_DRIFT_NAMES, Event, event_id
 from vigil.fleet.feed import FleetFeed
+from vigil.fleet.states import ENDED, advance, end_event, guessed_idle, state_events
 from vigil.fleet.store import (
     RunRow,
     append,
@@ -38,30 +38,12 @@ from vigil.fleet.store import (
     stateless_sessions,
 )
 from vigil.fleet.threads import in_thread
-from vigil.harness.claude.events import (
-    HARNESS,
-    OTHER,
-    SourceFile,
-    discover,
-    discover_session,
-    finish_event,
-    is_finished,
-    parse_source,
-    read_mark,
-    source_of,
-)
-from vigil.harness.claude.live import (
-    ENDED,
-    LiveRun,
-    advance,
-    end_event,
-    guessed_idle,
-    read_registry,
-    state_events,
-)
+from vigil.harness import Harness, LiveRun, Source
 
 log = logging.getLogger(__name__)
 
+OTHER = "other"
+"""What drift is counted under when there are too many names for one event."""
 LOOKUP_FIRST = 5.0
 """Seconds before a live session's folder is looked for again; doubled after each miss."""
 LOOKUP_MOST = 60.0
@@ -160,7 +142,10 @@ class DriftTotals:
     stops. The counts are of this run alone, and no line is read by two runs, so the events of a day
     add up. Those of a collector that is killed are lost."""
 
-    def __init__(self, machine: str, now: Callable[[], datetime] | None = None) -> None:
+    def __init__(
+        self, harness: str, machine: str, now: Callable[[], datetime] | None = None
+    ) -> None:
+        self._harness = harness
         self._machine = machine
         self._now = now or (lambda: datetime.now(UTC))
         self._run = secrets.token_hex(8)
@@ -192,7 +177,7 @@ class DriftTotals:
             Event(
                 id=event_id(
                     self._machine,
-                    HARNESS,
+                    self._harness,
                     f"{DRIFT}/{self._run}",
                     f"{day}/{version or ''}",
                     "adapter.drift",
@@ -200,7 +185,7 @@ class DriftTotals:
                 name="adapter.drift",
                 observed_at=at,
                 machine=self._machine,
-                harness=HARNESS,
+                harness=self._harness,
                 harness_version=version,
                 session=DRIFT,
                 run=DRIFT,
@@ -242,7 +227,11 @@ def _row_key(key: str, *, finished: bool) -> str:
 
 
 def _collect_source(
-    conn: sqlite3.Connection, source: SourceFile, machine: str, limit: int | None = None
+    conn: sqlite3.Connection,
+    harness: Harness,
+    source: Source,
+    machine: str,
+    limit: int | None = None,
 ) -> CollectStats:
     """Read what is new in `source` into the store, at most about `limit` bytes of it. Raises what
     `stat`, the parser, or the store raises."""
@@ -260,21 +249,21 @@ def _collect_source(
     offset = 0 if known is None or known[2] > status.st_size else known[2]
     if offset and known is not None and known[0] == _PARTLY:
         # Replaced while partly read: what was read of the old file says nothing of the new one.
-        if read_mark(source.path, offset) != known[1]:
+        if harness.read_mark(source, offset) != known[1]:
             offset = 0
-    parsed = parse_source(source, offset, machine=machine, home=str(Path.home()), limit=limit)
+    parsed = harness.parse(source, offset, machine=machine, home=str(Path.home()), limit=limit)
     new = append(conn, parsed.events)
     if parsed.more:
         set_source(conn, source.key, _PARTLY, parsed.mark, parsed.offset)
         return CollectStats(1, new, parsed.drift, parsed.versioned, partial=1)
     # Asked again: what was listed may be from before the agent was sent a message, and what was
     # read is then no finish.
-    if source.finished and is_finished(source):
+    if source.finished and harness.is_finished(source):
         # Never before its last line, or that would reopen it: the two times can come from two
         # clocks, when the Claude home is on a Windows drive.
         modified = datetime.fromtimestamp(status.st_mtime, UTC)
         at = max(modified, last_event_at(conn, machine, source.run) or modified)
-        finish = finish_event(source, machine=machine, at=at, offset=parsed.offset)
+        finish = harness.finish_event(source, machine=machine, at=at, offset=parsed.offset)
         new += append(conn, [finish])
     else:
         key = source.key
@@ -287,14 +276,14 @@ def _collect_source(
 
 def collect_files(
     conn: sqlite3.Connection,
-    claude_home: Path,
+    harness: Harness,
     machine: str,
-    sources: Sequence[SourceFile] | None = None,
+    sources: Sequence[Source] | None = None,
     *,
     failures: FailureLog | None = None,
     limit: int | None = None,
 ) -> CollectStats:
-    """Read what is new in `sources` (default: every source under `claude_home`) into the store.
+    """Read what is new in `sources` (default: every source of `harness`) into the store.
 
     A source is read when its size or modification time differs from what is recorded, from the
     recorded offset, or from 0 when the file is now shorter than that. With `limit`, at most about
@@ -304,9 +293,9 @@ def collect_files(
     files_read = events_new = partial = 0
     drift: Counter[str] = Counter()
     versioned: Counter[tuple[str | None, str]] = Counter()
-    for source in discover(claude_home) if sources is None else sources:
+    for source in harness.sources() if sources is None else sources:
         try:
-            stats = _collect_source(conn, source, machine, limit)
+            stats = _collect_source(conn, harness, source, machine, limit)
         except sqlite3.Error:
             raise
         except Exception as error:  # one bad file must not hide the ones after it
@@ -334,7 +323,7 @@ def _newest(paths: Iterable[Path]) -> Path | None:
     return max(found)[1] if found else None
 
 
-def session_folders(sources: Iterable[SourceFile]) -> dict[str, Path]:
+def session_folders(sources: Iterable[Source]) -> dict[str, Path]:
     """The project folder of each session whose main transcript is in `sources`."""
     paths: dict[str, list[Path]] = {}
     for source in sources:
@@ -348,19 +337,19 @@ def session_folders(sources: Iterable[SourceFile]) -> dict[str, Path]:
 
 
 def live_sources(
-    claude_home: Path,
+    harness: Harness,
     folders: Mapping[str, Path],
     sessions: Iterable[str],
     *,
     skip: Collection[str] = (),
-) -> tuple[list[SourceFile], set[str]]:
+) -> tuple[list[Source], set[str]]:
     """The sources of `sessions`, less the agents whose key is in `skip`, and those of `sessions`
     whose main transcript is not where `folders` says, or whose folder is not in it."""
-    sources: list[SourceFile] = []
+    sources: list[Source] = []
     missing: set[str] = set()
     for session in sessions:
         folder = folders.get(session)
-        found = [] if folder is None else discover_session(claude_home, folder, session, skip=skip)
+        found = [] if folder is None else harness.session_sources(folder, session, skip=skip)
         if any(source.kind == "main" for source in found):
             sources += found
         else:
@@ -368,19 +357,9 @@ def live_sources(
     return sources, missing
 
 
-def _project_folders(claude_home: Path) -> list[Path]:
-    """The folders directly under `projects/`: none when there is no such folder, as before the
-    first session. Raises `OSError` when it cannot be listed."""
-    try:
-        with os.scandir(claude_home / "projects") as entries:
-            return sorted(Path(entry.path) for entry in entries if entry.is_dir())
-    except FileNotFoundError:
-        return []
-
-
-def _find_folder(folders: Sequence[Path], session: str) -> Path | None:
+def _find_folder(harness: Harness, folders: Sequence[Path], session: str) -> Path | None:
     """The one of `folders` that holds the main transcript of `session`: one `stat` for each."""
-    path = _newest(folder / f"{session}.jsonl" for folder in folders)
+    path = _newest(harness.transcript(folder, session) for folder in folders)
     return None if path is None else path.parent
 
 
@@ -393,6 +372,7 @@ def _recorded(row: RunRow) -> LiveRun:
 
 def _ends(
     conn: sqlite3.Connection,
+    harness: str,
     machine: str,
     before: Mapping[str, LiveRun],
     now: Mapping[str, LiveRun],
@@ -404,46 +384,49 @@ def _ends(
     One that `before` does not already hold as gone is left for the next pass: a file being replaced
     can be missing from one listing, and what the session wrote last is read in between."""
     events: list[Event] = []
-    for row in idle_sessions(conn, machine, HARNESS):
+    for row in idle_sessions(conn, machine, harness):
         old = before.get(row.run)
         if row.run in now or (old is not None and (old.pid or old.state != "idle")):
             continue
         gone_at = None if old is None else old.gone_at
         at = max(row.last_event_at, gone_at or row.last_event_at)
-        events.append(end_event(row.run, row.run, machine=machine, parent_run=None, at=at))
+        events.append(
+            end_event(row.run, row.run, harness=harness, machine=machine, parent_run=None, at=at)
+        )
     events += [
-        guessed_idle(row.run, machine=machine, at=row.last_event_at)
-        for row in stateless_sessions(conn, machine, HARNESS)
+        guessed_idle(row.run, harness=harness, machine=machine, at=row.last_event_at)
+        for row in stateless_sessions(conn, machine, harness)
         if row.run not in now
     ]
     return events
 
 
-def _end_orphans(conn: sqlite3.Connection, machine: str) -> int:
+def _end_orphans(conn: sqlite3.Connection, harness: str, machine: str) -> int:
     """End the agents whose session has ended, when it did, or at their own last event when that is
     later. An agent of a session that was killed never says that it finished."""
     ends = [
         end_event(
             row.session,
             row.run,
+            harness=harness,
             machine=machine,
             parent_run=row.parent_run,
             at=max(row.last_event_at, ended_at),
         )
-        for row, ended_at in orphans(conn, machine, HARNESS)
+        for row, ended_at in orphans(conn, machine, harness)
     ]
     return append(conn, ends) if ends else 0
 
 
-def recorded_runs(conn: sqlite3.Connection, machine: str) -> dict[str, LiveRun]:
+def recorded_runs(conn: sqlite3.Connection, harness: str, machine: str) -> dict[str, LiveRun]:
     """The map a collector starts from: the sessions the store does not say are idle. Those that
     ended while no collector ran are then corrected by the first live pass."""
-    return {row.session: _recorded(row) for row in live_states(conn, machine, HARNESS)}
+    return {row.session: _recorded(row) for row in live_states(conn, machine, harness)}
 
 
 def collect_live(
     conn: sqlite3.Connection,
-    claude_home: Path,
+    harness: Harness,
     machine: str,
     before: Mapping[str, LiveRun],
     *,
@@ -458,25 +441,25 @@ def collect_live(
 
     Sessions that are not in the registry are ended, or guessed to be idle (`_ends`), only when
     `caught_up`: every transcript was read, so the last event stored of each is its last."""
-    now = read_registry(claude_home, previous=before, skip_gone=True)
+    now = harness.live(before, skip_gone=True)
     known = dict(before)
     for session in now or {}:
         if session not in known:
-            row = run_state(conn, machine, HARNESS, session)
+            row = run_state(conn, machine, harness.id, session)
             if row is not None:
                 known[session] = _recorded(row)
-    events = state_events(known, now, machine=machine, at=at)
+    events = state_events(known, now, harness=harness.id, machine=machine, at=at)
     new = append(conn, events)
     recorded = advance(known, now, events, at=at)
     if now is not None and caught_up:
-        ends = _ends(conn, machine, known, now)
+        ends = _ends(conn, harness.id, machine, known, now)
         if ends:
             new += append(conn, ends)
         for event in ends:
             # Forgotten, so that it is looked up in the store when it comes back, and a failed
             # probe says nothing of it.
             recorded.pop(event.session, None)
-        new += _end_orphans(conn, machine)
+        new += _end_orphans(conn, harness.id, machine)
     return recorded, new
 
 
@@ -484,7 +467,7 @@ def collect_live(
 class _Listing:
     """What a sweep starts from."""
 
-    sources: list[SourceFile]
+    sources: list[Source]
     folders: dict[str, Path]
     projects: list[Path]
 
@@ -495,7 +478,7 @@ class _Tracked:
     that is not settled, so it is not done on every pass."""
 
     folder: Path
-    sources: list[SourceFile]
+    sources: list[Source]
     listed_at: float
     settled_at: float
     """When `settled` was last checked."""
@@ -525,7 +508,7 @@ class _Passes:
     calls. Each call opens a connection, and closes it in the same thread."""
 
     store: Callable[[], sqlite3.Connection]
-    claude_home: Path
+    harness: Harness
     machine: str
     clock: Callable[[], float] = time.monotonic
     failures: FailureLog = field(default_factory=FailureLog)
@@ -540,7 +523,7 @@ class _Passes:
     wait was."""
     tracked: dict[str, _Tracked] = field(default_factory=dict)
     """The files of each live session."""
-    pending: deque[SourceFile] = field(default_factory=deque)
+    pending: deque[Source] = field(default_factory=deque)
     """The sources the sweep under way has not looked at yet."""
     listed: bool = False
     """Whether a sweep was started: before that, transcripts may hold more than the store."""
@@ -550,17 +533,17 @@ class _Passes:
     """What was not understood, not yet sent as events."""
 
     def __post_init__(self) -> None:
-        self.drift = DriftTotals(self.machine)
+        self.drift = DriftTotals(self.harness.id, self.machine)
 
     def live(self) -> int:
         """One live pass. Returns the store's last `seq`."""
         with contextlib.closing(self.store()) as conn:
             if self.runs is None:
-                self.runs = recorded_runs(conn, self.machine)
+                self.runs = recorded_runs(conn, self.harness.id, self.machine)
             before = self.runs
             self.runs, _ = collect_live(
                 conn,
-                self.claude_home,
+                self.harness,
                 self.machine,
                 before,
                 at=datetime.now(UTC),
@@ -614,7 +597,7 @@ class _Passes:
                 quiet = set()
             due = {} if tracked is None else tracked.due
             due = {key: at for key, at in due.items() if key in settled}
-            sources, missing = live_sources(self.claude_home, self.folders, [session], skip=settled)
+            sources, missing = live_sources(self.harness, self.folders, [session], skip=settled)
             if folder is None or missing:
                 self._forget(session)
                 return False
@@ -625,7 +608,7 @@ class _Passes:
             if source.key in tracked.settled:
                 continue
             try:
-                stats = _collect_source(conn, source, self.machine, READ_LIMIT)
+                stats = _collect_source(conn, self.harness, source, self.machine, READ_LIMIT)
             except FileNotFoundError:
                 if source.kind == "main":  # it moved, as when a session enters a worktree
                     self._forget(session)
@@ -650,7 +633,7 @@ class _Passes:
                     tracked.quiet.add(source.key)
         return True
 
-    def _queue(self, source: SourceFile) -> None:
+    def _queue(self, source: Source) -> None:
         if all(queued.key != source.key for queued in self.pending):
             self.pending.append(source)
 
@@ -694,15 +677,15 @@ class _Passes:
             due, wait = self.lookups.get(session, (now, 0.0))
             if now < due:
                 continue
-            folder = _find_folder(self.projects, session)
+            folder = _find_folder(self.harness, self.projects, session)
             if folder is None and now >= self.projects_due:
                 self.projects_due = now + FOLDERS_EVERY
                 # When they cannot be listed, the next sweep reports it.
                 with contextlib.suppress(OSError):
-                    listed = _project_folders(self.claude_home)
+                    listed = self.harness.folders()
                     new = sorted(set(listed).difference(self.projects))
                     self.projects = listed
-                    folder = _find_folder(new, session)
+                    folder = _find_folder(self.harness, new, session)
             if folder is None:
                 wait = min(max(LOOKUP_FIRST, wait * 2), LOOKUP_MOST)
                 self.lookups[session] = (now + wait, wait)
@@ -716,16 +699,17 @@ class _Passes:
         """Queue, for the slices of a sweep, the sources among `paths`, files that were seen to
         change, that no live pass reads. It looks at each such file and lists no folder."""
         for path in paths:
-            source = source_of(self.claude_home, path, skip=self.tracked)
+            source = self.harness.source_of(path, skip=self.tracked)
             if source is not None:
                 self._queue(source)
 
     def list_sources(self) -> _Listing:
         """Every source, session folder, and project folder. It opens no connection and changes
-        nothing here, so it may run beside the other calls. Raises `OSError` when `projects/`
-        cannot be listed: `discover` finds nothing then, which is not the same as no files."""
-        sources = discover(self.claude_home)
-        return _Listing(sources, session_folders(sources), _project_folders(self.claude_home))
+        nothing here, so it may run beside the other calls. Raises `OSError` when the
+        project folders cannot be listed: `Harness.sources` finds nothing then, which is not the
+        same as no files."""
+        sources = self.harness.sources()
+        return _Listing(sources, session_folders(sources), self.harness.folders())
 
     def start_sweep(self, listing: _Listing) -> None:
         """Take what `list_sources` returned as the sweep to do."""
@@ -743,7 +727,7 @@ class _Passes:
                 source = self.pending.popleft()
                 stats = collect_files(
                     conn,
-                    self.claude_home,
+                    self.harness,
                     self.machine,
                     [source],
                     failures=self.failures,
@@ -769,7 +753,7 @@ class _Passes:
 
 async def run(
     store: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     machine: str,
     feed: FleetFeed,
     scanned: asyncio.Event,
@@ -798,7 +782,7 @@ async def run(
     is done in slices between live passes, so the store has one writer. A pass that fails is
     logged, and the loop goes on at its normal pace."""
     failures = FailureLog(clock)
-    passes = _Passes(store, claude_home, machine, clock, failures)
+    passes = _Passes(store, harness, machine, clock, failures)
     listing: asyncio.Task[_Listing] | None = None
     after_scan = False  # the sweep under way cleared `scanned`
     next_live = next_sweep = next_scanned = next_slice = clock()

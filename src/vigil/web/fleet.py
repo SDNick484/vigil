@@ -25,7 +25,7 @@ from vigil.fleet.feed import FleetFeed
 from vigil.fleet.lanes import layout, to_json
 from vigil.fleet.rollups import folded_rollups
 from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
-from vigil.harness.claude.events import HARNESS, is_verified
+from vigil.harness.adapters import VERIFIED_VERSIONS
 from vigil.index.db import to_db
 from vigil.web import state
 from vigil.web.pages import render
@@ -103,14 +103,15 @@ def _unverified(
     harness with no declared range is not marked."""
     rows = conn.execute(
         "SELECT DISTINCT machine, harness, harness_version FROM events "
-        "WHERE observed_at BETWEEN ? AND ? AND harness = ? AND harness_version IS NOT NULL "
+        "WHERE observed_at BETWEEN ? AND ? AND harness_version IS NOT NULL "
         # A drift event is about files read, which may be old ones.
         "AND name != 'adapter.drift'",
-        (to_db(start), to_db(end), HARNESS),
+        (to_db(start), to_db(end)),
     )
     found: dict[str, set[str]] = {}
     for machine, harness, version in rows:
-        if machine in machines and not is_verified(version):
+        verified = VERIFIED_VERSIONS.get(harness)
+        if machine in machines and verified is not None and not verified.holds(version):
             found.setdefault(machine, set()).add(harness)
     return {machine: sorted(harnesses) for machine, harnesses in found.items()}
 

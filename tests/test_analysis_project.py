@@ -14,6 +14,7 @@ import vigil.analysis.project
 from tests.conftest import COPY, MAIN, T0, freeze_tree, thaw_tree
 from vigil.analysis import check_report, load_report, project_report
 from vigil.analysis.project import MAX_SESSIONS, parse_when
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow
 from vigil.index.scanner import scan
@@ -30,7 +31,7 @@ def conn(
     index_db: sqlite3.Connection, analysis_home: Path, claude_home: Path
 ) -> sqlite3.Connection:
     """The index over the fixture transcripts and the analysis fixtures (frozen)."""
-    scan(index_db, claude_home)
+    scan(index_db, claude_code(claude_home))
     return index_db
 
 
@@ -235,7 +236,7 @@ def many(tmp_path: Path, claude_home: Path) -> Iterator[sqlite3.Connection]:
         (folder / f"{session}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in records))
     freeze_tree(claude_home)
     db = connect(tmp_path / "many.db")
-    scan(db, claude_home)
+    scan(db, claude_code(claude_home))
     yield db
     db.close()
 

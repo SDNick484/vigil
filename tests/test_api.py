@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from tests.conftest import NO_JOB, VigilEnv, freeze_tree, thaw_tree
 from vigil import __version__
 from vigil.config import load_config
+from vigil.harness.adapters import claude_code
 from vigil.harness.claude import cli as claude_cli
 from vigil.harness.claude.cli import LiveSession
 from vigil.index.db import connect
@@ -565,7 +566,7 @@ def remote_client(vigil_env: VigilEnv, tmp_path: Path) -> Iterator[TestClient]:
         f'[server]\ntoken_file = "{token}"\nallowed_hosts = ["{REMOTE_HOST}"]\n'
     )
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     app = create_app(
         load_config(), conn_factory=lambda: connect(vigil_env.index), start_watcher=False

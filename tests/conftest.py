@@ -112,6 +112,7 @@ def fake_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeBin:
 import shutil  # noqa: E402
 import sqlite3  # noqa: E402
 
+from vigil.harness.adapters import claude_code  # noqa: E402
 from vigil.index.db import connect  # noqa: E402
 from vigil.index.scanner import scan  # noqa: E402
 
@@ -144,7 +145,7 @@ def index_db(tmp_path: Path, claude_home: Path) -> Iterator[sqlite3.Connection]:
     installed in the `claude_home` fixture (left writable; call freeze_tree() to lock it)."""
     install_fixture_transcripts(claude_home)
     conn = connect(tmp_path / "data" / "index.db")
-    scan(conn, claude_home)
+    scan(conn, claude_code(claude_home))
     yield conn
     conn.close()
 
@@ -206,7 +207,7 @@ def web_client(vigil_env: VigilEnv) -> Iterator[TestClient]:
     in the `vigil_env` world. Requests go to `LOOPBACK_URL` with `Origin: LOOPBACK_URL`, as from a
     vigil page in the browser; `del client.headers["origin"]` to send none."""
     conn = connect(vigil_env.index)
-    scan(conn, vigil_env.claude_home)
+    scan(conn, claude_code(vigil_env.claude_home))
     conn.close()
     app = create_app(
         load_config(), conn_factory=lambda: connect(vigil_env.index), start_watcher=False

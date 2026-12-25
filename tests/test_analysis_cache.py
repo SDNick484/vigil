@@ -16,6 +16,7 @@ import vigil.analysis.cache
 import vigil.analysis.records
 from tests.conftest import MAIN, freeze_tree, thaw_tree
 from vigil.analysis import FORMAT, analyze_session, fingerprint, load_report
+from vigil.harness.adapters import claude_code
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import scan
 
@@ -24,7 +25,7 @@ from vigil.index.scanner import scan
 def home(index_db: sqlite3.Connection, analysis_home: Path) -> Path:
     """The frozen Claude home, with the analysis fixtures scanned into `index_db`."""
     claude_home = analysis_home.parents[1]
-    scan(index_db, claude_home)
+    scan(index_db, claude_code(claude_home))
     return claude_home
 
 

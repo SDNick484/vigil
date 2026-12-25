@@ -1,5 +1,6 @@
 """The session registry (`<claude_home>/sessions/<pid>.json`) read into state events."""
 
+import functools
 import json
 import os
 import sqlite3
@@ -12,18 +13,15 @@ from typing import Any
 import pytest
 
 from tests.conftest import T0, freeze_tree
+from vigil.fleet import states
 from vigil.fleet.events import event_id, parse_event, to_wire
+from vigil.fleet.states import advance, after_failure
 from vigil.fleet.store import append, runs_between
+from vigil.harness import CLAUDE_CODE, LiveRun
 from vigil.harness.claude import live
-from vigil.harness.claude.live import (
-    LiveRun,
-    advance,
-    after_failure,
-    process_alive,
-    read_registry,
-    state_events,
-)
+from vigil.harness.claude.live import process_alive, read_registry
 
+state_events = functools.partial(states.state_events, harness=CLAUDE_CODE)
 MS = 1_800_000_000_000
 
 

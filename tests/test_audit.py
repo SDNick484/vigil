@@ -75,6 +75,7 @@ from vigil.fleet.store import (
     open_store,
     runs_between,
 )
+from vigil.harness import CLAUDE_CODE
 from vigil.index.db import connect
 from vigil.paths import config_path, fleet_path
 from vigil.web.app import create_app
@@ -636,7 +637,7 @@ def test_an_event_that_is_not_of_a_run_never_has_the_id_of_one(
     act_at(T0)
     log = AuditLog(lambda: open_store(tmp_path / "fleet.db"), "desk", emit=True)
     log.record("start", "refused", actor="phone", policy="p", targets={"project": "work"})
-    totals = DriftTotals("desk", lambda: T0)
+    totals = DriftTotals(CLAUDE_CODE, "desk", lambda: T0)
     totals.add(Counter({("2.1.312", "bad_line"): 1}))
     totals.flush(fleet_db, everything=True)
     stored = [event for _, event in batch_after(fleet_db, 0) if event.name in NOT_OF_A_RUN]

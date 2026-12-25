@@ -16,6 +16,7 @@ from watchfiles import Change
 from tests.conftest import freeze_tree, thaw_tree
 from tests.test_fleet_collector import append_tool_call, install_one_transcript, write_registry
 from vigil import mounts
+from vigil.harness.adapters import claude_code
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
 from vigil.web import watcher
@@ -167,7 +168,7 @@ def run_polling(
     async def main() -> None:
         await watcher.run(
             lambda: connect(db),
-            home,
+            claude_code(home),
             on_scan=scans.append,
             clock=clock,
             sleep=sleep,
@@ -229,7 +230,7 @@ def test_polling_leaves_sessions_that_are_not_running_to_the_full_scan(
 def test_a_session_that_ends_is_looked_at_once_more(claude_home: Path) -> None:
     path = install_one_transcript(claude_home, 2, session=SESSION)
     registry = write_registry(claude_home, SESSION)
-    live = watcher.LiveFiles(claude_home, Clock())
+    live = watcher.LiveFiles(claude_code(claude_home), Clock())
     assert live.changed() == [path]
     assert live.changed() == []
     append_tool_call(path, "t9", "Read")
@@ -247,7 +248,7 @@ def test_a_transcript_that_is_not_there_yet_is_searched_for_less_and_less(
     write_registry(claude_home, SESSION)
     (claude_home / "projects").mkdir()
     clock = Clock()
-    live = watcher.LiveFiles(claude_home, clock, first_wait=1.0)
+    live = watcher.LiveFiles(claude_code(claude_home), clock, first_wait=1.0)
     assert live.changed() == []  # searched; next in 1 s
     clock.now += 1.0
     assert live.changed() == []  # searched; next in 2 s
@@ -261,7 +262,7 @@ def test_a_transcript_that_is_not_there_yet_is_searched_for_less_and_less(
 def test_a_new_state_searches_at_once_and_a_moved_file_is_found(claude_home: Path) -> None:
     write_registry(claude_home, SESSION, "idle")
     (claude_home / "projects").mkdir()
-    live = watcher.LiveFiles(claude_home, Clock(), first_wait=60.0)
+    live = watcher.LiveFiles(claude_code(claude_home), Clock(), first_wait=60.0)
     assert live.changed() == []
     path = install_one_transcript(claude_home, 2, session=SESSION)
     write_registry(claude_home, SESSION, "busy", updated_at=datetime.now(UTC))
@@ -303,7 +304,7 @@ def test_a_failed_scan_is_tried_again(
             raise Stop
 
     with pytest.raises(Stop):
-        asyncio.run(watcher.run(factory, claude_home, sleep=sleep))
+        asyncio.run(watcher.run(factory, claude_code(claude_home), sleep=sleep))
     assert messages(db) == 3
     assert len(calls) == 3
 
@@ -328,7 +329,7 @@ def test_notifications_index_a_new_line(
 
     monkeypatch.setattr(watcher, "awatch", fake_watch)
     with pytest.raises(Stop):
-        asyncio.run(watcher.run(lambda: connect(db), claude_home))
+        asyncio.run(watcher.run(lambda: connect(db), claude_code(claude_home)))
     assert seen == [2, 3]
 
 
@@ -367,7 +368,10 @@ def test_notifications_scan_only_the_transcript_that_changed(
     with pytest.raises(Stop):
         asyncio.run(
             watcher.run(
-                lambda: connect(db), claude_home, on_scan=scans.append, on_change=told.append
+                lambda: connect(db),
+                claude_code(claude_home),
+                on_scan=scans.append,
+                on_change=told.append,
             )
         )
     assert marks == [2, 2, 3, 4]  # at start and once the watch is in place; none for the agent
@@ -396,7 +400,11 @@ def test_a_change_named_by_a_path_outside_projects_scans_everything(
     monkeypatch.setattr(watcher, "awatch", fake_watch)
     with pytest.raises(Stop):
         asyncio.run(
-            watcher.run(lambda: connect(tmp_path / "index.db"), claude_home, on_scan=scans.append)
+            watcher.run(
+                lambda: connect(tmp_path / "index.db"),
+                claude_code(claude_home),
+                on_scan=scans.append,
+            )
         )
     assert [stats.everything for stats in scans] == [True, True, True]
     assert messages(tmp_path / "index.db") == 3
@@ -430,7 +438,7 @@ def test_a_failed_scan_of_one_transcript_is_followed_by_one_of_everything(
 
     monkeypatch.setattr(watcher, "awatch", fake_watch)
     with pytest.raises(Stop):
-        asyncio.run(watcher.run(factory, claude_home, on_scan=scans.append))
+        asyncio.run(watcher.run(factory, claude_code(claude_home), on_scan=scans.append))
     assert [stats.everything for stats in scans] == [True, True, True]
     assert messages(db) == 3
 

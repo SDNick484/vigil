@@ -58,17 +58,13 @@ Feature mapping (`features` counts `(kind, name)` pairs):
 import copy
 import json
 import re
-from collections import Counter
-from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
+
+from vigil.harness import ParseResult, SessionFacts
 
 TRUNCATE = 500
-
-FeatureKind = Literal[
-    "tool", "slash_command", "skill", "subagent", "mcp_server", "mcp_tool", "plan_mode", "model"
-]
 
 COMMAND_NAME = re.compile(r"<command-name>\s*([^<]+?)\s*</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
@@ -81,33 +77,6 @@ REMOTE_URL = re.compile(r"https://claude\.ai/code/[A-Za-z0-9_-]{1,128}")
 
 MAX_REMOTE_URLS = 50
 """How many Remote Control links of one session are kept (the newest)."""
-
-
-@dataclass
-class SessionFacts:
-    session_id: str
-    cwd: str | None = None
-    git_branch: str | None = None
-    version: str | None = None
-    title: str | None = None
-    first_prompt: str | None = None
-    last_user: str | None = None
-    last_assistant: str | None = None
-    started_at: datetime | None = None
-    last_activity_at: datetime | None = None
-    message_count: int = 0
-    models: set[str] = field(default_factory=set)
-    features: Counter[tuple[FeatureKind, str]] = field(default_factory=Counter)
-    previous_session_id: str | None = None
-    remote_url: str | None = None
-    remote_url_at: datetime | None = None
-    remote_urls: list[str] = field(default_factory=list)
-
-
-@dataclass
-class ParseResult:
-    facts: SessionFacts
-    end_offset: int  # byte offset just past the last complete line
 
 
 def parse_transcript(

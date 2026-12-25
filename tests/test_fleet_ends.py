@@ -36,8 +36,9 @@ from vigil.fleet.store import (
     runs_between,
     state_changes,
 )
+from vigil.harness import CLAUDE_CODE, LiveRun
+from vigil.harness.adapters import claude_code
 from vigil.harness.claude.events import discover
-from vigil.harness.claude.live import LiveRun
 
 HOUR = timedelta(hours=1)
 
@@ -483,7 +484,7 @@ def test_the_origin_of_a_session_started_by_clear(
         "sessions": [{"type": "claude_code_session", "id": SESSION, "via": via}],
     }
     path.write_text(json.dumps(record) + "\n" + path.read_text())
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude_code(claude_home), "desk")
     query = "SELECT attrs FROM events WHERE name = 'session.started'"
     (row,) = fleet_db.execute(query).fetchall()
     assert json.loads(row["attrs"])["vigil.session.origin"] == origin
@@ -524,7 +525,7 @@ def test_a_finished_agent_that_is_resumed_finishes_twice(
     # Read again from the start, as after a move, it says nothing new.
     with closing(open_store(stepped.db)) as conn, conn:
         conn.execute("DELETE FROM sources")
-        assert collect_files(conn, claude_home, "desk").events_new == 0
+        assert collect_files(conn, claude_code(claude_home), "desk").events_new == 0
 
 
 def test_a_finish_listed_before_the_agent_was_resumed_is_none(
@@ -535,11 +536,11 @@ def test_a_finish_listed_before_the_agent_was_resumed_is_none(
     listed = discover(claude_home)
     agent.with_suffix(".meta.json").write_text("{}")
     append_tool_call(agent, "again", "Read")
-    collect_files(fleet_db, claude_home, "desk", listed)
+    collect_files(fleet_db, claude_code(claude_home), "desk", listed)
     assert fleet_db.execute("SELECT ended_at FROM runs WHERE run = 'done0'").fetchone()[0] is None
     # Its real finish is then read, although the transcript does not change any more.
     agent.with_suffix(".meta.json").write_text('{"finished": true}')
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude_code(claude_home), "desk")
     assert fleet_db.execute("SELECT ended_at FROM runs WHERE run = 'done0'").fetchone()[0]
 
 
@@ -551,7 +552,7 @@ def test_a_finish_is_never_before_the_last_line(
     (agent,) = install_agents(main, 1)
     behind = (T0 - minutes(1)).timestamp()
     os.utime(agent, (behind, behind))
-    collect_files(fleet_db, claude_home, "desk")
+    collect_files(fleet_db, claude_code(claude_home), "desk")
     assert lanes_of(draw(fleet_db))["done0"].end == T0
 
 
@@ -587,10 +588,10 @@ def test_a_session_stored_as_running_is_ended_by_the_second_pass(
     fleet_db: sqlite3.Connection, claude_home: Path
 ) -> None:
     append(fleet_db, [state_event("s1", T0, "running")])
-    runs: dict[str, LiveRun] = recorded_runs(fleet_db, "desk")
+    runs: dict[str, LiveRun] = recorded_runs(fleet_db, CLAUDE_CODE, "desk")
     for seconds in range(3):
         at = T0 + HOUR + timedelta(seconds=seconds)
-        runs, _ = collect_live(fleet_db, claude_home, "desk", runs, at=at)
+        runs, _ = collect_live(fleet_db, claude_code(claude_home), "desk", runs, at=at)
     (lane,) = draw(fleet_db).lanes
     assert (lane.end, told(lane)) == (T0 + HOUR, [(0, 60, "running", False)])
     assert runs == {}

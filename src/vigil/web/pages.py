@@ -51,7 +51,7 @@ from vigil.review.numbers import SessionNumbers, compute_numbers, wall_clock
 from vigil.review.store import list_reviews
 from vigil.serialize import apply_status
 from vigil.usage import build_report, refresh_sources
-from vigil.waiting import LABELS, needs_you
+from vigil.waiting_labels import LABELS, needs_you
 from vigil.web import connection, local_only, state
 from vigil.wire import display_name
 

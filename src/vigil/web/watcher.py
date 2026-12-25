@@ -1,7 +1,7 @@
 """Keep the index current while the service runs.
 
 `run` scans once at startup and then works in one of two modes, chosen by the type of the mount that
-holds `<claude_home>/projects` (`vigil.mounts.watch_mode`):
+holds the transcripts (`vigil.mounts.watch_mode`):
 
 - Where file change notifications arrive, it watches that folder with `watchfiles` (inotify) and
   scans again when a transcript changes, at most about once per `debounce_ms` while files keep
@@ -28,7 +28,7 @@ from pathlib import Path
 
 from watchfiles import Change, awatch
 
-from vigil.harness.claude.live import LiveRun, read_registry
+from vigil.harness import Harness, LiveRun
 from vigil.index.scanner import ScanStats, scan
 from vigil.mounts import WatchMode, watch_mode
 
@@ -48,10 +48,6 @@ RETRY_AFTER = 30.0
 """How long (s) to wait before watching again when `projects` is missing or the watch failed."""
 
 
-def _is_transcript(change: Change, path: str) -> bool:
-    return path.endswith(".jsonl")
-
-
 class LiveFiles:
     """The transcripts of the running sessions, and which of them changed since the last look.
 
@@ -62,11 +58,11 @@ class LiveFiles:
 
     def __init__(
         self,
-        claude_home: Path,
+        harness: Harness,
         clock: Callable[[], float] = time.monotonic,
         first_wait: float = POLL_EVERY,
     ) -> None:
-        self._claude_home = claude_home
+        self._harness = harness
         self._clock = clock
         self._first_wait = first_wait
         self._runs: dict[str, LiveRun] = {}
@@ -81,7 +77,7 @@ class LiveFiles:
         """The transcripts of running sessions that are new or differ from the last call. One that
         has just left the registry is looked at once more, for what it wrote before it ended."""
         before = self._runs
-        now = read_registry(self._claude_home, previous=before, skip_gone=True)
+        now = self._harness.live(before, skip_gone=True)
         if now is None:  # the registry cannot be listed: nothing is known to have ended
             now = before
         changed: list[Path] = []
@@ -109,12 +105,16 @@ class LiveFiles:
 
     def _find(self, session: str) -> None:
         """Search every project folder for the transcripts of `session`. A session id holds no
-        path separator (`read_registry` checks its shape)."""
+        path separator (`Harness.live` checks its shape)."""
         try:
-            folders = sorted((self._claude_home / "projects").iterdir())
+            folders = self._harness.folders()
         except OSError:
             folders = []
-        found = [path for folder in folders if (path := folder / f"{session}.jsonl").is_file()]
+        found = [
+            path
+            for folder in folders
+            if (path := self._harness.transcript(folder, session)).is_file()
+        ]
         self._paths[session] = found
         if found:
             self._lookups.pop(session, None)
@@ -142,46 +142,47 @@ class LiveFiles:
 
 
 def _sort(
-    changes: Iterable[tuple[Change, str]], projects: Path
+    changes: Iterable[tuple[Change, str]], harness: Harness
 ) -> tuple[list[Path], list[Path], bool]:
-    """Of `changes` under `projects`: the files written or new, those of them that are transcripts
-    the index holds (`projects/*/*.jsonl`), and whether only a scan of everything will do. It is
-    so when a file is gone, since one that moved is gone from where it was, and when a file is
-    named by a path that is not under `projects`, which the watch is not known to do."""
+    """Of `changes` under `harness.root()`: the files written or new, those of them that are
+    transcripts the index holds (`Harness.is_transcript`), and whether only a scan of
+    everything will do. It is so when a file is gone, since one that moved is gone from where it
+    was, and when a file is named by a path that is not under that folder, which the watch is not
+    known to do."""
     written = sorted({Path(path) for change, path in changes if change is not Change.deleted})
     everything = any(change is Change.deleted for change, _ in changes)
     transcripts = []
     for path in written:
-        if not path.is_relative_to(projects):
+        if not path.is_relative_to(harness.root()):
             everything = True
-        elif path.parent.parent == projects:
+        elif harness.is_transcript(path):
             transcripts.append(path)
     return written, transcripts, everything
 
 
 def _scan_once(
     conn_factory: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     paths: list[Path] | None = None,
 ) -> ScanStats:
     conn = conn_factory()
     try:
-        return scan(conn, claude_home, paths)
+        return scan(conn, harness, paths)
     finally:
         conn.close()
 
 
 async def _scan(
     conn_factory: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     on_scan: Callable[[ScanStats], None] | None,
     paths: list[Path] | None = None,
 ) -> bool:
     """Scan `paths` (default: everything). False when the scan failed as a whole."""
     try:
-        stats = await asyncio.to_thread(_scan_once, conn_factory, claude_home, paths)
+        stats = await asyncio.to_thread(_scan_once, conn_factory, harness, paths)
     except Exception:
-        log.exception("scanning %s failed; will retry", claude_home)
+        log.exception("scanning %s failed; will retry", harness.root())
         return False
     if stats.sessions_updated or stats.errors:
         log.info(
@@ -197,7 +198,7 @@ async def _scan(
 
 async def _poll(
     conn_factory: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     *,
     poll_every: float,
     rescan_every: float,
@@ -208,7 +209,7 @@ async def _poll(
     sleep: Callable[[float], Awaitable[object]],
 ) -> None:
     """The mode for a Claude home that sends no notifications."""
-    live = LiveFiles(claude_home, clock, poll_every)
+    live = LiveFiles(harness, clock, poll_every)
 
     async def look() -> list[Path]:
         try:
@@ -219,7 +220,7 @@ async def _poll(
 
     # Looked at before the scan, so that what is written during it is seen afterwards.
     await look()
-    await _scan(conn_factory, claude_home, on_scan)
+    await _scan(conn_factory, harness, on_scan)
     last_full = clock()
     if on_ready is not None:
         on_ready()
@@ -229,15 +230,15 @@ async def _poll(
         if changed and on_change is not None:
             on_change(changed)
         if clock() - last_full >= rescan_every:
-            await _scan(conn_factory, claude_home, on_scan)
+            await _scan(conn_factory, harness, on_scan)
             last_full = clock()
-        elif changed and not await _scan(conn_factory, claude_home, on_scan, changed):
+        elif changed and not await _scan(conn_factory, harness, on_scan, changed):
             live.forget(changed)
 
 
 async def run(
     conn_factory: Callable[[], sqlite3.Connection],
-    claude_home: Path,
+    harness: Harness,
     *,
     debounce_ms: int = DEBOUNCE_MS,
     rescan_every: float | None = None,
@@ -251,7 +252,7 @@ async def run(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[object]] = asyncio.sleep,
 ) -> None:
-    """Scan, then watch `claude_home/projects` and rescan on change, until cancelled.
+    """Scan, then watch `harness.root()` and rescan on change, until cancelled.
 
     `mode` is found from the mount table when not given. `rescan_every` defaults to the mode's own
     interval. `debounce_ms`, `tick_ms`, and `retry_after` apply to watching for notifications;
@@ -264,7 +265,7 @@ async def run(
     the scan takes.
     """
     if mode is None:
-        mode = await asyncio.to_thread(watch_mode, claude_home)
+        mode = await asyncio.to_thread(watch_mode, harness.root())
     log.info(
         "watcher: %s: %s",
         "polling the running sessions" if mode.narrow else "waiting for change notifications",
@@ -273,7 +274,7 @@ async def run(
     if mode.narrow:
         await _poll(
             conn_factory,
-            claude_home,
+            harness,
             poll_every=poll_every,
             rescan_every=NARROW_RESCAN_EVERY if rescan_every is None else rescan_every,
             on_scan=on_scan,
@@ -284,14 +285,14 @@ async def run(
         )
         return
     rescan_every = RESCAN_EVERY if rescan_every is None else rescan_every
-    projects = claude_home / "projects"
-    await _scan(conn_factory, claude_home, on_scan)
+    projects = harness.root()
+    await _scan(conn_factory, harness, on_scan)
     ready = False
     while True:
         if not projects.is_dir():
             # Nothing to watch yet (Claude Code has not run); look again later.
             await asyncio.sleep(retry_after)
-            await _scan(conn_factory, claude_home, on_scan)
+            await _scan(conn_factory, harness, on_scan)
             continue
         last_scan = time.monotonic()
         first = True
@@ -299,7 +300,7 @@ async def run(
         try:
             async for changes in awatch(
                 projects,
-                watch_filter=_is_transcript,
+                watch_filter=lambda _, path: harness.is_source(path),
                 debounce=debounce_ms,
                 rust_timeout=tick_ms,
                 yield_on_timeout=True,
@@ -307,15 +308,15 @@ async def run(
                 # The first yield (a change or a tick) proves the watch exists; scan once more to
                 # catch anything written between the startup scan and the watch starting.
                 due = time.monotonic() - last_scan >= rescan_every
-                written, transcripts, everything = _sort(changes, projects)
+                written, transcripts, everything = _sort(changes, harness)
                 if written and on_change is not None:
                     on_change(written)
                 if first or due or everything or failed:
                     failed = False
-                    await _scan(conn_factory, claude_home, on_scan)
+                    await _scan(conn_factory, harness, on_scan)
                     last_scan = time.monotonic()
                 elif transcripts:
-                    failed = not await _scan(conn_factory, claude_home, on_scan, transcripts)
+                    failed = not await _scan(conn_factory, harness, on_scan, transcripts)
                 first = False
                 if not ready:
                     ready = True
@@ -325,4 +326,4 @@ async def run(
             log.warning("cannot watch %s: %s; retrying in %s s", projects, error, retry_after)
         # The watch ended (the folder went away, or an error); scan, wait, and watch again.
         await asyncio.sleep(retry_after)
-        await _scan(conn_factory, claude_home, on_scan)
+        await _scan(conn_factory, harness, on_scan)
