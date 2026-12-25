@@ -38,6 +38,7 @@ All notable changes to this project are recorded here, in the style of
 - The live view leaves an agent's file alone once it has not been written for two minutes, whatever its meta file says, and looks at it again once in 5 to 60 seconds, less often the longer it has been quiet: few agents of a workflow are ever marked finished, so a session with hundreds of them had every file looked at twice a second. An agent that writes again is read by every pass again.
 - Opening a database reads the bundled migration files once in a process, not at every open: the live view opens its store twice a second.
 - A change to one transcript no longer causes work over the whole Claude home. Where change notifications arrive, the index scans the transcript that changed and nothing for an agent's file, where it scanned every transcript for each. The live view reads the files that changed, and sweeps everything only after a scan of everything, where it swept once in 30 seconds while any session wrote.
+- The live view's collector opens its store once and keeps the connection, not one open at every pass: where the data folder is on a Windows drive under WSL2, an open cost 6 ms of CPU, twice a second, and each pass read its pages again. A pass that fails, or a store that was deleted or replaced, still leads to a new open at the next pass.
 
 ## [0.2.0] - 2026-12-21
 
