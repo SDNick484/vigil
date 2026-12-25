@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -571,19 +571,22 @@ def test_run_reads_a_live_session_without_a_sweep(loop: Loop) -> None:
     loop.run(body)
 
 
-def test_run_reads_the_last_lines_of_a_session_that_just_ended(loop: Loop) -> None:
+def test_run_reads_the_last_lines_of_a_session_that_just_ended(
+    loop: Loop, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = install_one_transcript(loop.claude_home, lines=2)
     registry = write_registry(loop.claude_home, SESSION)
     end = threading.Event()
+    live = collector.collect_live
 
-    def store() -> sqlite3.Connection:
-        # Called at the start of a pass, so both changes fall between two readings.
+    def at_the_start(*args: Any, **kwargs: Any) -> tuple[dict[str, LiveRun], int]:
+        # Called at the start of a live pass, so both changes fall between two readings.
         if end.is_set() and registry.exists():
             append_tool_call(path, "t9", "Grep")
             registry.unlink()
-        return open_store(loop.db)
+        return live(*args, **kwargs)
 
-    loop.store = store
+    monkeypatch.setattr(collector, "collect_live", at_the_start)
 
     async def body() -> None:
         await until(lambda: loop.count("tool.started") == 1)
@@ -699,8 +702,12 @@ class Stepped:
 
 
 @pytest.fixture
-def stepped(claude_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stepped:
-    return Stepped(claude_home, tmp_path / "fleet.db", monkeypatch)
+def stepped(
+    claude_home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[Stepped]:
+    stepped = Stepped(claude_home, tmp_path / "fleet.db", monkeypatch)
+    yield stepped
+    stepped.passes.close()
 
 
 def test_lookups_back_off_and_start_again_when_the_session_leaves(
@@ -1594,3 +1601,123 @@ def test_a_session_in_the_home_folder_is_collected_as_tilde(
         "SELECT attrs FROM events WHERE name = 'session.started'"
     ).fetchone()
     assert json.loads(attrs)["vigil.project"] == "~"
+
+
+# The store stays open between passes.
+
+
+class Opens:
+    """Opens the store at `db`, and keeps every connection it made."""
+
+    def __init__(self, db: Path) -> None:
+        self.db = db
+        self.made: list[sqlite3.Connection] = []
+        self.threads: set[int] = set()
+
+    def __call__(self) -> sqlite3.Connection:
+        conn = open_store(self.db)
+        self.made.append(conn)
+        self.threads.add(threading.get_ident())
+        return conn
+
+
+def is_closed(conn: sqlite3.Connection) -> bool:
+    try:
+        conn.execute("SELECT 1")
+    except sqlite3.ProgrammingError:
+        return True
+    return False
+
+
+def test_the_passes_open_the_store_once(stepped: Stepped, claude_home: Path) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    opens = stepped.passes.store = Opens(stepped.db)
+    stepped.sweep()
+    stepped.until(5)
+    append_tool_call(path, "t9", "Grep")
+    stepped.until(10)
+    stepped.passes.flush_drift(everything=True)
+    assert stepped.count("tool.started") == 2
+    assert len(opens.made) == 1
+    stepped.passes.close()
+    assert is_closed(opens.made[0])
+
+
+def test_a_pass_that_fails_closes_the_store_and_the_next_opens_it_again(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    opens = stepped.passes.store = Opens(stepped.db)
+    stepped.until(2)
+    real = collector.collect_live
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        monkeypatch.setattr(collector, "collect_live", real)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(collector, "collect_live", broken)
+    with pytest.raises(sqlite3.OperationalError):
+        stepped.passes.live()
+    assert len(opens.made) == 1 and is_closed(opens.made[0])
+    append_tool_call(path, "t9", "Grep")
+    stepped.until(4)
+    assert len(opens.made) == 2 and stepped.count("tool.started") == 2
+
+
+def test_a_pass_leaves_no_transaction_open(
+    stepped: Stepped, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_registry(claude_home, SESSION)
+    stepped.until(1)
+    real = collector.collect_live
+
+    def unfinished(conn: sqlite3.Connection, *args: Any, **kwargs: Any) -> Any:
+        result = real(conn, *args, **kwargs)
+        conn.execute("INSERT INTO meta (key, value) VALUES ('left-open', '1')")
+        return result
+
+    monkeypatch.setattr(collector, "collect_live", unfinished)
+    before = stepped.count("session.started")
+    stepped.passes.live()
+    # As when the pass closed its connection: what it did not commit is gone, and nobody waits.
+    with closing(sqlite3.connect(stepped.db, timeout=0)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert other.execute("SELECT 1 FROM meta WHERE key = 'left-open'").fetchone() is None
+        other.execute("ROLLBACK")
+    assert stepped.count("session.started") == before
+
+
+def test_a_store_that_was_deleted_is_made_again_by_the_next_pass(
+    stepped: Stepped, claude_home: Path
+) -> None:
+    path = install_one_transcript(claude_home, lines=2)
+    write_registry(claude_home, SESSION)
+    opens = stepped.passes.store = Opens(stepped.db)
+    stepped.until(2)
+    assert stepped.count("tool.started") == 1
+    for file in stepped.db.parent.glob("fleet.db*"):
+        file.unlink()
+    append_tool_call(path, "t9", "Grep")
+    stepped.until(4)
+    assert len(opens.made) == 2 and is_closed(opens.made[0])
+    # The new store knows nothing of the transcript, which is read from its start.
+    assert stepped.db.is_file() and stepped.count("tool.started") == 2
+
+
+def test_run_opens_the_store_once_in_one_thread_and_closes_it_when_cancelled(loop: Loop) -> None:
+    path = install_one_transcript(loop.claude_home, lines=2)
+    write_registry(loop.claude_home, SESSION)
+    opens = loop.store = Opens(loop.db)
+
+    async def body() -> None:
+        await until(lambda: loop.count("tool.started") == 1)
+        await loop.passes(5)
+        append_tool_call(path, "t9", "Grep")
+        await until(lambda: loop.count("tool.started") == 2)
+        assert len(opens.made) == 1 and open_files(loop.db)
+
+    loop.run(body)  # which checks that no file of the store is left open
+    assert len(opens.made) == 1 and len(opens.threads) == 1
+    assert opens.threads != {threading.get_ident()}

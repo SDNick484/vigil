@@ -16,7 +16,8 @@ import sqlite3
 import stat
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -502,10 +503,25 @@ class _Tracked:
         self.last_look = now + LAST_LOOK
 
 
+def _file_of(conn: sqlite3.Connection) -> tuple[Path, tuple[int, int]] | None:
+    """The file `conn` has open as its main database, with its device and inode; None when it
+    has none (a database in memory) or the file cannot be looked at."""
+    for _, name, file in conn.execute("PRAGMA database_list").fetchall():
+        if name == "main" and file:
+            path = Path(file)
+            try:
+                status = path.stat()
+            except OSError:
+                return None
+            return path, (status.st_dev, status.st_ino)
+    return None
+
+
 @dataclass
 class _Passes:
     """The work `run` hands to a worker thread, one call at a time, and what it keeps between
-    calls. Each call opens a connection, and closes it in the same thread."""
+    calls. The first call that needs the store opens it, and those after it use that connection
+    (`_store`): they all run in the thread that made it, and `close` is called there too."""
 
     store: Callable[[], sqlite3.Connection]
     harness: Harness
@@ -531,13 +547,66 @@ class _Passes:
     """What was last recorded for each session; None until it was read from the store."""
     drift: DriftTotals = field(init=False)
     """What was not understood, not yet sent as events."""
+    _conn: sqlite3.Connection | None = field(default=None, init=False, repr=False)
+    """The store, from the first pass that needed it until `close`."""
+    _file: tuple[Path, tuple[int, int]] | None = field(default=None, init=False, repr=False)
+    """The file `_conn` was opened on, and its device and inode then; None for a store that is
+    not a file."""
 
     def __post_init__(self) -> None:
         self.drift = DriftTotals(self.harness.id, self.machine)
 
+    @contextlib.contextmanager
+    def _store(self) -> Iterator[sqlite3.Connection]:
+        """The store, for one pass. It is opened once and kept: where the data folder is on a
+        Windows drive under WSL2, an open costs a hundred times a read on a connection that is
+        already there, and a new connection has every page to read again.
+
+        What stays as when each pass opened and closed its own: a pass that fails closes the
+        connection, and the next opens the store again; so does one that finds another file, or
+        none, where the store was; and what a pass did not commit is dropped when it ends, so
+        nobody who writes waits for it."""
+        if self._conn is not None and not self._same_file():
+            self.close()
+        if self._conn is None:
+            self._conn = self.store()
+            self._file = _file_of(self._conn)
+        conn = self._conn
+        try:
+            yield conn
+            if conn.in_transaction:
+                conn.rollback()
+        except BaseException:
+            self.close()
+            raise
+
+    def _same_file(self) -> bool:
+        if self._file is None:
+            return True
+        path, known = self._file
+        try:
+            status = path.stat()
+        except OSError:
+            return False
+        return (status.st_dev, status.st_ino) == known
+
+    def close(self) -> None:
+        """Close the store, if it is open: the next pass opens it again. Call it in the thread
+        of the passes."""
+        conn, self._conn, self._file = self._conn, None, None
+        if conn is not None:
+            conn.close()
+
+    def finish(self) -> None:
+        """Store what is left of the drift, and close the store."""
+        try:
+            self.flush_drift(everything=True)
+        finally:
+            self.close()
+
     def live(self) -> int:
         """One live pass. Returns the store's last `seq`."""
-        with contextlib.closing(self.store()) as conn:
+        with self._store() as conn:
             if self.runs is None:
                 self.runs = recorded_runs(conn, self.harness.id, self.machine)
             before = self.runs
@@ -721,7 +790,7 @@ class _Passes:
     def sweep_slice(self) -> int:
         """Collect pending sources for `SLICE_SECONDS`. Returns the store's last `seq`."""
         deadline = time.monotonic() + SLICE_SECONDS
-        with contextlib.closing(self.store()) as conn:
+        with self._store() as conn:
             while self.pending and time.monotonic() < deadline:
                 # Taken off first, so one that cannot be stored is not tried again and again.
                 source = self.pending.popleft()
@@ -746,7 +815,7 @@ class _Passes:
 
     def flush_drift(self, *, everything: bool = False) -> int:
         """Store the drift events that are due (`DriftTotals.flush`). Returns the last `seq`."""
-        with contextlib.closing(self.store()) as conn:
+        with self._store() as conn:
             self.drift.flush(conn, everything=everything)
             return last_seq(conn)
 
@@ -775,14 +844,17 @@ async def run(
     What the passes did not understand is stored as `adapter.drift` events (`DriftTotals`) when its
     day is over, and when this is cancelled.
 
-    `store` opens the fleet store, and is called in worker threads. `feed` gets the store's last
-    `seq` when it moves. `clock` tells the seconds that pace the loop.
+    `store` opens the fleet store. It is called in the one worker thread that every pass runs in,
+    at the first pass and again after one that failed, and the connection is closed in that thread
+    when this ends (`_Passes._store`). `feed` gets the store's last `seq` when it moves. `clock`
+    tells the seconds that pace the loop.
 
-    Listing the files of a sweep touches no database, so live passes go on beside it. Reading them
-    is done in slices between live passes, so the store has one writer. A pass that fails is
-    logged, and the loop goes on at its normal pace."""
+    Listing the files of a sweep touches no database, so live passes go on beside it, in another
+    thread. Reading them is done in slices between live passes, so the store has one writer. A
+    pass that fails is logged, and the loop goes on at its normal pace."""
     failures = FailureLog(clock)
     passes = _Passes(store, harness, machine, clock, failures)
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vigil-collector")
     listing: asyncio.Task[_Listing] | None = None
     after_scan = False  # the sweep under way cleared `scanned`
     next_live = next_sweep = next_scanned = next_slice = clock()
@@ -809,24 +881,24 @@ async def run(
             if changes:
                 seen = [changes.popleft() for _ in range(len(changes))]
                 try:
-                    await in_thread(functools.partial(passes.queue_changed, seen))
+                    await in_thread(functools.partial(passes.queue_changed, seen), worker)
                 except Exception as error:
                     failures.report("cannot look at a changed file", error)
 
             if clock() >= next_live:
                 try:
-                    feed.publish(await in_thread(passes.live))
+                    feed.publish(await in_thread(passes.live, worker))
                 except Exception as error:
                     failures.report("a live pass failed", error)
                 next_live = clock() + live_every
                 if passes.drift.due():
                     try:
-                        feed.publish(await in_thread(passes.flush_drift))
+                        feed.publish(await in_thread(passes.flush_drift, worker))
                     except Exception as error:
                         failures.report("cannot store drift", error)
             elif passes.pending and clock() >= next_slice:
                 try:
-                    feed.publish(await in_thread(passes.sweep_slice))
+                    feed.publish(await in_thread(passes.sweep_slice, worker))
                 except Exception as error:
                     failures.report("a sweep pass failed", error)
                     next_slice = next_live
@@ -835,11 +907,14 @@ async def run(
             else:
                 await asyncio.sleep(max(0.0, next_live - clock()))
     finally:
-        # No pass is under way: `in_thread` waits for its thread.
+        # No pass is under way: `in_thread` waits for its thread. The connection is that
+        # thread's, so it stores what is left and closes it, and this waits for it as it waited
+        # for the store when it did so itself.
         try:
-            passes.flush_drift(everything=True)
+            worker.submit(passes.finish).result()
         except Exception as error:
             failures.report("cannot store drift", error)
+        worker.shutdown()
         if listing is not None:
             # It holds no connection, so its thread is left to end by itself.
             listing.cancel()
