@@ -10,59 +10,19 @@ import os
 import sqlite3
 import threading
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, get_args
 
 from vigil.fleet.threads import in_thread
+from vigil.harness import Touch
 from vigil.index.db import connect, to_db
 
 log = logging.getLogger(__name__)
-
-Op = Literal["read", "search", "edit", "create", "delete"]
 
 KEEP = timedelta(hours=24)
 """How long after its call a touch is kept."""
 EVERY = 600.0
 """Seconds between two looks for touches that are too old."""
-
-
-@dataclass(frozen=True, slots=True)
-class Touch:
-    """One use of a file by one tool call. It never holds a line's text, a search pattern, or a
-    command. Making one that makes no sense raises `ValueError`, whose text holds no path."""
-
-    ts: datetime
-    """When the call was made."""
-    harness: str
-    session: str
-    run: str
-    call_id: str
-    """As in the call's `tool.started` event."""
-    path: str
-    """Absolute."""
-    op: Op
-    first_line: int | None
-    last_line: int | None
-    """Counted from 1, and both None when the lines are not known."""
-    ok: bool | None
-    """Whether the call succeeded; None while it runs."""
-
-    def __post_init__(self) -> None:
-        if not self.path.startswith("/") or "\0" in self.path:
-            raise ValueError("a touch needs an absolute path")
-        try:
-            self.path.encode()
-        except UnicodeEncodeError:
-            raise ValueError("a touch needs a path that can be written as UTF-8") from None
-        if self.op not in get_args(Op):
-            raise ValueError("a touch has no such operation")
-        if self.first_line is None or self.last_line is None:
-            if self.first_line is not self.last_line:
-                raise ValueError("a touch has a first and a last line, or neither")
-        elif not 1 <= self.first_line <= self.last_line:
-            raise ValueError("a touch's lines are counted from 1, the first before the last")
 
 
 def utc_now() -> datetime:
@@ -189,3 +149,46 @@ async def discard(path: Path) -> None:
         await in_thread(functools.partial(remove, path))
     except OSError as error:
         log.warning("touches: the store could not be deleted: %s", type(error).__name__)
+
+
+class Keeper:
+    """The touches the collector finds, put into the store at `path`: what `vigil.fleet.collector`
+    asks for as `TouchKeeper`. The store is opened by the first touch and kept open, all in the
+    collector's one thread. A failure closes it, and the next touch opens it again, as when the
+    file was deleted or replaced."""
+
+    def __init__(self, path: Path, *, clock: Callable[[], datetime] = utc_now) -> None:
+        self._path = path
+        self._clock = clock
+        self._conn: sqlite3.Connection | None = None
+        self._file: tuple[int, int] | None = None
+
+    def since(self) -> datetime:
+        """The time of the oldest call worth telling."""
+        return self._clock() - KEEP
+
+    def add(self, touches: Iterable[Touch]) -> None:
+        """Store `touches` (`record`). Raises what the store raises."""
+        try:
+            if self._conn is not None and self._file != self._on_disk():
+                self.close()
+            if self._conn is None:
+                self._conn = open_store(self._path)
+                self._file = self._on_disk()
+            record(self._conn, touches, now=self._clock())
+        except BaseException:
+            self.close()
+            raise
+
+    def _on_disk(self) -> tuple[int, int] | None:
+        try:
+            status = self._path.stat()
+        except OSError:
+            return None
+        return status.st_dev, status.st_ino
+
+    def close(self) -> None:
+        """Close the store, if it is open."""
+        conn, self._conn, self._file = self._conn, None, None
+        if conn is not None:
+            conn.close()

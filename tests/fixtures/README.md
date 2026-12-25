@@ -150,3 +150,10 @@ compares it byte for byte.
 
 All were recorded from the code as it was before the record had one definition (`vigil.wire`). A
 change to one of them is a change to the wire format.
+
+## `map/`: cases for the map
+
+`layout.json` and `shell.json` are shared with [codemap](https://github.com/SDNick484/codemap), which
+the two modules they test were ported from. `claude-code-touches.json` holds what the transcripts
+above say of the files their tool calls used: for each source, the call id, the run, the path, the
+operation, the lines, and whether the call succeeded.

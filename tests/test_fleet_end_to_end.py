@@ -206,6 +206,7 @@ def test_a_changed_transcript_is_handed_over_and_asks_for_no_sweep(
         scanned: asyncio.Event,
         *,
         changes: deque[Path],
+        touches: Any,
     ) -> None:
         nonlocal signals
         handed.append(changes)

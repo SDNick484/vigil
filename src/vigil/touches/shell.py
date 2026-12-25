@@ -413,16 +413,22 @@ def _search(words: Sequence[_Word]) -> _Search | None:
     )
 
 
-def _matches(stdout: str, only_file: str | None, search: _Search) -> list[Access]:
+def printed_matches(
+    stdout: str,
+    only_file: str | None = None,
+    *,
+    lists_files: bool = False,
+    has_numbers: bool = False,
+) -> list[Access]:
     """The matches a search printed: `path:12:text`, `12:text` for one named file, `path:text`, or
     `path`."""
     lines: dict[str, list[int]] = {}
     for line in stdout.split("\n", MAX_OUTPUT_LINES)[:MAX_OUTPUT_LINES]:
         path: str | None = None
         number: str | None = None
-        if search.lists_files:
+        if lists_files:
             path = line
-        elif search.has_numbers:
+        elif has_numbers:
             if only_file is not None and (found := re.match(r"([0-9]+):", line)):
                 path, number = only_file, found[1]
             elif found := re.match(r"([^:]+):([0-9]+):", line):
@@ -575,7 +581,12 @@ def _searched(pipeline: _Pipeline, folder: _Folder, stdout: str | None) -> list[
     keeps_lines = all(stage.name in _KEEPS_LINES and not stage.redirected for stage in rest)
     if stdout is not None and keeps_lines and not first.redirected:
         only_file = search.operands[0].text if len(search.operands) == 1 else None
-        for match in _matches(stdout, only_file, search):
+        for match in printed_matches(
+            stdout,
+            only_file,
+            lists_files=search.lists_files,
+            has_numbers=search.has_numbers,
+        ):
             path = folder.place(match.path)
             if path is not None:
                 matches.append(Access(path, "search", match.first, match.last))

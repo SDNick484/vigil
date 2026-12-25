@@ -218,6 +218,13 @@ events because rule 1 forbids paths in them. Decision: ADR 0018.
 A touch never holds a line's text, a search pattern, or a command. Touches live in `touches.db` on
 the dev machine for 24 hours. They are never sent, and a hub has no such file.
 
+`parse` returns touches beside its events when it is asked for them. A call and its result are two
+records, often in two reads, and only the call holds a command. So when a result comes alone, the
+adapter looks for its call in the transcript again, at most 4 MiB back, and holds no command
+between reads. Lines that are not certain are left empty: a file read to its end is not opened to
+count them, as it may have changed since. The collector is handed the store by `vigil.web.app` and
+does not import it, because a hub loads the collector's module too.
+
 ## 7. Harness adapters
 
 Decision: ADR 0004. The seam sits where the scanner meets the index, as the audit proposed.
@@ -247,7 +254,7 @@ and `tests/test_harness_contract.py` lists every module that may.
 counts. They are two reads because the index and the fleet store each keep their own offset, and
 the fleet may be off. `Capabilities` is a frozen record that the UI reads, so a view can say "this
 harness cannot report waiting" instead of showing nothing. Each entry is `yes`, `no`, or
-`unknown`.
+`unknown`, but for `touches`, which says whether files are told with their lines.
 
 | Capability | Claude Code | Antigravity |
 | --- | --- | --- |
@@ -259,6 +266,7 @@ harness cannot report waiting" instead of showing nothing. Each entry is `yes`, 
 | Usage | Per message, deduplicated | Per step |
 | Launch | Existing resume and start only | `agy acp` (confirmed, spike D) |
 | Answer a permission request | No | Yes, for a worker vigil started (confirmed, spike D) |
+| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | To be found out with its adapter |
 
 Adapter rules:
 

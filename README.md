@@ -841,9 +841,11 @@ for good. Old events are deleted when vigil starts and then once a day.
 | Starts and ends of runs, hand-offs, and the audit log | Kept | Kept |
 | A summary of each finished run: start, end, model, tool calls per kind, tokens, hand-off outcome, and time per state | Kept | Kept |
 
-Which files the agents used will be kept apart from the events, in `touches.db` beside `fleet.db`:
-paths and line numbers only, for 24 hours, readable by you alone, and never sent to a hub. Nothing
-fills it yet. To keep none, and delete the file when vigil starts, add `touches = false` under
+Which files the agents used is kept apart from the events, in `touches.db` beside `fleet.db`:
+paths and line numbers only, for 24 hours, readable by you alone, and never sent to a hub. It
+starts with what agents do after vigil starts, and nothing shows it yet. A line number is kept only
+when it is certain: `cat` or `tail` on a file says that it was read, and not which lines. A shell
+command that vigil does not fully understand is left out. To keep none, and delete the file when vigil starts, add `touches = false` under
 `[fleet]`; turning the live view off deletes it too.
 
 An event is never deleted while its run has no end, before the run's summary is written, or, on a

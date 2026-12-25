@@ -4,6 +4,7 @@
 import asyncio
 import contextlib
 import dataclasses
+import json
 import logging
 import sqlite3
 import subprocess
@@ -22,13 +23,15 @@ from tests.test_fleet_end_to_end import WITHIN, with_hub
 from tests.test_hub_mode import local
 from tests.test_watcher import wait_for
 from vigil.config import FleetConfig, load_config
+from vigil.harness import Touch
 from vigil.paths import touches_path
 from vigil.touches import store as touches
-from vigil.touches.store import KEEP, Touch, expire, open_store, recent, record, remove, run
+from vigil.touches.store import KEEP, Keeper, expire, open_store, recent, record, remove, run
 from vigil.web.app import create_app
 
 HOUR = timedelta(hours=1)
 PATH = "/srv/placeholder-repo/src/marked-path.py"
+SESSION = "22222222-2222-4222-8222-222222222222"
 
 
 def touch(**changes: Any) -> Touch:
@@ -204,6 +207,42 @@ def test_removing_takes_the_log_files_too(tmp_path: Path) -> None:
     remove(path)  # nothing there is nothing to do
 
 
+def test_the_keeper_opens_the_store_for_the_first_touch(tmp_path: Path) -> None:
+    path = tmp_path / "touches.db"
+    keeper = Keeper(path, clock=lambda: T0)
+    assert keeper.since() == T0 - KEEP
+    keeper.close()  # nothing is open yet
+    assert not path.exists()
+    keeper.add([touch()])
+    keeper.add([touch(), touch(call_id="c2"), touch(call_id="old", ts=T0 - 2 * KEEP)])
+    with contextlib.closing(open_store(path)) as conn:
+        assert [one.call_id for one in recent(conn, T0 - 3 * KEEP)] == ["c1", "c2"]
+    keeper.close()
+
+
+def test_the_keeper_goes_on_after_the_file_is_deleted(tmp_path: Path) -> None:
+    path = tmp_path / "touches.db"
+    keeper = Keeper(path, clock=lambda: T0)
+    keeper.add([touch()])
+    remove(path)
+    keeper.add([touch(call_id="c2")])
+    with contextlib.closing(open_store(path)) as conn:
+        assert [one.call_id for one in recent(conn, T0)] == ["c2"]
+    keeper.close()
+
+
+def test_the_keeper_opens_the_store_again_after_a_failure(tmp_path: Path) -> None:
+    path = tmp_path / "touches.db"
+    path.mkdir()
+    keeper = Keeper(path, clock=lambda: T0)
+    with pytest.raises(sqlite3.Error):
+        keeper.add([touch()])
+    path.rmdir()
+    keeper.add([touch()])
+    keeper.close()
+    assert path.is_file()
+
+
 def _leave_a_touch() -> None:
     with contextlib.closing(open_store(touches_path())) as conn:
         record(conn, [touch(ts=touches.utc_now())], now=touches.utc_now())
@@ -232,22 +271,78 @@ def test_with_them_on_the_file_stays_and_old_ones_go(vigil_env_with_fleet: Vigil
 # Nothing leaves.
 
 
-@pytest.mark.parametrize("module", ["vigil.fleet.outbox", "vigil.push", "vigil.web.ingest"])
+@pytest.mark.parametrize(
+    "module", ["vigil.fleet.outbox", "vigil.fleet.collector", "vigil.push", "vigil.web.ingest"]
+)
 def test_what_sends_and_receives_does_not_load_them(module: str) -> None:
     code = f"import sys, {module}; print([m for m in sys.modules if m.startswith('vigil.touches')])"
     done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert done.stdout.strip() == "[]"
 
 
+def _session_that_reads(claude_home: Path) -> None:
+    """A transcript of a session that just read lines 3 to 9 of `PATH`."""
+    path = claude_home / "projects" / "-srv-placeholder-repo" / f"{SESSION}.jsonl"
+    path.parent.mkdir(parents=True)
+    call = {"type": "tool_use", "id": "read1", "name": "Read", "input": {"file_path": PATH}}
+    done = {"type": "tool_result", "tool_use_id": "read1", "content": "placeholder"}
+    lines = {"filePath": PATH, "content": "placeholder", "startLine": 3, "numLines": 7}
+    records: list[dict[str, Any]] = [
+        {"type": "user", "message": {"content": "placeholder"}},
+        {"type": "assistant", "message": {"content": [call]}},
+        {
+            "type": "user",
+            "message": {"content": [done]},
+            "toolUseResult": {"type": "text", "file": lines},
+        },
+    ]
+    common = {
+        "timestamp": touches.utc_now().isoformat(),
+        "cwd": "/srv/placeholder-repo",
+        "sessionId": SESSION,
+        "version": "2.1.312",
+    }
+    path.write_text(
+        "".join(
+            json.dumps({"uuid": f"u{number}", **common, **record}) + "\n"
+            for number, record in enumerate(records)
+        )
+    )
+
+
+def test_the_service_keeps_what_a_session_read(vigil_env_with_fleet: VigilEnv) -> None:
+    _session_that_reads(vigil_env_with_fleet.claude_home)
+    with local(create_app(load_config())):
+        assert wait_for(touches_path().is_file, WITHIN)
+        with contextlib.closing(open_store(touches_path())) as conn:
+            assert wait_for(lambda: bool(recent(conn, T0)), WITHIN)
+            (found,) = recent(conn, T0)
+    assert (found.path, found.first_line, found.last_line, found.ok) == (PATH, 3, 9, True)
+    assert (found.session, found.call_id) == (SESSION, "read1")
+
+
+def test_with_them_off_none_are_kept(vigil_env_with_fleet: VigilEnv) -> None:
+    _session_that_reads(vigil_env_with_fleet.claude_home)
+    config = load_config()
+    config = dataclasses.replace(config, fleet=FleetConfig(enabled=True, touches=False))
+    with local(create_app(config)) as client:
+        assert wait_for(lambda: SESSION in client.get("/api/v1/lanes").text, WITHIN)
+    assert not touches_path().exists()
+
+
 def test_no_path_is_sent_to_the_hub(vigil_env_with_fleet: VigilEnv, tmp_path: Path) -> None:
     hub = FakeHub()
-    _leave_a_touch()
+    _session_that_reads(vigil_env_with_fleet.claude_home)
     with local(create_app(with_hub(load_config(), tmp_path), hub_transport=hub)) as client:
         kinds = ("/events", "/sessions")
         assert wait_for(
             lambda: all(any(path.endswith(kind) for _, path in hub.sent()) for kind in kinds),
             WITHIN,
         )
+        # The call itself was sent, and its file was kept here.
+        assert wait_for(lambda: any(b"read1" in one.content for one in hub.requests), WITHIN)
+        with contextlib.closing(open_store(touches_path())) as conn:
+            assert [one.path for one in recent(conn, T0)] == [PATH]
         pages = ["/", "/live", "/api/v1/sessions", "/api/v1/lanes", "/api/v1/health"]
         shown = [client.get(page).content for page in pages]
     sent = [request.content for request in hub.requests]
