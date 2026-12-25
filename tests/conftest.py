@@ -737,4 +737,12 @@ def vigil_env_with_fleet(vigil_env: VigilEnv) -> VigilEnv:
     return vigil_env
 
 
+# Delegation workspaces.
+from tests.delegation import Desk, make_desk  # noqa: E402
 from vigil.paths import config_path  # noqa: E402
+
+
+@pytest.fixture
+def desk(tmp_path: Path) -> Desk:
+    """An owner's repository, and vigil's delegations in a data directory beside it."""
+    return make_desk(tmp_path)
