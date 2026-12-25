@@ -21,6 +21,7 @@ All notable changes to this project are recorded here, in the style of
 - The workspaces of delegations (`vigil.delegate`), which nothing uses yet: a fresh copy of an allowed repository for a worker, and fetching, measuring, taking, and discarding its work without running a program the worker left there.
 
 ### Changed
+- The design allows a map of the files that agents read and edit, on the dev machine only: file paths and line numbers are local data and never events (ADR 0018, #147). Nothing uses it yet.
 - `deploy/alpine/vigil.initd` runs the release `/opt/vigil/current` links to when there is one, else the plain install, and starts `python -m vigil serve`.
 - `deploy/alpine/install.sh` refuses, and changes nothing, on a host where ha-deploy deploys the hub (`/opt/vigil/current` exists).
 - `/healthz` and `/api/v1/health` report the commit from a `COMMIT` file that also names the repository on a second line, as ha-deploy writes it; the repository is not shown.

@@ -25,3 +25,4 @@ means it awaits the owner.
 | [0015](0015-containment.md) | vigil contains a worker itself, and approves no command for an uncontained one | Accepted |
 | [0016](0016-adapters-poll.md) | Adapters poll; file watching is an optimization, never a dependency | Accepted |
 | [0017](0017-private-harness-home.md) | A worker gets a private harness home, and loopback is closed before delegation ships | Proposed |
+| [0018](0018-touches-stay-local.md) | File touches are local data, not events | Accepted |
