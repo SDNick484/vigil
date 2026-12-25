@@ -51,7 +51,9 @@ scorecard for Claude Code's own subagents, and a public API that the owner's tra
 
 **Non-goals (not now):** a peer mailbox, leases, a contention map, hand-offs across machines,
 approving anything from the hub, a free-form map, the tier-2 harnesses, an OTLP receiver, A2A, and
-an MCP server.
+an MCP server. One part of this was reopened on 2026-12-25: a map of one repository on the dev
+machine, which may mark a file that two agents touched (section 10, ADR 0018). It has no locks,
+leases, or warnings.
 
 **Anti-goals.** vigil would be a failure, even if it worked, if any of these became true:
 
@@ -198,6 +200,23 @@ call seen in two files is one event (spike A).
    idle, and has no end.
 9. **A hub does not trust a clock far ahead of its own.** An event stamped more than a day ahead of
    the hub's time is stored, and does not change its run.
+
+### Touches are not events
+
+Which file a tool call used, and which lines of it, is a **touch**. It is kept apart from the
+events because rule 1 forbids paths in them. Decision: ADR 0018.
+
+| Field | Meaning |
+| --- | --- |
+| `ts` | When the call was made, on the machine's clock |
+| `harness`, `session`, `run`, `call_id` | As in the events of the same call, which they join |
+| `path` | The file's absolute path |
+| `op` | `read`, `search`, `edit`, `create`, or `delete` |
+| `first_line`, `last_line` | The lines, from 1. Both are empty when they are not known |
+| `ok` | Whether the call succeeded. Empty while it runs |
+
+A touch never holds a line's text, a search pattern, or a command. Touches live in `touches.db` on
+the dev machine for 24 hours. They are never sent, and a hub has no such file.
 
 ## 7. Harness adapters
 
@@ -360,6 +379,22 @@ Decision: ADR 0007.
   longer than the window.
 - On a hub, the lanes answer has a `contact` key that says when each machine was last heard from
   and whether it is silent, and the page draws a silent machine's runs as stale from that moment.
+
+### Map
+
+`/map` draws one repository as a treemap and lights the files, and the lines in them, that agents
+of any harness are searching, reading, and editing. Decision: ADR 0018.
+
+- It exists on the collector only. In hub mode `/map` and `/api/v1/map` answer 404, and no page of
+  the hub links to them.
+- The layout is a pure function on the server, as for the lanes. The browser only draws.
+- The files are those that `git ls-files` and `git status` name. Two worktrees of one repository
+  light the same file.
+- Color says the operation, and every state also has a shape or a mark. A failed edit is a `!`
+  mark. It is not red, which still means that the owner is needed and nothing else.
+- A mark on a file that two runs touched says so, and nothing follows from it.
+- `Capabilities` says whether a harness reports lines, files only, or neither. A file whose lines
+  are not known is not drawn as if all of it were read.
 
 ### Stack
 
@@ -657,6 +692,7 @@ Decisions: ADR 0009, 0011, 0012, 0013, and 0015.
 | --- | --- | --- |
 | Transcript text, prompts, replies, thinking | Always | Never in events |
 | Tool arguments and results, commands, file paths | Always | Never |
+| Touches: file paths and line numbers, for 24 hours (`touches.db`) | Always | Never |
 | Task text of a delegation | In the workspace, mode 0600, pruned with it | Never. Only its SHA-256 |
 | Worker summary and run log | Always | Never |
 | Tool names, tool kinds, model names, token counts, times, states | | Yes |
@@ -677,6 +713,9 @@ risk. It does not make free text safe, which is why events carry none.
 
 Two harness-specific fields are dropped at the adapter and never stored: the account email in
 Antigravity's status line data, and the account identity in Claude Code's telemetry.
+
+Touches are not events and are not in the store the outbox reads. The outbox and the push client do
+not import the code that opens `touches.db`, and a test holds them to that (ADR 0018).
 
 ### Trust tiers
 
@@ -746,6 +785,16 @@ Stated plainly, because several of these cannot be fixed by vigil:
 9. **A push credential can forge events for its own machine**, which can change that machine's
    current run state. It can replace that machine's session snapshot. It cannot delete stored
    events or speak for another machine.
+
+### Running git for the map
+
+The map asks git which files a repository has, and an agent may have written that repository's
+configuration. So the map runs only `git ls-files` and `git status`, with the environment, the
+overrides, and the flags of the next section, and with `GIT_NO_LAZY_FETCH=1`, so that a partial
+clone fetches nothing. With those overrides a `filter.<name>.clean` program can still run on
+`git status`, because its name is not known beforehand. The map therefore reads the configuration
+first, and does not run `git status` in a repository that names a filter program: it then shows the
+files without saying which are changed.
 
 ### Running git against a workspace
 
