@@ -15,7 +15,8 @@ It keeps what it knows to be safe and drops the rest:
 * Kept: row types, sources, and statuses, the keys of a row, numbers, flags, the names of
   Antigravity's own tools with the names of their arguments, and the names of its models.
 * Replaced: ids by numbered ones (the same id stays the same), times so that the first is
-  2026-01-01, and every other string. What a person typed keeps the tags around it.
+  2026-01-01, the absolute path that a tool's `Path` names by a numbered one (the same path stays
+  the same), and every other string. What a person typed keeps the tags around it.
 * Left out: the arguments of any other tool, and every other object.
 
 Read the result before you commit it: a new version may keep text somewhere this does not expect.
@@ -37,7 +38,8 @@ from privacy_check import BUILTIN, load_terms, scan_lines
 from vigil.harness.antigravity import files
 
 OUT = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "antigravity"
-WORKSPACE = "file:///home/user/src/project"
+PROJECT = "/home/user/src/project"
+WORKSPACE = f"file://{PROJECT}"
 OWN_TOOLS = frozenset(
     {
         "ask_question",
@@ -63,6 +65,7 @@ class RowScrubber:
 
     def __init__(self) -> None:
         self._scrubber = Scrubber()
+        self._paths: dict[str, str] = {}
 
     def ident(self, value: str) -> str:
         return self._scrubber.ident(value)
@@ -70,12 +73,26 @@ class RowScrubber:
     def _time(self, value: str) -> str:
         return self._scrubber.time(value).replace(".000Z", "Z")
 
+    def _argument(self, key: str, value: object) -> str:
+        """An argument's value, which is a string that holds JSON, without its content."""
+        if key == "Path" and isinstance(value, str):
+            try:
+                path = json.loads(value)
+            except ValueError, RecursionError:
+                path = None
+            if isinstance(path, str) and path.startswith("/"):
+                made = f"{PROJECT}/file{len(self._paths) + 1}.txt"
+                return json.dumps(self._paths.setdefault(path, made))
+        return json.dumps(FILLER)
+
     def _call(self, call: object) -> dict[str, Any]:
         name = call.get("name") if isinstance(call, dict) else None
         given = call.get("args") if isinstance(call, dict) else None
         if name not in OWN_TOOLS or not isinstance(given, dict):
             return {"name": "tool", "args": {}}
-        kept = {key: json.dumps(FILLER) for key in given if _KEY.fullmatch(key)}
+        kept = {
+            key: self._argument(key, value) for key, value in given.items() if _KEY.fullmatch(key)
+        }
         return {"name": name, "args": kept}
 
     def _value(self, key: str, value: Any) -> Any:

@@ -150,7 +150,9 @@ def create_app(
             emit=config.fleet.enabled,
         )
     if not is_hub and config.fleet.keeps_touches:
-        web.maps = Maps(touches_path(), {harness.id: harness.capabilities.touches})
+        web.maps = Maps(
+            touches_path(), {one.id: one.capabilities.touches for one in (harness, *observed)}
+        )
     hub_config = config.hub if not is_hub else None
     if hub_config is not None:
         web.pusher = HubPusher(hub_config, local_machine(config), transport=hub_transport)
@@ -252,6 +254,7 @@ def create_app(
             fleet_scanned = asyncio.Event()
             # More than a collector that has stopped leaves behind; a sweep reads what is dropped.
             fleet_changes = deque(maxlen=FLEET_CHANGES_KEPT)
+            keeper = functools.partial(touches.Keeper, touches_path())
             web.fleet_tasks = fleet_service.start(
                 web.fleet,
                 harness,
@@ -260,7 +263,7 @@ def create_app(
                 fleet_scanned,
                 web.pusher,
                 fleet_changes,
-                touches.Keeper(touches_path()) if config.fleet.keeps_touches else None,
+                keeper if config.fleet.keeps_touches else None,
                 sources,
             )
         # In the background: nothing waits for a store that somebody else holds.
