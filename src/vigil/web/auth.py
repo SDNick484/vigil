@@ -20,6 +20,11 @@ set (`ServerConfig.remote_enabled`). Every token is a `Credential` with a `Grant
   (`vigil.web.access.AccessVerifier`, held in `AuthSettings.access`). They never get the login
   page or a cookie: Access signs every request.
 
+With `server.loopback_actions = "login"`, remote access on or not, a browser on this machine logs in
+too: at the same `/login`, with the code from `vigil login-token` (`vigil.web.login_link`) or a
+`full` token. `load_loopback_login` makes the settings for that. Its cookie has the same name and
+form but is signed for this machine: neither kind of cookie is good for the other.
+
 Who needs to authenticate, and how a request is checked, is decided in `vigil.web.security`; this
 module only provides the pieces. Tokens and cookies are compared in constant time
 (`hmac.compare_digest`), and a token is compared with every credential, without stopping at the
@@ -48,6 +53,7 @@ from vigil.web.pages import templates
 
 if TYPE_CHECKING:
     from vigil.web.access import AccessVerifier
+    from vigil.web.login_link import LoginLinks
 
 SESSION_COOKIE = "vigil_session"
 SESSION_MAX_AGE = 30 * 24 * 3600
@@ -62,6 +68,7 @@ MIN_TOKEN_LENGTH = 32
 MAX_TOKEN_LENGTH = 4096
 
 _COOKIE_CONTEXT = b"vigil-session-v1"
+_LOOPBACK_CONTEXT = b"vigil-loopback-session-v1"
 
 
 class AuthError(Exception):
@@ -212,6 +219,9 @@ class AuthSettings:
     access: AccessVerifier | None = None
     """Checks Cloudflare Access assertions on proxied requests (`[server.access]`); None when it
     is not configured."""
+    links: LoginLinks | None = None
+    """The one-time codes that log a browser in; set only in the settings for requests from this
+    machine (`load_loopback_login`)."""
 
     def _match(self, token: str) -> Credential | None:
         """The credential whose token is `token`. Every credential is compared, in constant
@@ -231,19 +241,28 @@ class AuthSettings:
         return self._match(token.strip())
 
     def login_ok(self, token: str) -> bool:
-        """Whether `token` may log a browser in: it is a `full` token."""
+        """Whether `token` may log a browser in: it is a `full` token, or, on this machine, the
+        current one-time code, which this uses up."""
         credential = self._match(token)
-        return credential is not None and credential.grant.scope == "full"
+        if credential is not None:
+            return credential.grant.scope == "full"
+        return self.links is not None and self.links.redeem(token, time.time())
 
     @property
     def can_log_in(self) -> bool:
-        """Whether there is a `full` token to log in with (else no login page and no cookie)."""
-        return any(credential.grant.scope == "full" for credential in self.credentials)
+        """Whether there is a `full` token, or a one-time code, to log in with (else no login page
+        and no cookie)."""
+        return self.links is not None or any(
+            credential.grant.scope == "full" for credential in self.credentials
+        )
 
     @property
     def login_name(self) -> str:
         """Who a session cookie stands for: the `full` token when there is one, else `login`, as
-        the cookie does not say which of them it was made with."""
+        the cookie does not say which of them it was made with. On this machine always `login`: it
+        may have been made with a one-time code."""
+        if self.links is not None:
+            return "login"
         full = [c.grant.who for c in self.credentials if c.grant.scope == "full"]
         return full[0] if len(full) == 1 and full[0] else "login"
 
@@ -257,7 +276,8 @@ class AuthSettings:
 
     def _mac(self, expires: int) -> str:
         # The full tokens' digest is part of the signed text, so a new token voids old cookies.
-        message = b"|".join((_COOKIE_CONTEXT, str(expires).encode(), self._cookie_secret()))
+        context = _COOKIE_CONTEXT if self.links is None else _LOOPBACK_CONTEXT
+        message = b"|".join((context, str(expires).encode(), self._cookie_secret()))
         return _b64(hmac.new(self.signing_key, message, hashlib.sha256).digest())
 
     def issue_cookie(self, now: float) -> str:
@@ -267,7 +287,7 @@ class AuthSettings:
 
     def cookie_ok(self, value: str | None, now: float) -> bool:
         """Whether `value` is a session cookie this service issued and that has not expired.
-        Never, when there is no `full` token to log in with."""
+        Never, when there is nothing to log in with (`can_log_in`)."""
         if not value or not self.can_log_in:
             return False
         expires_text, _, mac = value.partition(".")
@@ -342,6 +362,21 @@ def load_auth(
     )
 
 
+def load_loopback_login(
+    server: ServerConfig, data_dir: Path, remote: AuthSettings | None
+) -> AuthSettings | None:
+    """The settings for a request from this machine that acts, or None when it needs no login
+    (`server.loopback_actions` is `open`). `remote` is what `load_auth` gave: its tokens count here
+    too, and Cloudflare Access does not. Raises AuthError as `load_auth` does."""
+    # Imported here: vigil.web.login_link imports this module.
+    from vigil.web.login_link import LoginLinks
+
+    if server.loopback_actions != "login":
+        return None
+    base = remote or AuthSettings((), load_signing_key(data_dir / SIGNING_KEY_FILE))
+    return replace(base, access=None, links=LoginLinks(data_dir))
+
+
 def is_https(scheme: str, headers: Mapping[str, str]) -> bool:
     """Whether the browser reached the service over HTTPS: directly, or through a TLS proxy that
     says so in `X-Forwarded-Proto`. Only used to mark the cookie Secure."""
@@ -367,7 +402,14 @@ router = APIRouter(tags=["auth"])
 
 
 def settings(request: Request) -> AuthSettings | None:
-    """The remote access settings of the app handling `request`; None when remote access is off."""
+    """What `request` may log in with: the settings for this machine when it comes from here and
+    those are on, else the remote access settings; None when remote access is off."""
+    # Imported here: vigil.web.security imports this module.
+    from vigil.web.security import DESK_KEY
+
+    loopback: AuthSettings | None = getattr(request.app.state, "vigil_loopback", None)
+    if loopback is not None and request.scope.get(DESK_KEY):
+        return loopback
     return getattr(request.app.state, "vigil_auth", None)
 
 
@@ -375,7 +417,8 @@ def _off() -> JSONResponse:
     return JSONResponse(
         {
             "detail": "remote access is not enabled "
-            "(no server.token_file, [[server.tokens]] or [server.access])"
+            "(no server.token_file, [[server.tokens]] or [server.access]), and this machine needs "
+            "no login (server.loopback_actions); restart vigil after changing its config"
         },
         status_code=404,
     )
@@ -395,27 +438,29 @@ def _through_access(request: Request) -> bool:
     return request.scope.get(ACCESS_KEY) == "access"
 
 
-def _login_page(request: Request, next_path: str, error: str | None, status: int) -> Any:
-    context = {"next": next_path, "error": error}
+def _login_page(
+    request: Request, auth: AuthSettings, next_path: str, error: str | None, status: int
+) -> Any:
+    context = {"next": next_path, "error": error, "one_time": auth.links is not None}
     return templates.TemplateResponse(request, "login.html", context, status_code=status)
 
 
 @router.get("/login")
 def login_page(request: Request, next_path: Annotated[str, Query(alias="next")] = "/") -> Response:
-    """The login form: one field, the token."""
+    """The login form: one field, the token (on this machine, or a one-time code)."""
     auth = settings(request)
     if auth is None:
         return _off()
     if not auth.can_log_in or _through_access(request):
         return _no_login()
-    response: Response = _login_page(request, safe_next(next_path), None, 200)
+    response: Response = _login_page(request, auth, safe_next(next_path), None, 200)
     return response
 
 
 @router.post("/login")
 async def login(request: Request) -> Response:
-    """Check the posted `token` (a `full` one); on success set the session cookie and go to
-    `next`."""
+    """Check the posted `token` (`AuthSettings.login_ok`); on success set the session cookie and
+    go to `next`."""
     auth = settings(request)
     if auth is None:
         return _off()
@@ -424,7 +469,13 @@ async def login(request: Request) -> Response:
     form = await request.form()
     token, next_path = form.get("token"), safe_next(form.get("next"))
     if not isinstance(token, str) or not auth.login_ok(token.strip()):
-        response: Response = _login_page(request, next_path, "That is not the token.", 401)
+        error = "That is not the token."
+        if auth.links is not None:
+            error = (
+                "That code does not work: it was used, it expired, or a newer one replaced it. "
+                "Run vigil login-token again."
+            )
+        response: Response = _login_page(request, auth, next_path, error, 401)
         return response
     response = RedirectResponse(next_path, status_code=303)
     response.set_cookie(

@@ -530,6 +530,7 @@ def access_record(path: str) -> logging.LogRecord:
         (f"/start?project=x&prompt={SECRET}", "/start?<dropped>"),
         (f"/start/?prompt={SECRET}", "/start/?<dropped>"),
         (f"//start?prompt={SECRET}", "//start?<dropped>"),
+        (f"/login?next=%2Fstart%3Fprompt%3D{SECRET}", "/login?<dropped>"),
         ("/start", "/start"),
         ("/?q=search", "/?q=search"),
         ("/sessions/x?tab=1", "/sessions/x?tab=1"),

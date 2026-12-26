@@ -76,17 +76,18 @@ ACCESS_LOGGER = "uvicorn.access"
 
 
 class DropStartQuery(logging.Filter):
-    """Drops the query string (the prompt) of a request to `/start` from an access log line.
+    """Drops the query string (the prompt) of a request to `/start` from an access log line, and
+    of one to `/login`, whose `next` may be that same URL.
 
     uvicorn logs each request as `'%s - "%s %s HTTP/%s" %d'` with the path and query as the
     third argument; for a path whose first segment is `start` (`/start`, `/start/`, `//start`)
-    the query is replaced by `<dropped>`."""
+    or `login` the query is replaced by `<dropped>`."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
         if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
             path, mark, _ = args[2].partition("?")
-            if mark and path.strip("/").split("/")[0] == START_PATH.strip("/"):
+            if mark and path.strip("/").split("/")[0] in ("start", "login"):
                 record.args = (*args[:2], f"{path}?<dropped>", *args[3:])
         return True
 
