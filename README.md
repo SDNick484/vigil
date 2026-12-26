@@ -539,7 +539,8 @@ On a hub (`mode = "hub"`), machines push what they share to four more endpoints,
   `{"ok": true, "base": "<16 hex digits>"}` for the next message, or 409
   `{"ok": false, "need_all": true}` when the message does not fit what the hub has. Anything outside
   this shape refuses the whole message (422), and 507 says that the lists are over 16 MiB together.
-  The hub keeps it in `$XDG_DATA_HOME/vigil/maps.db`, for 24 hours.
+  The hub keeps it in `$XDG_DATA_HOME/vigil/maps.db`, for 24 hours, and `deploy/app.toml` keeps it out of
+  the deploy snapshots.
 
 The service only answers requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` (400
 otherwise), which stops other web sites reaching it through DNS rebinding. A POST must carry an

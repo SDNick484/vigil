@@ -10,9 +10,16 @@ services = ["vigil"]
 apk_packages = ["python3"]
 # The machines' pushed sessions (hub/), the key that signs login cookies, and the last-known
 # sessions of peers, if the hub has any (peers/). At most 16 MiB a machine, and only the peers'
-# copies could be fetched again, so it is all snapshotted: there is no snapshot_exclude.
+# copies could be fetched again, so all of that is snapshotted.
 # The config and the token files are in /etc/vigil, which no deploy touches.
 data_dirs = ["/var/lib/vigil"]
+# The map data has file names, which a hub deletes after 24 hours (ADR 0019), and the last five
+# snapshots are kept for longer. The machines send it again to a hub that has lost it.
+snapshot_exclude = [
+    "/var/lib/vigil/maps.db",
+    "/var/lib/vigil/maps.db-wal",
+    "/var/lib/vigil/maps.db-shm",
+]
 build = ["sh", "deploy/release/build.sh"]
 # A hub has no index to migrate or scan at start: it imports its code and reads each machine's
 # stored sessions, a few seconds on a small host.
