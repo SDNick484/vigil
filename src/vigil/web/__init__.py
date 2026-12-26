@@ -172,6 +172,12 @@ class WebState:
     """Tells who waits for it that a machine sent map data. It can come after the events of the same
     calls, so the feed of those does not do."""
 
+    def end_streams(self) -> None:
+        """End every open change stream, and those to come: they would hold up the server's stop.
+        From any thread."""
+        self.feed.close()
+        self.map_feed.close()
+
     def reload_config(self) -> None:
         """Re-read the config file (`vigil.paths.config_path`, where `vigil serve` reads it) after
         vigil changed it (`vigil.config_edit`), and take its `resume` section. The rest stays as

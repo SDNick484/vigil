@@ -68,7 +68,7 @@ def app(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[FastAPI]:
         scan(conn, claude_code(env.claude_home))
         conn.close()
         made = create_app(load_config(), start_watcher=False)
-    made.state.vigil.feed.close()
+    made.state.vigil.end_streams()
     yield made
 
 

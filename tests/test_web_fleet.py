@@ -289,10 +289,15 @@ def test_a_closed_feed_can_be_closed_again_and_published_to() -> None:
 
 
 @pytest.mark.parametrize(
-    ("told", "status"), [(signal.SIGTERM, -signal.SIGTERM), (signal.SIGINT, 0)]
+    ("path", "told", "status"),
+    [
+        ("/api/v1/stream", signal.SIGTERM, -signal.SIGTERM),
+        ("/api/v1/stream", signal.SIGINT, 0),
+        ("/api/v1/map/stream", signal.SIGTERM, -signal.SIGTERM),
+    ],
 )
 def test_serve_stops_at_once_with_a_stream_open(
-    hub_env: HubEnv, told: signal.Signals, status: int
+    hub_env: HubEnv, path: str, told: signal.Signals, status: int
 ) -> None:
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
@@ -308,9 +313,7 @@ def test_serve_stops_at_once_with_a_stream_open(
                     assert serving.poll() is None and time.monotonic() < deadline
                     time.sleep(0.05)
             with page:
-                page.sendall(
-                    f"GET /api/v1/stream HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode()
-                )
+                page.sendall(f"GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n".encode())
                 assert page.recv(4096).startswith(b"HTTP/1.1 200")
                 asked = time.monotonic()
                 serving.send_signal(told)
