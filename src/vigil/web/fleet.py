@@ -75,7 +75,9 @@ def lanes(
     On a hub, `contact` says of each machine when it was last heard from, and whether it has been
     silent for too long to say that its runs still are as drawn. Elsewhere it is empty: the machine
     is this one. `unverified` names, for each machine, the harnesses that wrote events in the window
-    with a version their adapter was not verified with."""
+    with a version their adapter was not verified with. `no_waiting` names the harnesses on this
+    machine that cannot say that a session waits for a person; a hub does not know, and names
+    none."""
     now = datetime.now(UTC)
     end = now if end is None else min(end.astimezone(UTC), now)
     start = end - timedelta(minutes=minutes)
@@ -93,7 +95,12 @@ def lanes(
         )
         unverified = _unverified(conn, result.machines, start, end)
     contact = _contact(request, result.machines)
-    extra = {"now": now.isoformat(), "contact": contact, "unverified": unverified}
+    extra = {
+        "now": now.isoformat(),
+        "contact": contact,
+        "unverified": unverified,
+        "no_waiting": list(state(request).no_waiting),
+    }
     return to_json(result, cursor=cursor) | extra
 
 

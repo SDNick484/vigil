@@ -25,9 +25,10 @@ from typing import Literal
 from vigil import paths, setup
 from vigil.config import Config, ConfigError, load_config
 from vigil.fleet.outbox import HUB
-from vigil.harness import Harness
-from vigil.harness.adapters import claude_code
+from vigil.harness import CLAUDE_CODE, Harness
+from vigil.harness.adapters import claude_code, others
 from vigil.harness.claude import cli as claude_cli
+from vigil.harness.here import is_here
 from vigil.index.db import to_db
 from vigil.mounts import library_polls, watch_mode
 from vigil.paths import config_home
@@ -178,15 +179,26 @@ def _recent_drift(harness: Harness) -> tuple[Counter[str], int, int]:
     return drift, read, len(recent) - read
 
 
-def _drift(harness: Harness, env: Mapping[str, str]) -> Check:
+def _claude_version(env: Mapping[str, str]) -> str | None:
     folder = setup.claude_folder(env)
-    version = None
-    if folder is not None:
-        version = claude_cli.capabilities(os.path.join(folder, "claude")).version
+    if folder is None:
+        return None
+    return claude_cli.capabilities(os.path.join(folder, "claude")).version
+
+
+def _other_drift(harness: Harness) -> Check:
+    """The same for a harness that vigil only observes."""
+    program = harness.detect()
+    return _drift(harness, None if program is None else program.version)
+
+
+def _drift(harness: Harness, version: str | None) -> Check:
+    is_claude = harness.id == CLAUDE_CODE
+    name = "drift" if is_claude else f"drift_{harness.id}"
     try:
         drift, read, left = _recent_drift(harness)
     except OSError as error:
-        return Check("drift", "warning", f"transcripts could not be listed: {error.strerror}")
+        return Check(name, "warning", f"transcripts could not be listed: {error.strerror}")
     verified = harness.verified
     unverified = version is not None and not verified.holds(version)
     installed = f"installed {version}" if version else "installed version not known"
@@ -198,10 +210,11 @@ def _drift(harness: Harness, env: Mapping[str, str]) -> Check:
         f"{harness.id}: {installed}, verified {verified.oldest} to {verified.newest}; drift "
         f"in {read} transcripts of the last {DRIFT_DAYS} days{skipped}: {counts}"
     )
-    if not (unverified or drift):
-        return Check("drift", "ok", message)
+    # Another harness may update itself, so that its version alone is nothing to act on.
+    if not drift and not (unverified and is_claude):
+        return Check(name, "ok", message)
     return Check(
-        "drift",
+        name,
         "warning",
         message,
         "vigil still works, and may miss what this version writes differently. Report the names "
@@ -526,7 +539,12 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     checks = [_python(), _location(env), *_claude(env)]
     checks.append(_claude_home(settings) if config is not None else _not_checked("claude_home"))
     harness = claude_code(settings.claude_home)
-    checks.append(_drift(harness, env) if config is not None else _not_checked("drift"))
+    if config is None:
+        checks.append(_not_checked("drift"))
+    else:
+        checks.append(_drift(harness, _claude_version(env)))
+        if config.mode != "hub":  # which runs no agent's program
+            checks += [_other_drift(other) for other in others(config) if is_here(other)]
     checks += _watcher(settings, env) if config is not None else []
     checks.append(_index())
     checks.append(config_check)

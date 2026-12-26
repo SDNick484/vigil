@@ -333,7 +333,9 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.access_secret_file` | unset | File holding that service token's secret, sent as `CF-Access-Client-Secret`. Same rules as `server.token_file`. |
 | `hub.live_interval` | `900` | Seconds, 60 to 3600, between the push loop's own checks of which sessions are live (`claude agents --json`); a check made for a page in between is used too. |
 | `hub.share` | `"snippets"` | How much session text is pushed: `"snippets"` (titles, prompt and reply snippets, and notes), `"titles"`, or `"none"`. See [What the hub holds](#what-the-hub-holds). |
-| `fleet.enabled` | `false` | Collect content-free events about this machine's Claude Code agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
+| `harness.antigravity.home` | `~/.gemini/antigravity-cli` | The folder of [Antigravity CLI](#antigravity-cli), which vigil only observes. Nothing happens while it holds no sessions. |
+| `harness.antigravity.read_summaries` | `false` | Read a copy, in memory, of Antigravity's summaries database, for the flag that says that a session [waits for you](#antigravity-cli). The database also holds titles and message text, which vigil does not ask for. |
+| `fleet.enabled` | `false` | Collect content-free events about this machine's agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
 
@@ -378,7 +380,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
-| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, seconds per state in `states`, and `guessed`, which is true when the run never got an end and `end` is its newest event), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)), and `no_waiting` (the harnesses on this machine that cannot say that a session waits for you; empty on a hub, which does not know). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, seconds per state in `states`, and `guessed`, which is true when the run never got an end and `end` is its newest event), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
 | `GET /api/v1/map` | One repository as the [map](#map) draws it, on a grid of `cols` (1 to 400) by `rows` (1 to 200) cells, both required, with what agents did in the last `minutes` (1 to 1440, default 180). `repo` is an `id` from `repositories`; without it, the repository used last. Returns `repositories` (`id`, `name`, `at`), `repo`, `listed` (whether git could list its files), `layout` (the name of this set of tiles), `tiles` and `headers` (null when `have` is that name), `changed` (the numbers of the tiles of files that are not committed), `files` (`path`, `tile`, `start` and `end` in a folder's tile, `total` lines, `ranges` of lines per operation, `whole`: the operations whose lines are not known, `agents`, `failed`, `changed`, `last`), `runs` (the agents, each with its `last` use), `harnesses` (`lines`, `paths`, or `none`), `now`, `minutes`, and `cursor`. 404 when touches are not kept, and on a hub. Needs `observe` or `full`: it holds file paths. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
@@ -410,7 +412,7 @@ Each session has the same fields as `vigil ls --json` (and `vigil show --json` f
 | Field | Meaning |
 | --- | --- |
 | `id`, `short_id` | The session id and its first 8 characters. |
-| `harness` | The harness the session ran in: `claude-code`. A session id is unique only within its harness. |
+| `harness` | The harness the session ran in: `claude-code` or `antigravity`. A session id is unique only within its harness. |
 | `name` | vigil's label if set, else Claude Code's title, else null. |
 | `title`, `label`, `note` | Claude Code's title; vigil's own label and note. |
 | `pinned`, `archived` | vigil's own flags. |
@@ -770,7 +772,7 @@ run the second line again to update it.
 
 ## Live view (experimental)
 
-`/live` draws the Claude Code agents of the last hours as lines on a time axis: which sessions and
+`/live` draws the agents of the last hours as lines on a time axis: which sessions and
 subagents are running, waiting for you, or idle, and which agent started which. On one machine it
 shows that machine. On a [hub](#hub) it shows every machine that sends its events, and draws one
 that has gone silent as it was when last heard from.
@@ -780,7 +782,7 @@ time. A run with no end is on it when something happened in it in that time, or 
 reported running or waiting on you, however long ago. An idle or unknown session leaves the page
 once it has been so for longer than that.
 
-A session ends when it leaves Claude Code's list of running sessions, and so do its unfinished
+A session ends when it leaves its harness's list of running sessions, and so do its unfinished
 subagents. When it is resumed, or a finished subagent is sent a message, the same line goes on
 after a break. After `/clear` the old session ends and a new line starts.
 
@@ -814,7 +816,56 @@ agent's name leave the machine. An agent name with no such letter or digit, or w
 it, is sent as `custom-` and 8 hex digits of its hash. A tool name that is not a plain identifier is
 always sent that way, and MCP tool names are always hashed.
 
-Claude Code is the only harness it knows so far: a second one is not supported yet.
+Claude Code and [Antigravity CLI](#antigravity-cli) are the harnesses it knows.
+
+### Antigravity CLI
+
+vigil also reads the sessions of Antigravity CLI (`agy`), and **only observes them**: it cannot
+resume, start, restart, review, or analyze one, and says so when asked. Its sessions are in the list
+with Claude Code's, marked `antigravity`, and on the live page when the live view is on. There is
+nothing to turn on. A machine without Antigravity pays for one look a minute for its folder. If yours
+is not `~/.gemini/antigravity-cli`, set it:
+
+    [harness.antigravity]
+    home = "/path/to/antigravity-cli"
+
+| What | Does vigil see it? |
+| --- | --- |
+| Sessions, with the first and last prompt and the last reply | Yes, those with a transcript under `brain/`. Older ones that exist only as a database are not read |
+| Which folder, project, or branch a session ran in, and its title | No: a transcript does not say. Such a session is listed without a project |
+| Whether a session is open | Yes, from the lock its process holds. An `agy` outside this Linux system (one that runs on Windows, say) cannot be seen this way |
+| Whether an open session **waits for you** | **No, unless you allow it** (see below). The page says "state not known", and "antigravity: cannot report waiting" beside the machine |
+| Whether an open session works or is idle | No: "state not known" |
+| Subagents, with type and parent | Yes. Nothing says when one is done, so it ends with its session |
+| Tool calls, and whether they failed | Yes. A command sent to the background has no end |
+| Tokens | Yes. Input leaves out what came from the cache, as for Claude Code. What was written to the cache is not reported |
+| Files used, for the [map](#map) | Not yet |
+
+A session that is open and has not written for longer than the page shows leaves the page, as an
+idle one does, because nothing says that it still works.
+
+Times are close, not exact: a transcript says when a step started and not when it ended, so vigil
+takes the start of the next step, or the time the file was last written.
+
+vigil writes nothing under Antigravity's folder. It reads the transcripts, the small files that link
+a subagent to its parent, and the names of the lock files, and it opens none of the databases there
+unless you allow the one below.
+`agy` updates itself, so "unverified version" beside a machine is common, and no reason to act.
+
+**Waiting for you** is in one place on disk: a flag in Antigravity's summaries database, which also
+holds the titles of your sessions and text of their messages. vigil does not open it unless you say
+so:
+
+    [harness.antigravity]
+    read_summaries = true
+
+While a session is open, vigil then reads the bytes of `conversation_summaries.db`, and of the
+`-wal` file beside it, which holds what was written last, into memory each time they change. It opens
+that copy, never the file itself, and asks it for each session's id and flag. The files' bytes are in
+vigil's memory for that moment, text included; none of it is kept, stored, logged, or sent. The page
+then says "waiting on you", also when it is a subagent that waits, and not what for. On any doubt (a
+file caught half written, a format vigil does not know) the state is "not known", so with the
+setting on, too, "state not known" does not mean that nothing waits.
 
 ### Map
 
@@ -849,14 +900,15 @@ only its `M`.
 
 ### Format drift
 
-Claude Code's transcript format changes without notice, and vigil passes over what it does not know.
+The transcript formats change without notice, and vigil passes over what it does not know.
 So that this is seen, it counts such things by name: `unknown_record:<type>`,
 `missing_field:<record>.<field>`, `bad_line`, `bad_id`, and `other` (a record type that is not a
 plain identifier, which is never sent).
 
 - `vigil doctor` reads the transcripts changed in the last 7 days (at most 100 MB, newest first) and
   shows the installed version, the verified range (2.1.312 to 2.1.325, what the test fixtures
-  cover), and the counts. It does this whether or not the live view is on.
+  cover), and the counts. It does this whether or not the live view is on. On a machine with
+  Antigravity it does the same for that, and an unverified version of `agy` alone is no warning.
 - The live page shows "unverified version" beside a machine that sent events in its window from a
   version outside that range. vigil works as it did.
 - With the live view on, the collector sends an `adapter.drift` event for each version when a day
@@ -873,6 +925,10 @@ prompt, reply, tool input and result, path, branch, and id removed or replaced, 
 when `scripts/privacy_check.py` finds something in it. **Read the file before you commit it.** Then
 widen `VERIFIED` in `src/vigil/harness/claude/events.py` to the new version, and run the tests: the
 drift over each version's fixtures must be zero, so teach the adapter any new name first.
+
+For Antigravity, `scripts/make_antigravity_fixture.py --version <agy --version> <conversation
+folder>` does the same with a folder under `~/.gemini/antigravity-cli/brain/`, subagents included,
+and `VERIFIED` is in `src/vigil/harness/antigravity/events.py`.
 
 ### What is kept, and for how long
 
