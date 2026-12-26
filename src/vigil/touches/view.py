@@ -232,7 +232,8 @@ class Maps:
         """The map of the repository `repo` on a grid of `cols` by `rows` cells, with what was done
         in it in the last `minutes`, as plain data. Without `repo`, or when no agent used a file in
         it for a day, it is the one used last. `runs` gives what is known of runs by their ids. The
-        tiles are left out when `have` names the layout they are in."""
+        tiles are left out when `have` names the layout they are in. `elsewhere` counts the files
+        used in the last day that are in no repository."""
         with self._lock:
             return self._read(cols, rows, minutes, runs, repo, have)
 
@@ -247,9 +248,15 @@ class Maps:
     ) -> dict[str, Any]:
         now = self._clock()
         self._lister.begin()
-        used = self._lister.used(stored(self._store, now))
+        told = stored(self._store, now)
+        used = self._lister.used(told)
         repos = [repo for repo, _ in used.values()]  # the one used last is first
-        answer = nothing(now, minutes, self._harnesses)
+        elsewhere = {
+            touch.path
+            for touch in told
+            if touch.ok is not False and self._lister.repo_of(touch.path) is None
+        }
+        answer = nothing(now, minutes, self._harnesses) | {"elsewhere": len(elsewhere)}
         if not repos:
             return answer
         chosen, touches = used.get(wanted or "") or used[repos[0].id]

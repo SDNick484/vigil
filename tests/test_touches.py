@@ -243,6 +243,21 @@ def test_the_keeper_opens_the_store_again_after_a_failure(tmp_path: Path) -> Non
     assert path.is_file()
 
 
+def test_the_keeper_remembers_which_harness_it_was_filled_from(tmp_path: Path) -> None:
+    path = tmp_path / "touches.db"
+    keeper = Keeper(path, clock=lambda: T0)
+    assert not keeper.is_filled("claude-code")
+    assert not path.exists()  # asking makes no file
+    keeper.set_filled("claude-code")
+    keeper.set_filled("claude-code")
+    keeper.close()
+    again = Keeper(path, clock=lambda: T0)
+    assert again.is_filled("claude-code") and not again.is_filled("antigravity")
+    remove(path)
+    assert not again.is_filled("claude-code")
+    again.close()
+
+
 def _leave_a_touch() -> None:
     with contextlib.closing(open_store(touches_path())) as conn:
         record(conn, [touch(ts=touches.utc_now())], now=touches.utc_now())
@@ -319,6 +334,25 @@ def test_the_service_keeps_what_a_session_read(vigil_env_with_fleet: VigilEnv) -
             (found,) = recent(conn, T0)
     assert (found.path, found.first_line, found.last_line, found.ok) == (PATH, 3, 9, True)
     assert (found.session, found.call_id) == (SESSION, "read1")
+
+
+@pytest.mark.parametrize("has_store", [False, True])
+def test_what_a_session_read_before_they_were_kept_is_there_after_a_restart(
+    vigil_env_with_fleet: VigilEnv, has_store: bool
+) -> None:
+    """As after an upgrade from a version that kept none, also when a newer one, which did not look
+    back, has run since."""
+    session_that_reads(vigil_env_with_fleet.claude_home)
+    config = load_config()
+    without = dataclasses.replace(config, fleet=FleetConfig(enabled=True, touches=False))
+    with local(create_app(without)) as client:
+        assert wait_for(lambda: SESSION in client.get("/api/v1/lanes").text, WITHIN)
+    if has_store:
+        _leave_a_touch()
+    with local(create_app(config)):
+        assert wait_for(touches_path().is_file, WITHIN)
+        with contextlib.closing(open_store(touches_path())) as conn:
+            assert wait_for(lambda: "read1" in {one.call_id for one in recent(conn, T0)}, WITHIN)
 
 
 def test_with_them_off_none_are_kept(vigil_env_with_fleet: VigilEnv) -> None:

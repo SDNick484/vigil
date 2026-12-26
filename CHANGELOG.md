@@ -62,6 +62,8 @@ All notable changes to this project are recorded here, in the style of
 - The events of a run that never got an end expire too: once its whole session has been quiet for as long as events are kept, and Claude Code does not list it as running, the run gets a summary that ends at its newest event, marked `guessed` there and in `GET /api/v1/lanes`. A hub goes by the age of the events alone. The live page draws such runs as before (fleet migration 0006, #139).
 
 ### Fixed
+- The map is no longer empty after an upgrade from a version that did not keep which files agents used, although they worked all day: the collector reads the transcripts of the last 24 hours again, once, to fill `touches.db`.
+- A map with nothing to draw says whether vigil knows of no file use at all, or only of files outside git repositories (`elsewhere` in `GET /api/v1/map`), where it said that no agent had used a file.
 - CI's rehearsal of a release no longer fails now and then with `fatal: hardlink different from source`: a push left git's maintenance running in the repository that the next step cloned.
 
 ## [0.2.0] - 2026-12-21
