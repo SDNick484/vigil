@@ -541,7 +541,8 @@ On a hub (`mode = "hub"`), machines push what they share to four more endpoints,
   `{"ok": true, "base": "<16 hex digits>"}` for the next message, or 409
   `{"ok": false, "need_all": true}` when the message does not fit what the hub has. Anything outside
   this shape refuses the whole message (422), and 507 says that the lists are over 16 MiB together.
-  The hub keeps it in `$XDG_DATA_HOME/vigil/maps.db`, for 24 hours.
+  The hub keeps it in `$XDG_DATA_HOME/vigil/maps.db`, for 24 hours, and `deploy/app.toml` keeps it out of
+  the deploy snapshots.
 
 The service only answers requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` (400
 otherwise), which stops other web sites reaching it through DNS rebinding. A POST must carry an
@@ -847,8 +848,11 @@ and the page draws again within a second or two of a tool call.
 A file that a shell command changed (with `sed -i`, or a script) is seldom shown as edited, and then has
 only its `M`.
 
-**The map stays on the machine.** It holds file paths, which vigil never sends to a hub. A hub has no
-`/map` and no link to it, and a `read` token cannot ask for it.
+**On a hub**, `/map` draws the repositories that machines share with it, and **Project** lists them by
+machine. A repository on two machines is two projects. The page says when the machine last sent
+something, and while a machine is not in contact no call of it is shown as running. No machine
+shares any yet: the file paths stay on the machine. A `read` token cannot ask for a map, on a
+machine or on a hub.
 
 ### Format drift
 
