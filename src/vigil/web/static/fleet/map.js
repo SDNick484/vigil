@@ -16,6 +16,9 @@ const WORDS = {
 const LIT = MIN; // how long after its last use of a file an agent is shown as at work
 const PRESENT = 10 * MIN; // and how long it is on the map at all
 
+// On a hub, the map is of what machines share, and each project has its machine.
+const isHub = document.body.hasAttribute("data-hub");
+
 let data = null;
 let layout = { name: null, tiles: [], headers: [] };
 
@@ -51,7 +54,8 @@ function take(raw) {
   for (const run of runs) run.letter = letterOf(run);
   data = {
     now, cursor: raw.cursor, minutes: raw.minutes, repo: raw.repo, listed: raw.listed,
-    repositories: raw.repositories.map(({ id, name }) => ({ id: String(id), name: clean(name) })),
+    repositories: raw.repositories.map(({ id, name, machine }) => ({ id: String(id), name: clean(name), machine: clean(machine ?? "") })),
+    sent: raw.sent ? { machine: clean(raw.sent.machine), time: Date.parse(raw.sent.at), silent: raw.sent.silent } : null,
     changed: new Set(raw.changed), runs, byRun: new Map(runs.map((run) => [keyOf(run), run])),
     files: raw.files.map((file) => ({ ...file, last: readUse(file.last) })),
     // Those that tell which files were used and not which lines.
@@ -90,12 +94,21 @@ function summary() {
   const searched = data.files.filter((file) => has(file, "search") && !has(file, "read") && !has(file, "edit")).length;
   const counts = [[edited, "edited"], [read, "only read"], [searched, "only searched"]]
     .filter(([count]) => count).map(([count, word]) => `${count} ${word}`).join(", ");
-  return `Files of ${aside(repo.name)}: ${counts || "none used"} in the last ${windowWords()}`;
+  const where = repo.machine && ` on ${aside(repo.machine)}`;
+  return `Files of ${aside(repo.name)}${where}: ${counts || "none used"} in the last ${windowWords()}`;
+}
+
+// How old a hub's data is. What a machine that is off did last is still worth seeing, but not as news.
+function ageWords({ machine, time, silent }) {
+  const who = aside(machine);
+  return silent ? `${who} is not in contact. This is what it last sent, at ${when(time, data.now)}.` : `Sent by ${who} at ${when(time, data.now)}.`;
 }
 
 function notice() {
+  if (data.repo === null && isHub) return "No machine has shared a map in the last day. To share one, list the folders of its repositories as maps under [hub] in that machine's config file (config.toml), and restart vigil there.";
   if (data.repo === null) return "No agent has used a file in a git repository in the last day. The map starts with what agents do while vigil runs.";
   return [
+    data.sent && ageWords(data.sent),
     !data.listed && "git could not list the files of this repository, so only the files that agents used are shown.",
     data.vague.length > 0 && `${data.vague.join(", ")} reports files but not lines.`,
   ].filter(Boolean).join(" ");
@@ -329,7 +342,17 @@ function offer() {
   const now = JSON.stringify(data.repositories);
   if (picker.dataset.offered !== now) {
     picker.dataset.offered = now;
-    picker.replaceChildren(...data.repositories.map(({ id, name }) => new Option(name, id)));
+    const groups = new Map(); // the projects of each machine; those of this one have none
+    for (const { id, name, machine } of data.repositories) {
+      groups.set(machine, [...groups.get(machine) ?? [], new Option(name, id)]);
+    }
+    picker.replaceChildren(...[...groups].flatMap(([machine, options]) => {
+      if (!machine) return options;
+      const group = document.createElement("optgroup");
+      group.label = machine;
+      group.append(...options);
+      return [group];
+    }));
   }
   picker.value = data.repo ?? "";
   byId("minutes").value = String(data.minutes);
@@ -397,6 +420,7 @@ document.fonts.load('11px "B612"').finally(() => {
   const again = follow({
     url, take, live,
     gap: 1_000, // git and the disk are asked for each
+    ...(isHub && { news: "/api/v1/map/stream", newest: "/api/v1/map/cursor" }),
     cursor: () => data?.cursor ?? null,
     stale: (say) => show(data ? byId("summary").textContent : "Map",
       say(data ? ` This is what it last said, at ${at(data.now)}.` : ""), "stale"),

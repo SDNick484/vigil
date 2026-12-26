@@ -33,9 +33,11 @@ const tryFrom = (cursor) => Math.max(0, cursor - 1);
 // `url()` is what to read. `take(raw)` keeps an answer, and `cursor()` is the one in it, or null with
 // none. Then one of these shows it: `live()`; `stale(say)`, when vigil does not answer, with
 // `say(last)` for a sentence that has `last` in it; `off()`, when there is nothing here to follow; or
-// `broken(error)`, when one of the others failed. `gap` is the least time between two reads. Returns
-// a function that reads again now.
-export function follow({ url, take, cursor, live, stale, off, broken, gap = GAP }) {
+// `broken(error)`, when one of the others failed. `gap` is the least time between two reads. `news` is
+// the change stream, and `newest` answers with its cursor. Returns a function that reads again now.
+export function follow({
+  url, take, cursor, live, stale, off, broken, gap = GAP, news = "/api/v1/stream", newest = "/api/v1/fleet/cursor",
+}) {
   // There is nothing here. Everything stops but a read once a minute, which starts it again.
   function stopped() {
     stopStream();
@@ -106,7 +108,7 @@ export function follow({ url, take, cursor, live, stale, off, broken, gap = GAP 
   let gaveUp = 0;
 
   function listen(after) {
-    source = new EventSource(`/api/v1/stream?after=${after}`);
+    source = new EventSource(`${news}?after=${after}`);
     stream = { told: after, errors: 0, opening: performance.now(), behind: null };
     source.onopen = () => { stream.opening = null; compare(); };
     source.onmessage = (event) => {
@@ -158,7 +160,7 @@ export function follow({ url, take, cursor, live, stale, off, broken, gap = GAP 
   // The stream does not reach this page, so ask for the cursor instead.
   async function poll() {
     try {
-      const answer = await fetch("/api/v1/fleet/cursor", { cache: "no-store", signal: AbortSignal.timeout(POLL) });
+      const answer = await fetch(newest, { cache: "no-store", signal: AbortSignal.timeout(POLL) });
       if (answer.status === 404) stopped();
       else if (answer.ok && (await answer.json()).cursor !== cursor()) loadIn(gap);
     } catch {

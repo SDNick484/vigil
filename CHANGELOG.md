@@ -25,6 +25,7 @@ All notable changes to this project are recorded here, in the style of
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
 - The map is drawn by `vigil.maps` from plain data, and `vigil.touches` only gathers it, so that a hub can draw one too. No answer changes. Decision: ADR 0019 (#158).
 - A hub takes map data, `POST /ingest/{name}/map`, with the machine's `push` credential. It keeps it in a file of its own, `maps.db`, for 24 hours, and refuses a message that holds anything but relative paths, sizes, line numbers, times, and ids. No machine sends any yet (#158).
+- `/map` and `GET /api/v1/map` exist on a hub too, for the repositories that machines share, with the projects grouped by machine, and with the time of the last data and whether the machine is still in contact (#158).
 
 ### Changed
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
