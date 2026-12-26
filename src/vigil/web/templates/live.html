@@ -16,6 +16,7 @@
       <a href="/">Sessions</a>
       {% if request.app.state.vigil.config.mode != "hub" %}<a href="/usage">Usage</a>{% endif %}
       <a href="/live" aria-current="page">Live</a>
+      {% if request.app.state.vigil.config.mode != "hub" %}<a href="/map">Map</a>{% endif %}
     </nav>
   </header>
   <main>

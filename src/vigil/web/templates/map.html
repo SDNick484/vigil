@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+{# Not an extension of base.html: that one has inline script, which this page's policy refuses. #}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Map - vigil</title>
+  <link rel="stylesheet" href="/static/vigil.css">
+  <link rel="stylesheet" href="/static/fleet/live.css">
+  <link rel="stylesheet" href="/static/fleet/map.css">
+  <script type="module" src="/static/fleet/map.js"></script>
+</head>
+<body class="live map">
+  <header>
+    <a class="brand" href="/">vigil</a>
+    <nav>
+      <a href="/">Sessions</a>
+      <a href="/usage">Usage</a>
+      <a href="/live">Live</a>
+      <a href="/map" aria-current="page">Map</a>
+    </nav>
+  </header>
+  <main>
+    <h1 id="summary">Map</h1>
+    <p id="notice" role="status"><noscript>This page needs JavaScript.</noscript></p>
+    <div id="asks" hidden>
+      <label>Project <select id="repo"></select></label>
+      <label>Time <select id="minutes">
+        <option value="60">Last hour</option>
+        <option value="180" selected>Last 3 hours</option>
+        <option value="1440">Last 24 hours</option>
+      </select></label>
+    </div>
+    <div id="panel" hidden><svg id="art" role="img" aria-labelledby="summary"></svg></div>
+    <ul id="key" aria-label="Key" hidden></ul>
+    <section id="told" hidden>
+      <h2>Agents</h2>
+      <ul id="agents"></ul>
+      <h2>Files</h2>
+      <table>
+        <thead><tr><th>File</th><th>Last use</th><th>Agent</th><th>Time</th><th>Marks</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p id="more" hidden></p>
+    </section>
+  </main>
+</body>
+</html>

@@ -29,6 +29,7 @@ from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
 from vigil.review.store import fail_if_running, fail_running
 from vigil.touches import store as touches
+from vigil.touches.view import Maps
 from vigil.web import (
     LiveStatus,
     WebState,
@@ -40,6 +41,7 @@ from vigil.web import (
     healthz,
     hub_pages,
     ingest,
+    maps,
     pages,
     review,
     start_pages,
@@ -62,6 +64,7 @@ ROUTERS: list[APIRouter] = [
     start_pages.router,
     healthz.router,
     fleet.router,
+    maps.router,
 ]
 
 FLEET_CHANGES_KEPT = 4096
@@ -138,6 +141,8 @@ def create_app(
             local_machine(config),
             emit=config.fleet.enabled,
         )
+    if not is_hub and config.fleet.keeps_touches:
+        web.maps = Maps(touches_path(), {harness.id: harness.capabilities.touches})
     hub_config = config.hub if not is_hub else None
     if hub_config is not None:
         web.pusher = HubPusher(hub_config, local_machine(config), transport=hub_transport)

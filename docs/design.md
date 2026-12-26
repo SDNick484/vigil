@@ -409,7 +409,17 @@ of any harness are searching, reading, and editing. Decision: ADR 0018.
   mark. It is not red, which still means that the owner is needed and nothing else.
 - A mark on a file that two runs touched says so, and nothing follows from it.
 - `Capabilities` says whether a harness reports lines, files only, or neither. A file whose lines
-  are not known is not drawn as if all of it were read.
+  are not known is not drawn as if all of it were read: it gets a dashed frame.
+- Reads are blue and edits magenta, in steps checked against both panels for color blindness. A
+  third hue could not be told apart from both, so a search is an outline in ink. The width of a mark
+  says the operation too.
+- Nothing runs while no page asks. An answer costs about 10 ms of CPU, and a list of a repository's
+  files is used for 3 seconds, or ten times what git took. The page follows the same change stream
+  as the live view, whose modules it shares (`feed.js` and `panel.js`), and reads at most once a
+  second.
+- A call that never got a result is shown while its run goes on, and for 10 minutes at most.
+- The API needs `observe` or `full`. `read` is what other programs and machines are given, and the
+  answer holds paths.
 
 ### Stack
 

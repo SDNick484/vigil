@@ -430,6 +430,12 @@ def runs_between(conn: sqlite3.Connection, start: datetime, end: datetime) -> li
     return sorted(found.values(), key=lambda run: (run.started_at, run.machine, run.run))
 
 
+def runs_named(conn: sqlite3.Connection, machine: str, runs: Sequence[str]) -> dict[str, RunRow]:
+    """Those of `runs` on `machine` that are stored, by their ids."""
+    wanted = json.dumps([(machine, run) for run in runs])
+    return {row["run"]: _run_row(row) for row in conn.execute(_RUNS_NAMED, (wanted,))}
+
+
 def live_states(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
     """The main runs of `harness` on `machine` whose last recorded state is not `idle`. A run with
     no state event is left out."""

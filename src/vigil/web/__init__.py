@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import cast
+from typing import TYPE_CHECKING, cast
 
 from fastapi import HTTPException, Request
 
@@ -37,6 +37,9 @@ from vigil.hub import HubStore
 from vigil.peers import PeerHub
 from vigil.push import HubPusher
 from vigil.review.runner import ReviewSlot
+
+if TYPE_CHECKING:
+    from vigil.touches.view import Maps  # a hub's routes must not load it (ADR 0018)
 
 LIVE_TTL = 5.0
 """How long (seconds) live-session status is reused before `claude agents --json` runs again."""
@@ -158,6 +161,9 @@ class WebState:
     """The collector and the sender while they run; None on a hub, and with fleet off."""
     audit: AuditLog | None = None
     """Records the control actions, with fleet on or off; None on a hub, which has none."""
+
+    maps: Maps | None = None
+    """Makes the maps of `/map`; None on a hub, and when touches are not kept."""
 
     def reload_config(self) -> None:
         """Re-read the config file (`vigil.paths.config_path`, where `vigil serve` reads it) after

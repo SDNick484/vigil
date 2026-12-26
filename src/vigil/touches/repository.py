@@ -13,11 +13,14 @@ from pathlib import Path
 from vigil.delegate import gitsafe
 from vigil.touches.layout import FileSize
 
+GitError = gitsafe.GitError
+"""What git could not do. Only this module may use `vigil.delegate`."""
 TIMEOUT = 20.0
 """Seconds that each git command may take."""
 UNKNOWN_SIZE = 1_000
 """The size in bytes of a file whose own is not known."""
 
+_AGENTS_TREE = re.compile(r"\A(?:\.claude/worktrees|\.worktrees)/[^/]+/(?=.)", re.DOTALL)
 _ABOUT = re.compile(r"(?:  [^\n]*\n)*")
 _SIZE = re.compile(r"^  size: ([0-9]{1,15})", re.MULTILINE)
 
@@ -91,15 +94,16 @@ def find_top(path: str) -> Path | None:
 
 
 def worktrees(top: Path) -> list[Path]:
-    """The top folders of every worktree of the repository that has one at `top`, that one first.
-    Raises `vigil.delegate.gitsafe.GitError`."""
-    others = gitsafe.worktrees(top, timeout=TIMEOUT)
-    return [top, *(other for other in others if other != top)]
+    """The top folders of every worktree of the repository that has one at `top`, the main one
+    first. Raises `vigil.delegate.gitsafe.GitError`."""
+    found = gitsafe.worktrees(top, timeout=TIMEOUT)
+    return found if top in found else [*found, top]  # git names a folder by its real path
 
 
 def in_repository(path: str, roots: Iterable[Path]) -> str | None:
     """The absolute `path` as the repository with these worktrees names it: from the top folder of
-    the innermost one it is in. None when it is in none."""
+    the innermost one it is in. None when it is in none. A worktree in a folder that agents make
+    them in (`_AGENTS_TREE`) counts after it is deleted too, when git no longer names it."""
     path = os.path.normpath(path)
     inside = [f"{root}/" for root in roots if path.startswith(f"{root}/")]
-    return path[len(max(inside, key=len)) :] if inside else None
+    return _AGENTS_TREE.sub("", path[len(max(inside, key=len)) :]) if inside else None

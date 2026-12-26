@@ -1,0 +1,74 @@
+/* The map page: what it adds to the live page's look (live.css). Color says the operation, and a
+   width goes with it. Red is not among them: it still says that a person is needed. */
+:root {
+  --read: #2f6fc0;
+  --edit: #b0308f;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --read: #4f96e8;
+    --edit: #d65fae;
+  }
+}
+
+.map #panel { flex: none; min-height: 0; }
+.map #asks { display: flex; flex-wrap: wrap; gap: 8px 20px; color: var(--quiet); }
+.map #asks select {
+  max-width: 100%;
+  padding: 4px 6px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  font: inherit;
+}
+.map #key svg { width: auto; }
+.map h2 { margin: 6px 0; font-size: 16px; font-weight: 400; }
+.map table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.map th, .map td {
+  padding: 5px 12px 5px 0;
+  border: 0;
+  border-top: 1px solid var(--seam);
+  text-align: left;
+  vertical-align: top;
+  font-weight: 400;
+}
+.map th { border: 0; color: var(--quiet); font-size: 12px; letter-spacing: 0; text-transform: none; }
+.map td:first-child { overflow-wrap: anywhere; }
+.map td:nth-child(4) { white-space: nowrap; }
+.map #agents { margin: 0 0 14px; padding: 0; list-style: none; font-size: 13px; }
+.map #agents li { display: flex; align-items: center; gap: 8px; padding: 3px 0; overflow-wrap: anywhere; }
+.map #agents svg { flex: none; width: 18px; height: 18px; }
+.map .past, .map #more { color: var(--quiet); }
+
+/* Drawing */
+.tile { fill: var(--panel); stroke: var(--seam); stroke-width: 1; }
+.tile.used { stroke: var(--ink); }
+.rule { stroke: var(--quiet); stroke-width: 1; }
+.map text.name { fill: var(--quiet); stroke: var(--panel); stroke-width: 3; paint-order: stroke; }
+.map text.name.used { fill: var(--ink); }
+.map text.pin { fill: var(--ink); stroke: var(--panel); stroke-width: 3; paint-order: stroke; }
+.map text.pin.failed { fill: var(--panel); stroke: none; }
+.block { fill: var(--ink); }
+.read { fill: var(--read); stroke: none; }
+.edit { fill: var(--edit); stroke: none; }
+.search { fill: none; stroke: var(--quiet); stroke-width: 1; }
+.guess { fill: none; stroke-width: 2; stroke-dasharray: 4 3; }
+.guess.read { stroke: var(--read); }
+.guess.edit { stroke: var(--edit); }
+.guess.search { stroke: var(--quiet); stroke-width: 1; }
+.hover { fill: transparent; }
+.map .lamp { stroke-width: 1.5; }
+.map text.letter { fill: var(--ink); }
+.map text.letter.lit { fill: var(--on-stop); }
+.stale { --read: var(--possession); --edit: var(--possession); }
+
+@media (max-width: 720px) {
+  .map table, .map tbody, .map tr, .map td { display: block; }
+  .map thead { position: absolute; clip-path: inset(50%); }
+  .map tr { padding: 6px 0; border-top: 1px solid var(--seam); }
+  .map td { padding: 0; border: 0; }
+  .map td + td { color: var(--quiet); }
+  .map td + td:not(:empty) { display: inline; }
+  .map td + td:not(:empty):not(:nth-child(2))::before { content: "\00a0\00b7\00a0"; }
+}

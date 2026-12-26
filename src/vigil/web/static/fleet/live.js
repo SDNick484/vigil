@@ -1,12 +1,10 @@
 // The live page: which agent runs are running, waiting, or idle, on which machine.
 //
 // The server lays the runs out (vigil.fleet.lanes). Part 1 reads its answer, part 2 draws it,
-// part 3 writes the same as text, and part 4 keeps it up to date. Text from the server reaches the
-// page only as textContent, and never as the name of a class, an element, or an attribute.
+// part 3 writes the same as text, and part 4 keeps it up to date.
 
-const MIN = 60_000;
-const SVG = "http://www.w3.org/2000/svg";
-const byId = (id) => document.getElementById(id);
+import { follow } from "./feed.js";
+import { MIN, aside, at, byId, clean, fit, lasted, path, px, svg, when } from "./panel.js";
 
 // ---- 1. Reading the lanes
 
@@ -17,22 +15,7 @@ const WAITING = {
 };
 const LIT = { running: "clear", stop: "stop", reply: "caution", unknown: "caution" };
 
-const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
-const dated = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-const at = (time) => clock.format(time);
-// With the date once the time alone could be taken for today's.
-const when = (time, now) => (now - time > 12 * 60 * MIN ? dated : clock).format(time);
 const keyOf = (machine, run) => JSON.stringify([machine, run]);
-
-// A name from a machine, without the characters that turn the direction of the text around them.
-const clean = (name) => String(name).replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "");
-// A name inside a sentence: its own direction, left or right, stays inside.
-const aside = (name) => `\u2068${name}\u2069`;
-
-function lasted(ms) {
-  if (ms < MIN) return `${Math.max(0, Math.floor(ms / 1000))} s`;
-  return ms < 90 * MIN ? `${Math.floor(ms / MIN)} min` : `${(ms / 60 / MIN).toFixed(1)} h`;
-}
 
 function readSegment(raw) {
   const waits = raw.state === "requires_action";
@@ -158,41 +141,6 @@ function headline(needed, counts, silent) {
 const needsYou = (data) => data.machines.some((machine) => !machine.silent && machine.lanes.some((lane) => lane.state.kind === "stop"));
 
 // ---- 2. Drawing
-
-const px = (value) => {
-  const number = Number(value);
-  return Number.isFinite(number) ? Math.round(number * 10) / 10 : 0;
-};
-// A path whose every number has been through px.
-const path = (parts, ...numbers) => String.raw({ raw: parts }, ...numbers.map(px));
-
-function svg(parent, name, attributes, text) {
-  const node = document.createElementNS(SVG, name);
-  for (const [key, value] of Object.entries(attributes)) {
-    node.setAttribute(key, typeof value === "number" ? px(value) : value);
-  }
-  if (text !== undefined) node.textContent = text;
-  parent.append(node);
-  return node;
-}
-
-// Text no wider than `width`, cut short when it must be. Returns the width it takes.
-function fit(parent, attributes, text, width) {
-  const node = svg(parent, "text", attributes, text);
-  if (node.getComputedTextLength() > width) {
-    const letters = [...text];
-    let few = 0;
-    let many = letters.length;
-    while (few < many) {
-      const half = Math.ceil((few + many) / 2);
-      node.textContent = `${letters.slice(0, half).join("").trimEnd()}\u2026`;
-      if (node.getComputedTextLength() > width) many = half - 1; else few = half;
-    }
-    node.textContent = few ? `${letters.slice(0, few).join("").trimEnd()}\u2026` : "";
-    svg(node, "title", {}, text);
-  }
-  return node.getComputedTextLength();
-}
 
 // The width of a line says the state, crossbars that a person is needed, dashes that it is a guess,
 // and dots that it is not known.
@@ -479,33 +427,6 @@ function write(data) {
 
 // ---- 4. Keeping it up to date
 
-const GAP = 250; // the least time between two reads of the lanes
-const IDLE = 30_000; // read them this often with no news, so that the time axis moves on
-const RETRY = 5_000;
-const OFF = 60_000;
-const POLL = 5_000;
-
-// The stream can fail without a word: a proxy may hold back all it sends, or all but its start.
-const MAX_ERRORS = 3;
-const OPEN_WITHIN = 10_000;
-const TOLD_WITHIN = 5_000;
-const STREAM_AGAIN = 5 * MIN;
-
-// Whether a read of the lanes found news that the stream has not told of.
-const isBehind = (told, found) => found > told;
-
-// Whether to give up on the stream and poll: it is closed for good, it keeps failing, it has been
-// `opening` for too long, or it is open and has been `behind` for too long. Both are times in
-// milliseconds, and null when it is not so.
-const givesUp = ({ closed, errors, opening, behind }) => closed || errors >= MAX_ERRORS
-  || (opening !== null && opening >= OPEN_WITHIN) || (behind !== null && behind >= TOLD_WITHIN);
-
-// Whether a page that polls should try the stream again, `since` milliseconds after it gave up.
-const triesAgain = (since) => since >= STREAM_AGAIN;
-
-// Where that try starts: one before the last news, so that a stream that works tells it at once.
-const tryFrom = (cursor) => Math.max(0, cursor - 1);
-
 let data = null;
 
 function tell(title, notice, state) {
@@ -533,143 +454,22 @@ function redraw() {
   try { draw(data); } catch (error) { notDrawn(error); }
 }
 
-// There are no lanes here. Everything stops but a read once a minute, which starts it again.
-function off() {
-  stopStream();
-  stopPolling();
-  data = null;
-  written = "";
-  byId("rows").replaceChildren();
-  show("The live view is off", "To turn it on, set enabled = true under [fleet] in vigil's config file (config.toml), then restart vigil.", "off");
-  due = Infinity;
-  loadIn(OFF);
-}
-
-// Reads the lanes and shows them. Returns how long to wait before the next time.
-async function load() {
-  let answer;
-  try {
-    answer = await fetch("/api/v1/lanes", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
-    if (answer.ok) data = read(await answer.json());
-  } catch (error) {
-    console.warn("vigil: could not read the lanes:", error);
-    answer = null;
-  }
-  if (answer?.ok) {
-    if (!source && !polls) listen(data.cursor);
-    compare();
-    show(summary(data), "", "live");
-    return IDLE;
-  }
-  if (answer?.status === 404) {
-    off();
-    return OFF;
-  }
-  const last = data ? ` This is what it last said, at ${at(data.now)}.` : "";
-  show(data ? byId("summary").textContent : "Live", answer?.status === 401
-    ? `You are signed out. Reload the page to sign in.${last}`
-    : `Cannot reach vigil.${last} Trying again every few seconds. If this goes on, reload the page.`, "stale");
-  return RETRY;
-}
-
-let timer = 0;
-let due = Infinity;
-let loading = false;
-let again = false;
-
-function loadIn(delay) {
-  if (performance.now() + delay >= due) return;
-  clearTimeout(timer);
-  due = performance.now() + delay;
-  timer = setTimeout(reload, delay);
-}
-
-async function reload() {
-  clearTimeout(timer);
-  due = Infinity;
-  if (loading) { again = true; return; }
-  loading = true;
-  again = false;
-  let next = RETRY;
-  try {
-    next = await load();
-  } catch (error) {
-    notDrawn(error);
-  } finally {
-    loading = false;
-    loadIn(again ? GAP : next);
-  }
-}
-
-let source = null;
-let stream = null; // of `source`: the last cursor it told, its errors, and since when it is opening or behind
-let polls = 0;
-let gaveUp = 0;
-
-function listen(after) {
-  source = new EventSource(`/api/v1/stream?after=${after}`);
-  stream = { told: after, errors: 0, opening: performance.now(), behind: null };
-  source.onopen = () => { stream.opening = null; compare(); };
-  source.onmessage = (event) => {
-    stream.told = Number(event.lastEventId);
-    stream.errors = 0;
-    compare();
-    stopPolling(); // It delivers, so nothing else is needed.
-    loadIn(GAP);
-  };
-  source.onerror = () => {
-    stream.errors += 1;
-    stream.opening ??= performance.now();
-    stream.behind = null;
-    watch();
-  };
-}
-
-// Notes since when the stream is behind, once it is open.
-function compare() {
-  if (!source || !data) return;
-  const behind = stream.opening === null && isBehind(stream.told, data.cursor);
-  stream.behind = behind ? stream.behind ?? performance.now() : null;
-}
-
-function watch() {
-  const now = performance.now();
-  const since = (time) => (time === null ? null : now - time);
-  if (source) {
-    const closed = source.readyState === EventSource.CLOSED;
-    if (!givesUp({ closed, errors: stream.errors, opening: since(stream.opening), behind: since(stream.behind) })) return;
-    stopStream();
-    gaveUp = now;
-    polls ||= setInterval(poll, POLL);
-  } else if (polls && data && triesAgain(now - gaveUp)) {
-    listen(tryFrom(data.cursor));
-  }
-}
-
-function stopStream() {
-  source?.close();
-  source = null;
-}
-
-function stopPolling() {
-  clearInterval(polls);
-  polls = 0;
-}
-
-// The stream does not reach this page, so ask for the cursor instead.
-async function poll() {
-  try {
-    const answer = await fetch("/api/v1/fleet/cursor", { cache: "no-store", signal: AbortSignal.timeout(POLL) });
-    if (answer.status === 404) off();
-    else if (answer.ok && (await answer.json()).cursor !== data?.cursor) loadIn(GAP);
-  } catch {
-    loadIn(GAP); // which says what is wrong
-  }
-}
-
 drawKey();
-reload();
-setInterval(watch, 1_000);
+follow({
+  url: () => "/api/v1/lanes",
+  take: (raw) => { data = read(raw); },
+  cursor: () => data?.cursor ?? null,
+  live: () => show(summary(data), "", "live"),
+  stale: (say) => show(data ? byId("summary").textContent : "Live",
+    say(data ? ` This is what it last said, at ${at(data.now)}.` : ""), "stale"),
+  off: () => {
+    data = null;
+    written = "";
+    byId("rows").replaceChildren();
+    show("The live view is off", "To turn it on, set enabled = true under [fleet] in vigil's config file (config.toml), then restart vigil.", "off");
+  },
+  broken: notDrawn,
+});
 let width = 0;
 new ResizeObserver(() => {
   if (width === window.innerWidth) return;
@@ -677,4 +477,3 @@ new ResizeObserver(() => {
   redraw();
 }).observe(document.body);
 document.fonts.load('14px "B612"').then(redraw);
-document.addEventListener("visibilitychange", () => { if (!document.hidden) loadIn(0); });

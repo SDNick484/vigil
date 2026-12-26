@@ -51,7 +51,7 @@ Every admitted request has a `Grant`: local requests, the cookie and the public 
 table, whether the grant covers the method and path (403 naming the scope needed otherwise;
 `/healthz`, as above, needs none):
 
-- `read`: GET and HEAD on `/api/v1/*` only.
+- `read`: GET and HEAD on `/api/v1/*` only, but for `/api/v1/map`.
 - `observe`: GET and HEAD on everything but ingest: the pages, the API, and the stream. Any other
   method is refused before the path is looked at, so no route can be open to it by mistake.
 - `push`: `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and
@@ -109,6 +109,9 @@ GRANT_KEY = "vigil.grant"
 """Where the guard records, in the ASGI scope, the `Grant` a request was let in with."""
 
 API_PREFIX = "/api/v1/"
+
+MAP_PATH = "/api/v1/map"
+"""Under `API_PREFIX`, but it holds file paths, so `read` does not cover it (`vigil.web.maps`)."""
 
 INGEST_PREFIX = "/ingest/"
 
@@ -417,7 +420,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
       `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` with a `push` grant bound
       to `name`; `full` does not cover it either.
     - `full` covers everything else.
-    - `read` covers GET and HEAD under `/api/v1/` only.
+    - `read` covers GET and HEAD under `/api/v1/` only, and not `/api/v1/map`, which has paths.
     - `push` covers nothing else.
     - GET and HEAD on `/healthz` need no grant, so any covers them.
     """
@@ -436,7 +439,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
         return _needs(f"push for {name}" if name else "push")
     if grant.scope in ("full", "observe") or (method in SAFE_METHODS and path == HEALTH_PATH):
         return None
-    api_read = method in SAFE_METHODS and path.startswith(API_PREFIX)
+    api_read = method in SAFE_METHODS and path.startswith(API_PREFIX) and path != MAP_PATH
     if grant.scope == "read" and api_read:
         return None
     if grant.scope == "push" and api_read:
