@@ -103,6 +103,15 @@ def is_ident(value: object) -> bool:
     return _IDENT.accepts(value)
 
 
+def is_use(value: object) -> bool:
+    """Whether a hub takes `value` as a use. It refuses a message for one that is wrong."""
+    try:
+        _use(value)
+    except MapError:
+        return False
+    return True
+
+
 def _is_count(value: object, lowest: int, highest: int = _MAX_NUMBER) -> bool:
     return type(value) is int and lowest <= value <= highest
 

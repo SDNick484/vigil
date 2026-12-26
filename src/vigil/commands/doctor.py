@@ -426,6 +426,36 @@ _UNSENT_MAX = timedelta(days=14)
 """The age from which events the hub has not taken are reported."""
 
 
+def _hub_maps(config: Config) -> list[Check]:
+    """The repositories whose map goes to the hub; nothing without any."""
+    if config.mode == "hub" or config.hub is None or not config.hub.maps:
+        return []
+    folders = config.hub.maps
+    named = ", ".join(map(str, folders))
+    if not config.fleet.keeps_touches:
+        return [
+            Check(
+                "hub_maps",
+                "warning",
+                f"the map of {named} is not sent to the hub: vigil does not keep which files "
+                "agents use",
+                "Set `enabled = true` under [fleet], and no `touches = false` there.",
+            )
+        ]
+    wrong = [str(folder) for folder in folders if not os.path.lexists(folder / ".git")]
+    if wrong:
+        return [
+            Check(
+                "hub_maps",
+                "warning",
+                f"not the top folder of a git repository, so no map of it is sent: "
+                f"{', '.join(wrong)}",
+                "Correct `maps` under [hub]: each entry is the top folder of one repository.",
+            )
+        ]
+    return [Check("hub_maps", "ok", f"the hub gets the map, with file names, of: {named}")]
+
+
 def _fleet(config: Config, now: datetime) -> list[Check]:
     """The fleet store, when there is one: its size, what each machine has stored on a hub, and
     what this one has not sent. It is opened for reading only."""
@@ -534,6 +564,7 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     checks.append(_port(settings.port) if config is not None else _not_checked("port"))
     checks += _startup(config_home())
     checks += _fleet(settings, datetime.now(UTC)) if config is not None else []
+    checks += _hub_maps(settings) if config is not None else []
     return checks
 
 

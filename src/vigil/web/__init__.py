@@ -40,7 +40,9 @@ from vigil.push import HubPusher
 from vigil.review.runner import ReviewSlot
 
 if TYPE_CHECKING:
-    from vigil.touches.view import Maps  # a hub's routes must not load it (ADR 0018)
+    # A hub's routes must not load these (ADR 0018).
+    from vigil.touches.share import MapSender
+    from vigil.touches.view import Maps
 
 LIVE_TTL = 5.0
 """How long (seconds) live-session status is reused before `claude agents --json` runs again."""
@@ -165,6 +167,9 @@ class WebState:
 
     maps: Maps | None = None
     """Makes the maps of `/map`; None on a hub, and when touches are not kept."""
+
+    map_sender: MapSender | None = None
+    """Sends the map of the repositories in `hub.maps`; None when there are none."""
 
     hub_maps: HubMaps | None = None
     """The map data that machines sent; set only in hub mode."""

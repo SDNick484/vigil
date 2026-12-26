@@ -140,11 +140,11 @@ class Lister:
                 tops[top] = None
         return list(tops)
 
-    def lines(self, use: Use, repo: Repo) -> int | None:
-        """How many lines the file of `use` has now, where it was used, or in the main worktree when
-        that one is gone."""
-        found = None if use.where is None else self.count(use.where)
-        return self.count(f"{repo.main}/{use.path}") if found is None else found
+    def lines(self, where: str, path: str, repo: Repo) -> int | None:
+        """How many lines the file used at the absolute path `where`, which is `path` in `repo`, has
+        now. When its worktree is gone, it is the main one's."""
+        found = self.count(where)
+        return self.count(f"{repo.main}/{path}") if found is None else found
 
     def _list(self, top: Path) -> repository.Repository | None:
         known = self._lists.get(top)
@@ -258,7 +258,8 @@ class Maps:
         files, changed = listed or (None, set[str]())
 
         def total(use: Use) -> int | None:
-            return self._lister.lines(use, chosen)
+            assert use.where is not None  # `uses` gives it
+            return self._lister.lines(use.where, use.path, chosen)
 
         return (
             answer

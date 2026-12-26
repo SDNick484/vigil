@@ -110,14 +110,30 @@ class UsageOut(BaseModel):
     catalog_available: bool
 
 
+class MapNotSharedOut(BaseModel):
+    name: str
+    reason: str
+
+
+class MapsOut(BaseModel):
+    """Which of the repositories in `hub.maps` the hub has the map of, by their folders' names, why
+    it does not have the others, and why the last message failed (null when it did not)."""
+
+    shared: list[str]
+    not_shared: list[MapNotSharedOut]
+    last_error: str | None
+
+
 class HubPushOut(BaseModel):
     """How pushing to the hub in `[hub]` goes: `last_push_at` when it last accepted a snapshot
     (null when it has not since the service started), `last_error` why the last request failed
-    (null when it worked)."""
+    (null when it worked), and `maps` how sharing the map goes (null when `hub.maps` lists
+    nothing)."""
 
     url: str
     last_push_at: str | None
     last_error: str | None
+    maps: MapsOut | None = None
 
 
 class FleetOut(BaseModel):
@@ -751,4 +767,5 @@ def _push_status(web: WebState) -> dict[str, object] | None:
         "url": status.url,
         "last_push_at": to_db(status.last_push_at),
         "last_error": status.last_error,
+        "maps": None if web.map_sender is None else web.map_sender.status(),
     }

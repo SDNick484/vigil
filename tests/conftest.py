@@ -489,6 +489,8 @@ class FakeHub(httpx.MockTransport):
         if answer is None:
             if request.url.path.endswith("/heartbeat"):
                 return httpx.Response(200, json={"ok": True})
+            if request.url.path.endswith("/map"):
+                return httpx.Response(200, json={"ok": True, "base": "0" * 16})
             return httpx.Response(200, json={"ok": True, "received_at": "2026-11-25T18:04:06Z"})
         if isinstance(answer, int):
             return httpx.Response(answer, json={"ok": False, "need_snapshot": answer == 409})
