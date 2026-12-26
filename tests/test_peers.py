@@ -184,6 +184,7 @@ def machines(vigil_env: VigilEnv, tmp_path: Path) -> Iterator[Machines]:
         home_b / "projects" / HANDMADE_PROJECT_DIR,
         ignore=SKIP_REMOTE_FIXTURE,
     )
+    (home_b / "sessions").mkdir()  # Claude Code's registry: nothing runs
     index_b = tmp_path / "peer_b" / "index.db"
     cwd_b = tmp_path / "peer_b_work"
     cwd_b.mkdir()

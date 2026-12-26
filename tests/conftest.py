@@ -761,3 +761,18 @@ def nobodys_home(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         for name in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
             patched.delenv(name, raising=False)
         yield home
+
+
+# Antigravity CLI.
+from tests.antigravity import AgyHome, install_antigravity_fixtures  # noqa: E402
+
+__all__ = ["install_antigravity_fixtures"]
+
+
+@pytest.fixture
+def agy(tmp_path: Path) -> Iterator[AgyHome]:
+    """A home folder of Antigravity CLI. After the test it holds what the test put there, unchanged,
+    and nothing else: vigil wrote nothing in it."""
+    home = AgyHome(tmp_path / "antigravity-cli")
+    yield home
+    home.check()

@@ -342,30 +342,32 @@ def collect_files(
     return CollectStats(files_read, events_new, drift, versioned, partial)
 
 
-def _newest(paths: Iterable[Path]) -> Path | None:
-    """The file most recently modified of `paths`, or None when none of them is a file. Entering a
-    worktree can leave a session's transcript in two project folders: this one is in use."""
+def _newest(places: Iterable[tuple[Path, Path]]) -> Path | None:
+    """Of `places`, each a folder and a transcript in it, the folder whose file was modified last,
+    or None when none of them is a file. Entering a worktree can leave a session's transcript in two
+    project folders: this one is in use."""
     found: list[tuple[int, Path]] = []
-    for path in paths:
+    for folder, path in places:
         try:
             status = path.stat()
         except OSError:
             continue
         if stat.S_ISREG(status.st_mode):
-            found.append((status.st_mtime_ns, path))
+            found.append((status.st_mtime_ns, folder))
     return max(found)[1] if found else None
 
 
-def session_folders(sources: Iterable[Source]) -> dict[str, Path]:
-    """The project folder of each session whose main transcript is in `sources`."""
-    paths: dict[str, list[Path]] = {}
+def session_folders(harness: Harness, sources: Iterable[Source]) -> dict[str, Path]:
+    """The folder (`Harness.folders`) of each session whose main transcript is in `sources`."""
+    places: dict[str, list[tuple[Path, Path]]] = {}
     for source in sources:
         if source.kind == "main":
-            paths.setdefault(source.session, []).append(source.path)
+            place = (harness.folder_of(source), source.path)
+            places.setdefault(source.session, []).append(place)
     # Nearly every session has one, which needs no `stat`.
     return {
-        session: (found[0] if len(found) == 1 else _newest(found) or found[0]).parent
-        for session, found in paths.items()
+        session: found[0][0] if len(found) == 1 else _newest(found) or found[0][0]
+        for session, found in places.items()
     }
 
 
@@ -392,8 +394,7 @@ def live_sources(
 
 def _find_folder(harness: Harness, folders: Sequence[Path], session: str) -> Path | None:
     """The one of `folders` that holds the main transcript of `session`: one `stat` for each."""
-    path = _newest(harness.transcript(folder, session) for folder in folders)
-    return None if path is None else path.parent
+    return _newest((folder, harness.transcript(folder, session)) for folder in folders)
 
 
 def _recorded(row: RunRow) -> LiveRun:
@@ -822,7 +823,7 @@ class _Passes:
         project folders cannot be listed: `Harness.sources` finds nothing then, which is not the
         same as no files."""
         sources = self.harness.sources()
-        return _Listing(sources, session_folders(sources), self.harness.folders())
+        return _Listing(sources, session_folders(self.harness, sources), self.harness.folders())
 
     def start_sweep(self, listing: _Listing) -> None:
         """Take what `list_sources` returned as the sweep to do."""

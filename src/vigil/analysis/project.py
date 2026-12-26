@@ -36,6 +36,7 @@ from typing import Any
 from vigil.analysis.cache import load_report
 from vigil.analysis.records import FORMAT, iso
 from vigil.analysis.report import TOKENS, TRANSCRIPT_UNREADABLE
+from vigil.harness import CLAUDE_CODE
 from vigil.index.queries import SessionRow, list_sessions
 
 MAX_SESSIONS = 200
@@ -109,11 +110,12 @@ def project_report(
     conn: sqlite3.Connection, project_key: str, since: datetime, until: datetime | None = None
 ) -> dict[str, Any] | None:
     """The report of the project `project_key` over `[since, until]` (see the module docstring),
-    or None when the index holds no session of that project. Reads the newest `MAX_SESSIONS`
-    indexed sessions of the project, archived ones included, whose activity span overlaps the
-    window; a session whose transcript cannot be read is listed in `omitted`."""
+    or None when the index holds no Claude Code session of that project. Reads the
+    newest `MAX_SESSIONS` such sessions of the project, archived ones included, whose activity span
+    overlaps the window; a session whose transcript cannot be read is listed in `omitted`."""
     found = conn.execute(
-        "SELECT count(*), max(project_label) FROM sessions WHERE project_key = ?", (project_key,)
+        "SELECT count(*), max(project_label) FROM sessions WHERE project_key = ? AND harness = ?",
+        (project_key, CLAUDE_CODE),
     ).fetchone()
     if not found[0]:
         return None
@@ -129,7 +131,7 @@ def project_report(
             collapse_chains=False,
             limit=_ALL_ROWS,
         )
-        if _begins_by(row, until)
+        if row.harness == CLAUDE_CODE and _begins_by(row, until)
     ]
     truncated = len(rows) > MAX_SESSIONS
     rows = sorted(rows[:MAX_SESSIONS], key=_order)

@@ -257,7 +257,7 @@ def test_drift_is_counted(fleet_db: sqlite3.Connection, claude_home: Path) -> No
 
 def test_live_sources_cover_known_sessions_and_name_unknown_ones(claude_home: Path) -> None:
     install_fixture_transcripts(claude_home)
-    folders = session_folders(discover(claude_home))
+    folders = session_folders(claude(claude_home), discover(claude_home))
     sources, missing = live_sources(
         claude(claude_home), folders, [SUBAGENT_SESSION, "not-seen-yet"]
     )
@@ -1231,7 +1231,7 @@ def test_of_two_transcripts_of_a_session_the_newer_is_live(
     path.unlink()
     write_registry(claude_home, SESSION)
     expected = path.parent.with_name(active)
-    assert session_folders(discover(claude_home)) == {SESSION: expected}
+    assert session_folders(claude(claude_home), discover(claude_home)) == {SESSION: expected}
     stepped.until(2)
     assert stepped.passes.folders == {SESSION: expected}  # by a lookup
     stepped.passes.start_sweep(stepped.passes.list_sources())

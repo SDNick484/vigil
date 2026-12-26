@@ -19,11 +19,13 @@ from vigil.config import Config
 from vigil.fleet import service as fleet_service
 from vigil.fleet.audit import AuditError, AuditLog
 from vigil.fleet.store import open_store
-from vigil.harness.adapters import claude_code
+from vigil.harness.adapters import claude_code, others
+from vigil.harness.here import until_here
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
 from vigil.maps import store as hub_maps
+from vigil.mounts import WatchMode
 from vigil.paths import data_dir, fleet_path, index_path, maps_path, touches_path
 from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
@@ -118,6 +120,10 @@ def create_app(
     setting says. Which files the sessions used is kept apart from the events, for a day
     (`vigil.touches`); without `config.fleet.keeps_touches`, that store is deleted.
 
+    Another harness than Claude Code (`vigil.harness.adapters.others`) is only observed: its
+    sessions are indexed, and its events collected with `config.fleet.enabled`, from the time this
+    machine has it. Until then one `stat` a minute looks for it.
+
     Every control action is recorded in the audit log (`vigil.fleet.audit`), which is in the fleet
     store too: with fleet off, the first such action creates it. A hub has no such action.
     """
@@ -138,6 +144,8 @@ def create_app(
         web.hub_maps = hub_maps.HubMaps(maps_path(), [one.name for one in config.machines])
     if is_hub or config.fleet.enabled:
         web.fleet = functools.partial(open_store, fleet_path())
+    observed = [] if is_hub else others(config)
+    web.no_waiting = tuple(one.id for one in observed if one.capabilities.waiting != "yes")
     if not is_hub:
         web.audit = AuditLog(
             functools.partial(open_store, fleet_path()),
@@ -166,6 +174,25 @@ def create_app(
     def files_changed(paths: list[Path]) -> None:
         if fleet_changes is not None:
             fleet_changes.extend(paths)
+
+    async def observe(other: fleet_service.Observed) -> None:
+        """Index the sessions of another harness, once this machine has it. It is polled whatever
+        its folder is on: its files are few, and what it keeps open says which to look at."""
+
+        def other_scanned(stats: ScanStats) -> None:
+            if changed is not None:
+                changed.set()
+            if stats.everything:
+                other.scanned.set()
+
+        await until_here(other.harness)
+        await watcher.run(
+            factory,
+            other.harness,
+            on_scan=other_scanned,
+            on_change=other.changes.extend,
+            mode=WatchMode(True, f"{other.harness.id} is polled"),
+        )
 
     def snapshot_now() -> dict[str, Any]:
         conn = factory()
@@ -196,6 +223,11 @@ def create_app(
         finally:
             conn.close()
         task: asyncio.Task[None] | None = None
+        observing: list[asyncio.Task[None]] = []
+        sources = [
+            fleet_service.Observed(one, asyncio.Event(), deque(maxlen=FLEET_CHANGES_KEPT))
+            for one in observed
+        ]
         if start_watcher:
             task = asyncio.create_task(
                 watcher.run(
@@ -207,6 +239,10 @@ def create_app(
                 ),
                 name="vigil-watcher",
             )
+            observing = [
+                asyncio.create_task(observe(one), name=f"vigil-{one.harness.id}-watcher")
+                for one in sources
+            ]
         pushing: asyncio.Task[None] | None = None
         if web.pusher is not None and hub_config is not None:
             changed = asyncio.Event()
@@ -229,6 +265,7 @@ def create_app(
                 web.pusher,
                 fleet_changes,
                 touches.Keeper(touches_path()) if config.fleet.keeps_touches else None,
+                sources,
             )
         # In the background: nothing waits for a store that somebody else holds.
         keep_or_discard = touches.run if config.fleet.keeps_touches else touches.discard
@@ -247,6 +284,7 @@ def create_app(
                 with contextlib.suppress(asyncio.CancelledError):
                     await pushing
                 changed = None
+            await fleet_service.end(*observing)
             if task is not None:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

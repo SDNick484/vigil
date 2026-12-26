@@ -25,8 +25,13 @@ All notable changes to this project are recorded here, in the style of
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
 - The map is drawn by `vigil.maps` from plain data, and `vigil.touches` only gathers it, so that a hub can draw one too. No answer changes. Decision: ADR 0019 (#158).
 - A hub takes map data, `POST /ingest/{name}/map`, with the machine's `push` credential. It keeps it in a file of its own, `maps.db`, for 24 hours and out of the deploy snapshots, and refuses a message that holds anything but relative paths, sizes, line numbers, times, and ids. No machine sends any yet (#158).
+- Antigravity CLI is a second harness, which vigil only observes: its sessions are in the list and on the live page, with subagents, tool calls, and tokens, and are open while a process holds their lock. It cannot say that a session waits for you, and the page says so. `harness.antigravity.home` sets its folder (#119).
+- `harness.antigravity.read_summaries` (off by default) lets vigil say that an Antigravity session waits for you, from one flag in a copy, in memory, of a database that also holds message text; the file itself is never opened as a database (#119).
+- `scripts/make_antigravity_fixture.py` turns Antigravity conversations into fixtures with no content (#119).
 
 ### Changed
+- Resume and Restart with Remote Control, from the web, a peer, and `vigil resume`, no longer treat a session that could not be listed as not running: they ask Claude Code's session registry, and when that cannot tell either, they start nothing until you choose to go on (#138).
+- Analysis refuses a session of another harness than Claude Code (409 from the API), and `vigil analyze --last`, project reports, and the usage page count Claude Code's sessions only (#119).
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
 - The index can hold sessions of more than one harness: it is rebuilt on first start (migration 0009), every row is kept, and what you typed (labels, notes, pins, and archived marks) is also kept as it was in the table `session_meta_before_0009`. Restart `vigil serve` after the upgrade; an older vigil cannot write to the new index (#110).
 - Sessions in the JSON API, in `--json` output, and in what a machine pushes have a `harness` (`claude-code` when a machine does not send it). Resume, restart, and review refuse a session of another harness, and pages name the harness only when there is more than one (#110).
@@ -46,6 +51,11 @@ All notable changes to this project are recorded here, in the style of
 - Opening a database reads the bundled migration files once in a process, not at every open: the live view opens its store twice a second.
 - A change to one transcript no longer causes work over the whole Claude home. Where change notifications arrive, the index scans the transcript that changed and nothing for an agent's file, where it scanned every transcript for each. The live view reads the files that changed, and sweeps everything only after a scan of everything, where it swept once in 30 seconds while any session wrote.
 - The live view's collector opens its store once and keeps the connection, not one open at every pass: where the data folder is on a Windows drive under WSL2, an open cost 6 ms of CPU, twice a second, and each pass read its pages again. A pass that fails, or a store that was deleted or replaced, still leads to a new open at the next pass.
+- The live view no longer reads the events of every run that never ended to find the sessions that did: a run records that it was listed as running, so a pass costs the same however many such runs collect (fleet migration 0005).
+- The events of a run that never got an end expire too: once its whole session has been quiet for as long as events are kept, and Claude Code does not list it as running, the run gets a summary that ends at its newest event, marked `guessed` there and in `GET /api/v1/lanes`. A hub goes by the age of the events alone. The live page draws such runs as before (fleet migration 0006, #139).
+
+### Fixed
+- CI's rehearsal of a release no longer fails now and then with `fatal: hardlink different from source`: a push left git's maintenance running in the repository that the next step cloned.
 
 ## [0.2.0] - 2026-12-21
 

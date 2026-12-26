@@ -8,13 +8,14 @@ import functools
 import logging
 import sqlite3
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from vigil.fleet import collector, outbox, retention
 from vigil.fleet.feed import FleetFeed
 from vigil.harness import Harness
+from vigil.harness.here import until_here
 from vigil.push import HubPusher
 
 log = logging.getLogger(__name__)
@@ -22,6 +23,15 @@ log = logging.getLogger(__name__)
 COLLECTOR = "vigil-fleet-collector"
 OUTBOX = "vigil-fleet-outbox"
 RETENTION = "vigil-fleet-retention"
+
+
+@dataclass(frozen=True, slots=True)
+class Observed:
+    """A harness besides Claude Code, and what its watcher tells its collector (`start`)."""
+
+    harness: Harness
+    scanned: asyncio.Event
+    changes: deque[Path]
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,12 +43,16 @@ class FleetTasks:
     sending: asyncio.Task[None] | None = None
     """None on a machine that pushes to no hub, as is `sender`."""
     sender: outbox.EventSender | None = None
+    observing: tuple[asyncio.Task[None], ...] = ()
+    """The collector of each other harness. It waits while this machine does not have it."""
 
     def status(self) -> dict[str, object]:
         """What `GET /api/v1/health` says of them. Safe to call from any thread."""
         sending, sender = self.sending, self.sender
         return {
-            "collector_running": not self.collecting.done(),
+            "collector_running": not any(
+                task.done() for task in (self.collecting, *self.observing)
+            ),
             "sender_running": None if sending is None else not sending.done(),
             "last_error": None if sender is None else sender.last_error,
             "dropped_total": 0 if sender is None else sender.dropped_total,
@@ -67,12 +81,14 @@ def start(
     pusher: HubPusher | None,
     changes: deque[Path] | None = None,
     touches: collector.TouchKeeper | None = None,
+    others: Sequence[Observed] = (),
 ) -> FleetTasks:
     """Start the collector for `machine`, retention, and the outbox when there is a `pusher` to
     send with. `scanned` is set by the caller after each scan of every transcript, and `changes`
     gets the files it sees change in between. `touches` keeps the files that tool calls used, when
-    they are kept: neither the feed nor the outbox gets them. The store is first opened by the
-    tasks, in their threads, so nothing here waits for it. Call `stop` with the result."""
+    they are kept: neither the feed nor the outbox gets them. Each of `others` gets a collector of
+    its own once this machine has it. The store is first opened by the tasks, in their threads, so
+    nothing here waits for it. Call `stop` with the result."""
 
     collecting = _begin(
         COLLECTOR,
@@ -87,15 +103,32 @@ def start(
             touches=touches,
         ),
     )
+
+    async def observe(other: Observed) -> None:
+        await until_here(other.harness)
+        await collector.run(
+            store, other.harness, machine, feed, other.scanned, changes=other.changes
+        )
+
+    observing = tuple(
+        _begin(f"vigil-{other.harness.id}-collector", functools.partial(observe, other))
+        for other in others
+    )
     retaining = _begin(
         RETENTION,
-        functools.partial(retention.run, store, retention.COLLECTOR, sends=pusher is not None),
+        functools.partial(
+            retention.run,
+            store,
+            retention.COLLECTOR,
+            sends=pusher is not None,
+            harnesses=(harness, *(other.harness for other in others)),
+        ),
     )
     if pusher is None:
-        return FleetTasks(collecting, retaining)
+        return FleetTasks(collecting, retaining, observing=observing)
     sender = outbox.EventSender(pusher)
     sending = _begin(OUTBOX, functools.partial(outbox.run_outbox, sender, store, feed))
-    return FleetTasks(collecting, retaining, sending, sender)
+    return FleetTasks(collecting, retaining, sending, sender, observing)
 
 
 def start_hub(store: Callable[[], sqlite3.Connection], path: Path) -> asyncio.Task[None]:
@@ -119,4 +152,4 @@ async def stop(feed: FleetFeed, tasks: FleetTasks) -> None:
     """End the streams that wait on `feed`, then the `tasks`. Each finishes the pass or the step it
     is in, so that no connection is left open."""
     feed.close()
-    await end(tasks.collecting, tasks.sending, tasks.retaining)
+    await end(tasks.collecting, *tasks.observing, tasks.sending, tasks.retaining)
