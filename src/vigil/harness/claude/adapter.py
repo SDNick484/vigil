@@ -19,6 +19,7 @@ from vigil.harness import (
     SessionFacts,
     Source,
     VersionRange,
+    records,
 )
 from vigil.harness.claude import cli, events, live, transcript
 
@@ -65,6 +66,9 @@ class ClaudeCode:
     def transcript(self, folder: Path, session: str) -> Path:
         return folder / f"{session}.jsonl"
 
+    def folder_of(self, source: Source) -> Path:
+        return source.path.parent
+
     def transcripts(self) -> list[Path]:
         return sorted(self.root().glob("*/*.jsonl"))
 
@@ -103,7 +107,7 @@ class ClaudeCode:
         )
 
     def read_mark(self, source: Source, offset: int) -> int:
-        return events.read_mark(source.path, offset)
+        return records.read_mark(source.path, offset)
 
     def is_finished(self, source: Source) -> bool:
         return events.is_finished(source)

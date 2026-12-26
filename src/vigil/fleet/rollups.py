@@ -3,7 +3,9 @@ outcome of its hand-off, and its seconds per state. It stays when the run's even
 (`vigil.fleet.retention`).
 
 `vigil.fleet.store.append` writes a rollup when a run ends, and again whenever an ended run gets
-another event. A run that is reopened keeps the one it has until it ends again.
+another event. A run that is reopened keeps the one it has until it ends again. A run that never got
+an end is given one by retention once it was quiet for long enough, which ends at its newest event
+and is marked `guessed`. The next one replaces it, guessed or not.
 
 Before events are deleted, `fold` moves the run's `folded_to` past them and keeps what they add to
 the totals in `folded`. From then on an event from before `folded_to` counts as already counted,
@@ -52,6 +54,8 @@ class Rollup:
     """Seconds per state."""
     folded_to: datetime
     """The run's detail is complete from here on, and not before."""
+    guessed: bool = False
+    """Whether `ended_at` is only the time of the newest event of a run that never got an end."""
 
 
 @dataclass(slots=True)
@@ -104,10 +108,14 @@ def _spans(
 
 
 def _measure(
-    conn: sqlite3.Connection, run: sqlite3.Row, since: datetime | None, until: datetime | None
+    conn: sqlite3.Connection,
+    run: sqlite3.Row,
+    end: str,
+    since: datetime | None,
+    until: datetime | None,
 ) -> _Measured:
-    """What the stored events of an ended `run` (its row in `runs`) say: the totals of the time
-    from `since` up to and without `until`, and the model and hand-off of the whole run."""
+    """What the stored events of a `run` (its row in `runs`) that ended at `end` say: the totals of
+    the time from `since` up to and without `until`, and the model and hand-off of the whole run."""
     found = _Measured(_Totals(), model=run["model"])
     totals = found.totals
     spans: list[tuple[datetime, datetime, str]] = []
@@ -141,7 +149,7 @@ def _measure(
         elif name == "usage.recorded":
             for key, column in _TOKENS.items():
                 totals.tokens[column] += attrs.get(key, 0)
-    spans += _spans(changes, begin, datetime.fromisoformat(run["ended_at"]), reopened=reopened)
+    spans += _spans(changes, begin, datetime.fromisoformat(end), reopened=reopened)
     for first, last, state in spans:
         first = first if since is None else max(first, since)
         last = last if until is None else min(last, until)
@@ -154,47 +162,50 @@ def _measure(
 def _rows(
     conn: sqlite3.Connection, machine: str, run: str
 ) -> tuple[sqlite3.Row | None, sqlite3.Row | None]:
-    """The run's row in `runs`, None unless it has ended, and its rollup."""
+    """The run's row in `runs`, and its rollup."""
     key = (machine, run)
     return (
-        conn.execute(
-            "SELECT * FROM runs WHERE machine = ? AND run = ? AND ended_at IS NOT NULL", key
-        ).fetchone(),
+        conn.execute("SELECT * FROM runs WHERE machine = ? AND run = ?", key).fetchone(),
         conn.execute("SELECT * FROM rollups WHERE machine = ? AND run = ?", key).fetchone(),
     )
 
 
-def refresh(conn: sqlite3.Connection, machine: str, run: str) -> None:
-    """Write the rollup of `run`, or write it again, from its events and from what was folded. Does
-    nothing while the run has not ended. The caller commits."""
+def refresh(conn: sqlite3.Connection, machine: str, run: str, *, guess: bool = False) -> None:
+    """Write the rollup of `run`, or write it again, from its events and from what was folded. While
+    the run has not ended it does nothing, or, with `guess`, takes the newest event for the end:
+    only retention knows when it may. The caller commits."""
     row, old = _rows(conn, machine, run)
-    if row is None:
+    if row is None or (row["ended_at"] is None and not guess):
         return
+    guessed = row["ended_at"] is None
+    end = row["last_event_at"] if guessed else row["ended_at"]
     folded_to = None if old is None else from_db(old["folded_to"])
-    found = _measure(conn, row, folded_to, None)
+    found = _measure(conn, row, end, folded_to, None)
     totals = _Totals.load(None if old is None else old["folded"]).plus(found.totals)
     model = found.model or (None if old is None else old["model"])
     conn.execute(
         "INSERT INTO rollups (machine, run, harness, model, started_at, ended_at, tools, "
-        "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, handoff, states) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (machine, run) DO UPDATE SET "
+        "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, handoff, states, "
+        "guessed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT (machine, run) DO UPDATE SET "
         "harness = excluded.harness, model = excluded.model, started_at = excluded.started_at, "
         "ended_at = excluded.ended_at, tools = excluded.tools, "
         "input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, "
         "cache_read_tokens = excluded.cache_read_tokens, "
         "cache_write_tokens = excluded.cache_write_tokens, handoff = excluded.handoff, "
-        "states = excluded.states",
+        "states = excluded.states, guessed = excluded.guessed",
         (
             machine,
             run,
             row["harness"],
             model,
             row["started_at"],
-            row["ended_at"],
+            end,
             json.dumps(totals.tools),
             *(min(totals.tokens[column], _MAX_INTEGER) for column in _TOKENS.values()),
             found.handoff,
             json.dumps(totals.states),
+            guessed,
         ),
     )
 
@@ -202,18 +213,24 @@ def refresh(conn: sqlite3.Connection, machine: str, run: str) -> None:
 def fold(conn: sqlite3.Connection, machine: str, run: str, cutoff: datetime) -> datetime | None:
     """Make the rollup of `run` independent of its events from before `cutoff`, and return the time
     up to which it now is: that of its end, when the whole run is older. None, with nothing
-    changed, unless the run has ended and its rollup is that of its last end. The caller holds the
-    write lock from before this until it commits."""
+    changed, unless the rollup is that of the run's last end, or of a guess that still holds: no
+    event is newer. The caller holds the write lock from before this until it commits."""
     row, old = _rows(conn, machine, run)
-    if row is None or old is None or old["ended_at"] != row["ended_at"]:
+    if row is None or old is None:
         return None
-    ended = datetime.fromisoformat(row["ended_at"])
-    # The end itself is folded too: what reopens a run is always later than its end.
-    until = min(cutoff, ended + timedelta(microseconds=1))
+    guessed = row["ended_at"] is None and bool(old["guessed"])
+    if old["ended_at"] != (row["last_event_at"] if guessed else row["ended_at"]):
+        return None
+    ended = datetime.fromisoformat(old["ended_at"])
+    # The end itself is folded too: what reopens a run is always later than its end. After a guess
+    # an event of the very same time can still come, so what is as new as the guess stays detail.
+    until = min(cutoff, ended if guessed else ended + timedelta(microseconds=1))
     since = from_db(old["folded_to"])
     if since is not None and since >= until:
         return since
-    folded = _Totals.load(old["folded"]).plus(_measure(conn, row, since, until).totals)
+    folded = _Totals.load(old["folded"]).plus(
+        _measure(conn, row, old["ended_at"], since, until).totals
+    )
     conn.execute(
         "UPDATE rollups SET folded_to = ?, folded = ? WHERE machine = ? AND run = ?",
         (to_db(until), folded.dump(), machine, run),
@@ -237,6 +254,7 @@ def folded_rollups(conn: sqlite3.Connection, keys: Iterable[tuple[str, str]]) ->
                     ended_at=datetime.fromisoformat(row["ended_at"]),
                     states=json.loads(row["states"]),
                     folded_to=datetime.fromisoformat(row["folded_to"]),
+                    guessed=bool(row["guessed"]),
                 )
             )
     return found

@@ -16,6 +16,7 @@ from typing import Any
 
 from vigil.analysis import records
 from vigil.analysis.session import analyze_session
+from vigil.harness import CLAUDE_CODE
 from vigil.index.db import to_db
 from vigil.index.queries import SessionRow
 
@@ -47,12 +48,25 @@ def fingerprint(path: Path) -> str:
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
 
 
+class NotAnalysed(Exception):
+    """The session is of a harness whose transcripts the analysis cannot read."""
+
+    def __init__(self, row: SessionRow) -> None:
+        super().__init__(
+            f"cannot analyze: {row.session_id[:8]} is a session of {row.harness}, and vigil can "
+            "analyze only Claude Code sessions"
+        )
+
+
 def load_report(conn: sqlite3.Connection, row: SessionRow) -> dict[str, Any]:
     """The report of the session `row` (`analyze_session`): the stored one when its format and
     fingerprint match, else computed afresh and stored in its place. The fingerprint is taken
     before the transcript is read, so a file that grows during the analysis is recomputed next
     time. A stored report that is not a JSON object is a miss; a failed write is logged and the
-    report still returned. Raises OSError when the transcript cannot be read."""
+    report still returned. Raises OSError when the transcript cannot be read, and
+    NotAnalysed for a session of another harness than Claude Code."""
+    if row.harness != CLAUDE_CODE:
+        raise NotAnalysed(row)
     path = Path(row.transcript_path)
     current = fingerprint(path)
     found = conn.execute(

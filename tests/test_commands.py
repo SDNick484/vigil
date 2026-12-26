@@ -225,6 +225,7 @@ def test_resume_launches_in_the_folder_and_records_it(
     folder.mkdir()
     run(capsys, "scan")
     set_cwd(vigil_env, NAMED, folder)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     code, out, _ = run(capsys, "resume", NAMED)
     assert code == 0

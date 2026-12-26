@@ -12,7 +12,7 @@ from urllib.parse import quote
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from vigil.analysis import load_report, project_report, summary_of
+from vigil.analysis import NotAnalysed, load_report, project_report, summary_of
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.report import clean_report
 from vigil.index.queries import get_session
@@ -43,7 +43,8 @@ def session_analysis(
 ) -> dict[str, Any]:
     """The analysis report of a session (id, unique id prefix or exact title): the summary, or
     with `detail=full` the detail lists too. Cached in the index (`vigil.analysis.load_report`).
-    404 when there is no such session or its transcript cannot be read."""
+    404 when there is no such session or its transcript cannot be read, and 409 when it is not a
+    Claude Code session."""
     with connection(request) as conn:
         row = get_session(conn, session_id)
         if row is None:
@@ -52,6 +53,8 @@ def session_analysis(
             report = load_report(conn, row)
         except OSError:
             raise HTTPException(status_code=404, detail=UNREADABLE) from None
+        except NotAnalysed as refused:
+            raise HTTPException(status_code=409, detail=str(refused)) from None
     return report if detail == "full" else summary_of(report)
 
 

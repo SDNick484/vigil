@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -152,6 +153,21 @@ def _parse_entry(entry: Any) -> LiveSession | None:
         waiting=entry.get("status") == "waiting",
         started_at=_started_at(entry.get("startedAt")),
     )
+
+
+def registry_session(entries: Sequence[Mapping[str, Any]]) -> LiveSession | None:
+    """The live session that the registry objects `entries` (`vigil.harness.claude.live
+    .session_entries`), all of one session, describe; None for none. They hold the keys that
+    `claude agents --json` prints. An interactive one wins, and so does one that does not say its
+    kind: vigil then refuses to start a second process rather than attach or stop."""
+    parsed = []
+    for entry in entries:
+        kind = entry.get("kind")
+        said = kind if isinstance(kind, str) and kind else "interactive"
+        parsed.append(_parse_entry({**entry, "kind": said}))
+    sessions = [session for session in parsed if session is not None]
+    sessions.sort(key=lambda session: session.kind != "interactive")
+    return sessions[0] if sessions else None
 
 
 def _parse_live(text: str) -> dict[str, LiveSession] | None:
