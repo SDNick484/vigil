@@ -89,7 +89,13 @@ def start(
     )
     retaining = _begin(
         RETENTION,
-        functools.partial(retention.run, store, retention.COLLECTOR, sends=pusher is not None),
+        functools.partial(
+            retention.run,
+            store,
+            retention.COLLECTOR,
+            sends=pusher is not None,
+            harnesses=(harness,),
+        ),
     )
     if pusher is None:
         return FleetTasks(collecting, retaining)

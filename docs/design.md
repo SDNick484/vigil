@@ -351,7 +351,28 @@ Decision: ADR 0006. Size figures come from one machine's real history (`07-sessi
   Two machines stay under about 120 MB. Rollups add a few hundred bytes per run. A synthetic month
   at the most events a week of real history gave, about 63,000, measures 42 MB with its indexes.
 - A run that is reopened keeps its rollup until it ends again, and the rollup is then replaced. A
-  run that has not ended has no rollup, and keeps its events.
+  run that may still go on has no rollup, or that of an earlier end, and keeps its events.
+- **A run that never got an end expires too, with a guessed rollup** (decided by the owner on
+  2026-12-25, #139). A session that vigil never saw running has no end, nor do its agents: that was
+  11,087 of the 26,788 events of one first backfill. Its rollup ends at its newest event and is
+  marked `guessed`, which the lanes API passes on. No end event is recorded and the run's row is not
+  changed, so nothing that the live page draws changes. A later event goes on with the run, and the
+  next end, or the next guess, replaces the rollup. The other choices were to also record an end
+  event marked as guessed, which would have changed what the live view shows of old sessions, and to
+  leave such runs untrimmed.
+  - The session is the unit. No run of it is over while any run of it has an event as new as the
+    retention time: a quiet agent of a session that goes on keeps its events, and so does a quiet
+    session whose agent goes on.
+  - A collector reads the session registry at the start of a pass. A session listed there is not
+    over, whatever its files say, and nothing is guessed of a harness whose registry cannot be read
+    or that has none. Nor is anything guessed of a session that was ever listed, which the collector
+    ends itself, or of one it does not yet call idle, as before it has read every file.
+  - A hub has no registry. A silent machine is no proof that its runs ended, so a hub guesses from
+    the age of the events alone, says that it is a guess, and keeps the last state, which is drawn
+    as stale as before. It waits until nothing of the run was received for a day, or a pass between
+    two batches of a resend could take half a run for all of it.
+  - Events of the very time of the guess stay, and the state before them, because one more of that
+    time can still arrive: two or three events for each such run.
 - One machine's events may take 100 MB (`hub_mode.max_events_mb`). Beyond that the hub answers 507
   and stores nothing, and the machine keeps its outbox and backs off. The hub keeps the newest 8
   cursors of each machine.

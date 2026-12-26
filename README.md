@@ -378,7 +378,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/reviews/{rid}/suggestions/{i}/change` | The change file suggestion `i` (counted from 0) of review `rid` would make: `target` (the file), `new_file`, `diff`, `skipped` (settings keys left alone because they are already set, with their `current` value) and `before_hash`, which [Apply](#applying-file-suggestions) needs. Nothing is written. 409 with the reason when vigil will not apply it (then the text is only to be copied). |
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
-| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, and seconds per state in `states`), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, seconds per state in `states`, and `guessed`, which is true when the run never got an end and `end` is its newest event), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
 | `GET /api/v1/map` | One repository as the [map](#map) draws it, on a grid of `cols` (1 to 400) by `rows` (1 to 200) cells, both required, with what agents did in the last `minutes` (1 to 1440, default 180). `repo` is an `id` from `repositories`; without it, the repository used last. Returns `repositories` (`id`, `name`, `at`), `repo`, `listed` (whether git could list its files), `layout` (the name of this set of tiles), `tiles` and `headers` (null when `have` is that name), `changed` (the numbers of the tiles of files that are not committed), `files` (`path`, `tile`, `start` and `end` in a folder's tile, `total` lines, `ranges` of lines per operation, `whole`: the operations whose lines are not known, `agents`, `failed`, `changed`, `last`), `runs` (the agents, each with its `last` use), `harnesses` (`lines`, `paths`, or `none`), `now`, `minutes`, and `cursor`. 404 when touches are not kept, and on a hub. Needs `observe` or `full`: it holds file paths. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
@@ -876,15 +876,15 @@ drift over each version's fixtures must be zero, so teach the adapter any new na
 
 ### What is kept, and for how long
 
-`fleet.db` keeps the detail of what happened for a while, and a small summary of each finished run
-for good. Old events are deleted when vigil starts and then once a day.
+`fleet.db` keeps the detail of what happened for a while, and, for good, a small summary of
+each run that is over. Old events are deleted when vigil starts and then once a day.
 
 | | On a hub | On a machine |
 | --- | --- | --- |
 | Tool, token, and state events | 30 days | 45 days |
 | Other events, such as the end of each turn | Kept | 45 days |
 | Starts and ends of runs, hand-offs, and the audit log | Kept | Kept |
-| A summary of each finished run: start, end, model, tool calls per kind, tokens, hand-off outcome, and time per state | Kept | Kept |
+| A summary of each run that is over: start, end, model, tool calls per kind, tokens, hand-off outcome, and time per state | Kept | Kept |
 
 Which files the agents used is kept apart from the events, in `touches.db` beside `fleet.db`:
 paths and line numbers only, for 24 hours, readable by you alone, and never sent to a hub. It
@@ -893,9 +893,16 @@ when it is certain: `cat` or `tail` on a file says that it was read, and not whi
 command that vigil does not fully understand is left out. To keep none, and delete the file when vigil starts, add `touches = false` under
 `[fleet]`; turning the live view off deletes it too.
 
-An event is never deleted while its run has no end, before the run's summary is written, or, on a
-machine with `[hub]`, before the hub has it. A session that vigil never saw running has no end, so
-its events stay.
+An event is never deleted while its run may go on, before the run's summary is written, or, on a
+machine with `[hub]`, before the hub has it.
+
+A session that vigil never saw running has no end, and neither do its agents. Once nothing was heard
+of the session or any of its agents for as long as events are kept, vigil takes the newest event of
+each for its end and writes the summary, marked as a guess (`guessed` in `GET /api/v1/lanes`). On a
+machine this is never done for a session that Claude Code lists as running, nor for any while that
+list cannot be read. A hub has no such list and goes by the age of the events alone, so it also
+trims the runs of a machine that has been silent for that long. The live page draws the run as
+before, and when the session goes on after all, so does its summary, with nothing counted twice.
 
 A busy month of one machine takes about 42 MB. A hub takes no more than `hub_mode.max_events_mb` of
 events from one machine: after that it refuses them, and the machine keeps them, says so in
