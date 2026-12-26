@@ -8,7 +8,7 @@ import pytest
 
 from tests.delegation import Desk
 from vigil.delegate.gitsafe import GitError
-from vigil.touches.layout import FileSize
+from vigil.maps.layout import FileSize
 from vigil.touches.repository import find_top, in_repository, read, worktrees
 
 

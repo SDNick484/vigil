@@ -1,4 +1,4 @@
-"""The treemap (`vigil.touches.layout`), held to the cases that codemap's layout, of which this one
+"""The treemap (`vigil.maps.layout`), held to the cases that codemap's layout, of which this one
 is a port, is tested with too (`tests/fixtures/map/layout.json`)."""
 
 import json
@@ -9,7 +9,7 @@ from typing import Any
 
 import pytest
 
-from vigil.touches.layout import FileSize, Layout, layout
+from vigil.maps.layout import FileSize, Layout, layout
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "map" / "layout.json").read_text())
 

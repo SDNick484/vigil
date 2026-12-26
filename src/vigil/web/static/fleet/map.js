@@ -1,6 +1,6 @@
 // The map page: which files of a repository agents read, search, and edit, and where in them.
 //
-// The server lays the files out as tiles on a grid of cells (vigil.touches.view). Part 1 reads its
+// The server lays the files out as tiles on a grid of cells (vigil.maps.draw). Part 1 reads its
 // answer, part 2 draws it, part 3 writes the same as text, and part 4 asks for it.
 
 import { follow } from "./feed.js";

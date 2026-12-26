@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from vigil.delegate import gitsafe
-from vigil.touches.layout import FileSize
+from vigil.maps.layout import FileSize
 
 GitError = gitsafe.GitError
 """What git could not do. Only this module may use `vigil.delegate`."""

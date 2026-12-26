@@ -1,6 +1,7 @@
 # ADR 0018: File touches are local data, not events
 
-Status: Accepted (2026-12-25), by the owner.
+Status: Accepted (2026-12-25), by the owner. ADR 0019 changes points 3 and 5 for the repositories
+that a machine lists for its hub.
 
 ## Context
 
