@@ -6,10 +6,13 @@ transaction, and recorded in `schema_migrations`. A migration is never edited on
 change is a new file.
 """
 
+import contextlib
 import functools
 import json
+import os
 import re
 import sqlite3
+import threading
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
@@ -31,6 +34,25 @@ def connect(path: Path, package: str = "vigil.index") -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA synchronous = NORMAL")
+    return conn
+
+
+_opening = threading.Lock()
+"""Held while a private database is opened: two connections that create one file together can
+fail."""
+
+
+def connect_private(path: Path, package: str) -> sqlite3.Connection:
+    """`connect`, for a database that only its owner may read, and in which a row that is deleted
+    leaves nothing behind."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _opening:
+        # SQLite gives its log files the mode of the database. The file is not opened when it is
+        # there: closing it again would drop SQLite's own locks.
+        with contextlib.suppress(FileExistsError):
+            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        conn = connect(path, package=package)
+    conn.execute("PRAGMA secure_delete = ON")  # or what is deleted would stay in the file
     return conn
 
 

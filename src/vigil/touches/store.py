@@ -6,16 +6,14 @@ import asyncio
 import contextlib
 import functools
 import logging
-import os
 import sqlite3
-import threading
 from collections.abc import Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from vigil.fleet.threads import in_thread
 from vigil.harness import Touch
-from vigil.index.db import connect, to_db
+from vigil.index.db import connect_private, to_db
 
 log = logging.getLogger(__name__)
 
@@ -30,21 +28,9 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
-_opening = threading.Lock()
-"""Held while a store is opened: two connections that create one file together can fail."""
-
-
 def open_store(path: Path) -> sqlite3.Connection:
     """Open (creating if needed) the touch store at `path`, readable by its owner only."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with _opening:
-        # SQLite gives its log files the mode of the database. The file is not opened when it is
-        # there: closing it again would drop SQLite's own locks.
-        with contextlib.suppress(FileExistsError):
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-        conn = connect(path, package="vigil.touches")
-    conn.execute("PRAGMA secure_delete = ON")  # or a deleted path would stay in the file
-    return conn
+    return connect_private(path, package="vigil.touches")
 
 
 def record(conn: sqlite3.Connection, touches: Iterable[Touch], *, now: datetime) -> int:

@@ -13,6 +13,8 @@ from typing import Any
 
 import pytest
 
+from vigil.paths import maps_path
+
 ROOT = Path(__file__).resolve().parent.parent
 MANIFEST = ROOT / "deploy" / "app.toml"
 INITD = ROOT / "deploy" / "alpine" / "vigil.initd"
@@ -31,7 +33,10 @@ def test_manifest_describes_the_hub(manifest: dict[str, Any]) -> None:
     assert list(manifest["init_scripts"]) == manifest["services"]
     assert manifest["data_dirs"] == ["/var/lib/vigil"]
     assert manifest["apk_packages"] == ["python3"]
-    assert "snapshot_exclude" not in manifest  # pushed sessions and the signing key are state
+    # Pushed sessions and the signing key are state. The map data must not outlive its 24 hours.
+    assert manifest["snapshot_exclude"] == [
+        f"/var/lib/vigil/{maps_path().name}{end}" for end in ("", "-wal", "-shm")
+    ]
     initd = INITD.read_text()
     assert 'command_user="vigil:vigil"' in initd
     assert "XDG_DATA_HOME=/var/lib" in initd
