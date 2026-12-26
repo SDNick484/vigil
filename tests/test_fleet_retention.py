@@ -447,7 +447,11 @@ def test_a_hub_put_back_after_retention_is_sent_the_rest_once(
     sender_to_hub: EventSender,
     hub_env: HubEnv,
     hub_transport: HubRelay,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The app starts a pass of its own when it is put back. It would delete the event of "s1", as it
+    # should, before or after the count below. Here the passes are made by hand, at `NOW`.
+    monkeypatch.setattr(retention, "_pass", lambda *_, **__: None)
     append(fleet_db, [tool(ago(70)), ended(ago(69))])
     send_all(sender_to_hub, fleet_db)
     copy = hub_env.data_dir / "copy.db"
@@ -479,6 +483,8 @@ def test_a_hub_put_back_after_retention_is_sent_the_rest_once(
         assert get_cursor(hub, "desk", epoch(fleet_db)) == 8
         assert rolled(hub, "s3") == kept
         assert rolled(hub)["tools"] == {"read": 1}
+        assert sweep_hub(hub) == 1  # that event, and nothing that was just sent
+        assert rolled(hub, "s3") == kept and rolled(hub)["tools"] == {"read": 1}
 
 
 def test_a_new_hub_is_sent_what_is_left(
