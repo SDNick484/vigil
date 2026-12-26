@@ -6,6 +6,8 @@ All notable changes to this project are recorded here, in the style of
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-25
+
 ### Added
 - `scripts/privacy_check.py` and a `privacy` CI job keep private details out of the repository: built-in patterns for LAN addresses, personal mail addresses, and real home directories, plus the owner's own terms from `PRIVACY_LIST`, which a finding names by number only.
 - The Alpine hub can be deployed by [ha-deploy](https://github.com/SDNick484/ha-deploy) in release mode: `deploy/app.toml`, a build script, and a rehearsal with the real deployer in CI (the `release` job).

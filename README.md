@@ -75,7 +75,7 @@ The package is called `vigil-sessions` (that's what pip and pipx list); the comm
 
     vigil --version
 
-This prints something like `vigil-sessions 0.2.0`. If you get `vigil: command not found`,
+This prints something like `vigil-sessions 0.3.0`. If you get `vigil: command not found`,
 `~/.local/bin` isn't on your `PATH` yet: add `export PATH="$HOME/.local/bin:$PATH"` to
 `~/.bashrc` (or your shell's equivalent) and open a new terminal.
 
