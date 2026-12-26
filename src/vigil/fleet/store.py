@@ -8,7 +8,9 @@ before it returns.
 
 A run has ended when nothing of it is later than its last end event (`ENDS`). Any other event after
 that reopens it: `ended_at` is cleared, and the time between the two is a `Gap`. A run that has
-ended has a rollup (`vigil.fleet.rollups`), which outlives its events (`vigil.fleet.retention`)."""
+ended has a rollup (`vigil.fleet.rollups`), which outlives its events (`vigil.fleet.retention`), and
+so has one that never got an end and was quiet for longer than events are kept. That rollup's end is
+a guess, and `ended_at` stays empty."""
 
 import json
 import secrets
