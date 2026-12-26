@@ -128,6 +128,7 @@ def create_app(
     store too: with fleet off, the first such action creates it. A hub has no such action.
     """
     remote = auth.load_auth(config.server, data_dir(), access_transport=access_transport)
+    loopback = auth.load_loopback_login(config.server, data_dir(), remote)
     is_hub = config.mode == "hub"
     factory = conn_factory or (_no_index if is_hub else functools.partial(connect, index_path()))
     harness = claude_code(config.claude_home)
@@ -304,8 +305,9 @@ def create_app(
     app = FastAPI(title="vigil", version=vigil.__version__, lifespan=lifespan)
     app.state.vigil = web
     app.state.vigil_auth = remote
+    app.state.vigil_loopback = loopback
     for router in ROUTERS:
         app.include_router(router)
     app.add_exception_handler(AuditError, refuse_unrecorded)
-    app.add_middleware(LoopbackGuard, auth=remote)
+    app.add_middleware(LoopbackGuard, auth=remote, loopback=loopback)
     return app

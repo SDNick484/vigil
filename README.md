@@ -306,6 +306,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `server.tokens[].scope` | required | What the token may do: `"read"`, `"observe"`, `"push"`, or `"full"`. |
 | `server.tokens[].machine` | unset | The one machine a `"push"` token may push for (required for `"push"`, not allowed otherwise): 1 to 63 letters, digits, `-` and `_`. |
 | `server.tokens[].name` | unset | What the [audit log](#audit-log) calls whoever used the token: 1 to 63 letters, digits, `-`, and `_`, different for each token, and not `loopback`, `login`, `cli`, or `unknown`. Without it, the token's place in the config, such as `server.tokens[1]`. |
+| `server.loopback_actions` | `"open"` | `"login"` makes everything but reading need a login or a `full` token from this machine too; see [A login on this machine](#a-login-on-this-machine). Does not turn remote access on. Not allowed with `mode = "hub"`. |
 | `server.access` | unset | Cloudflare Access verification, as a `[server.access]` table; it turns remote access on, and then every proxied request needs a valid Access assertion. See Behind Cloudflare Access under [Remote access](#remote-access). |
 | `server.access.team_domain` | required | Your team's domain, `<team>.cloudflareaccess.com` (no scheme or path). The signing keys come from `https://<team_domain>/cdn-cgi/access/certs`. |
 | `server.access.aud` | required | The Access application's audience (AUD) tag, or a list of tags; an assertion must name one of them. |
@@ -335,6 +336,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.share` | `"snippets"` | How much session text is pushed: `"snippets"` (titles, prompt and reply snippets, and notes), `"titles"`, or `"none"`. See [What the hub holds](#what-the-hub-holds). |
 | `harness.antigravity.home` | `~/.gemini/antigravity-cli` | The folder of [Antigravity CLI](#antigravity-cli), which vigil only observes. Nothing happens while it holds no sessions. |
 | `harness.antigravity.read_summaries` | `false` | Read a copy, in memory, of Antigravity's summaries database, for the flag that says that a session [waits for you](#antigravity-cli). The database also holds titles and message text, which vigil does not ask for. |
+| `delegate.enabled` | `false` | Reserved for handing tasks to other agents, which vigil cannot do yet. `true` needs `server.loopback_actions = "login"`, or vigil does not start. Not allowed with `mode = "hub"`. |
 | `fleet.enabled` | `false` | Collect content-free events about this machine's agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
@@ -1048,7 +1050,8 @@ each in its own file and each with a scope:
 Any of them turns remote access on, as `server.token_file` does; each file follows the same rules,
 and two entries holding the same token stop vigil with an error. A request its token does not
 cover gets 403 naming the scope it needs. Only a `full` token logs a browser in. Local requests
-need no token and can do everything but ingest.
+need no token and can do everything but ingest, unless
+[this machine needs a login too](#a-login-on-this-machine).
 
 `observe` is for a tool or a proxy that can send the token with each request, such as a wall display
 of `/live`. It shows whatever the pages show, titles and short texts of sessions and the file paths of
@@ -1124,6 +1127,49 @@ itself; `server.token_file` and `[[server.tokens]]` are only needed for direct r
 **Linking to a machine from a hub** needs the machine reachable on the LAN: see
 [Opening a machine's pages from the hub](#opening-a-machines-pages-from-the-hub).
 
+### A login on this machine
+
+vigil trusts this machine: any process that can reach `127.0.0.1:7787` can have it resume, start, or
+review a session, and so can a program in a sandbox that shares the machine's network. To close that,
+add this and restart the service:
+
+    [server]
+    loopback_actions = "login"
+
+Then log your browser in, once every 30 days. In a terminal on the machine:
+
+    $ vigil login-token
+    http://127.0.0.1:7787/login#code=...
+
+Open the link in a browser on this machine. It works once, for five minutes, and a newer link
+replaces it. (`vigil serve --port N` needs `vigil login-token --port N`.) A `full` token works in the
+login page too, if you have one.
+
+| From this machine | `"open"` (default) | `"login"` |
+| --- | --- | --- |
+| Reading: the pages, `/live`, `/map`, and `GET` on the API | Open | Open |
+| Resume, Restart, Start, Review, Apply, Always use, and saving a label, a note, a pin, or an archived mark, also for a [peer](#peers)'s session | Open | Needs the login. Without it, nothing is done and the page links to the login page |
+| A script that posts | Needs `Origin` | Needs `Authorization: Bearer <full token>`, from `server.token_file` or `[[server.tokens]]`, and no `Origin` |
+| `vigil resume` and `vigil review` | Work | Work: they do not go through the service |
+| The audit log's name for you | `loopback` | `login`, or the token's name |
+
+Requests from other machines, through a proxy, and through Cloudflare Access are treated as before.
+A peer that you reach through a tunnel to its `127.0.0.1` needs the `full` token that its
+`token_file` here already holds.
+
+What it does not do:
+
+- It does not stop a program that runs as you outside a sandbox: that can read vigil's files, run
+  `vigil login-token`, or run `claude` itself.
+- It does not hide anything. Whatever reaches `127.0.0.1` still reads the pages.
+- A browser sends its cookies to every port of a host. If you open `http://127.0.0.1:3000`, served by
+  a program you do not trust, in the browser that is logged in at `http://127.0.0.1:7787`, that
+  program gets the login. Open such a page as `http://localhost:3000`, or in a private window.
+- While vigil is down, a program could take its port and wait for you to open a login link. Open one
+  only while vigil runs.
+
+To log every browser out, delete `$XDG_DATA_HOME/vigil/session.key` and restart the service.
+
 ## Audit log
 
 vigil keeps a record of what it did on this machine: every Resume, Restart with Remote Control,
@@ -1134,7 +1180,7 @@ record is a table in `$XDG_DATA_HOME/vigil/fleet.db`, which the first such actio
 | | |
 | --- | --- |
 | When, and what | The time and the action. |
-| Who asked | `loopback` (this machine), `cli` (a command), the token's `name` (`server.token_file` for the token in that file), `login` (a browser, when there is more than one `full` token), or the email or client ID that Cloudflare Access vouches for. Never a token. |
+| Who asked | `loopback` (this machine), `cli` (a command), the token's `name` (`server.token_file` for the token in that file), `login` (a browser that [logged in on this machine](#a-login-on-this-machine), or any browser when there is more than one `full` token), or the email or client ID that Cloudflare Access vouches for. Never a token. |
 | On what | The session's id, the review and the suggestion, or the project folder's name. Never a path, and nothing at all about a prompt. |
 | Under which settings | A SHA-256 of `[resume]` and `[review]`, which changes when they do. |
 | The outcome | `allowed`, `joined` (the session was running, and its link was given), or `refused`. An action that was allowed and then went wrong has a second row, `failed`. |
@@ -1214,7 +1260,7 @@ project, a folder no indexed session ran in, a folder that is gone, a refused pr
 the page says why and shows the prompt to copy by hand.
 
 vigil does not store or log the prompt: it is not written to the index, the config or a log line
-(`vigil serve` drops the query string of `/start` from its access log). Like any first message, it
+(`vigil serve` drops the query strings of `/start` and `/login` from its access log). Like any first message, it
 is in the new session's transcript, which Claude Code writes and vigil indexes as usual. It is in
 the page's URL, so it is also in the browser's history and in the log of any proxy in between.
 

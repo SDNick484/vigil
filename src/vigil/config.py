@@ -22,6 +22,8 @@ AccessScope = Literal["read", "observe", "push", "full"]
 `/api/v1/*`; `observe` is GET and HEAD on the pages too, and nothing that acts; `push` is a hub's
 ingest for one machine; `full` is everything vigil's pages do."""
 
+LoopbackActions = Literal["open", "login"]
+"""What a request from this machine needs to act (`vigil.web.security`): nothing, or a login."""
 
 Share = Literal["snippets", "titles", "none"]
 """How much session text the snapshot sends to a hub (`vigil.push`): titles and snippets, titles
@@ -102,6 +104,9 @@ class ServerConfig:
     """More access tokens, each with a scope (`[[server.tokens]]`)."""
     access: AccessConfig | None = None
     """Cloudflare Access verification (`[server.access]`); None when not configured."""
+    loopback_actions: LoopbackActions = "open"
+    """With `login`, a request from this machine that does more than read needs a login or a `full`
+    token, as one from another machine does. Does not turn remote access on."""
 
     @property
     def remote_enabled(self) -> bool:
@@ -204,6 +209,14 @@ class AntigravityConfig:
 
 
 @dataclass(frozen=True)
+class DelegateConfig:
+    """`[delegate]`: handing tasks to other agents, which vigil cannot do yet."""
+
+    enabled: bool = False
+    """Needs `server.loopback_actions = "login"`: a worker can reach this machine's loopback."""
+
+
+@dataclass(frozen=True)
 class Config:
     claude_home: Path = field(default_factory=lambda: Path.home() / ".claude")
     port: int = 7787
@@ -223,6 +236,7 @@ class Config:
     """The hub to push this machine's sessions to (`[hub]`); never set with `mode = "hub"`."""
     fleet: FleetConfig = field(default_factory=FleetConfig)
     antigravity: AntigravityConfig = field(default_factory=AntigravityConfig)
+    delegate: DelegateConfig = field(default_factory=DelegateConfig)
 
 
 def _table(raw: dict[str, Any], key: str) -> dict[str, Any]:
@@ -488,7 +502,11 @@ def _parse_access(value: Any) -> AccessConfig:
 
 def _parse_server(raw: dict[str, Any]) -> ServerConfig:
     table = _table(raw, "server")
-    _check_keys(table, {"bind", "token_file", "allowed_hosts", "tokens", "access"}, "server")
+    _check_keys(
+        table,
+        {"bind", "token_file", "allowed_hosts", "tokens", "access", "loopback_actions"},
+        "server",
+    )
     defaults = ServerConfig()
     bind = defaults.bind
     if "bind" in table:
@@ -512,8 +530,18 @@ def _parse_server(raw: dict[str, Any]) -> ServerConfig:
     access = defaults.access
     if "access" in table:
         access = _parse_access(table["access"])
+    loopback_actions = table.get("loopback_actions", defaults.loopback_actions)
+    if loopback_actions not in get_args(LoopbackActions):
+        raise ConfigError(
+            f"`server.loopback_actions` must be one of {', '.join(get_args(LoopbackActions))}"
+        )
     server = ServerConfig(
-        bind=bind, token_file=token_file, allowed_hosts=allowed_hosts, tokens=tokens, access=access
+        bind=bind,
+        token_file=token_file,
+        allowed_hosts=allowed_hosts,
+        tokens=tokens,
+        access=access,
+        loopback_actions=loopback_actions,
     )
     if allowed_hosts and not server.remote_enabled:
         raise ConfigError(
@@ -575,6 +603,20 @@ def _parse_antigravity(raw: dict[str, Any]) -> AntigravityConfig:
     if not isinstance(read_summaries, bool):
         raise ConfigError("`harness.antigravity.read_summaries` must be true or false")
     return AntigravityConfig(home=home, read_summaries=read_summaries)
+
+
+def _parse_delegate(raw: dict[str, Any], server: ServerConfig) -> DelegateConfig:
+    table = _table(raw, "delegate")
+    _check_keys(table, {"enabled"}, "delegate")
+    enabled = table.get("enabled", DelegateConfig().enabled)
+    if not isinstance(enabled, bool):
+        raise ConfigError("`delegate.enabled` must be true or false")
+    if enabled and server.loopback_actions != "login":
+        raise ConfigError(
+            '`delegate.enabled = true` needs `server.loopback_actions = "login"`: a worker can '
+            "reach vigil on 127.0.0.1, and could otherwise have it start an unconfined session"
+        )
+    return DelegateConfig(enabled=enabled)
 
 
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
@@ -781,14 +823,22 @@ def _parse_hub_client(raw: dict[str, Any], machine: str | None) -> HubClientConf
 
 
 def _check_mode(raw: dict[str, Any], mode: Mode) -> None:
-    """Refuse settings that do not go with `mode`: peers and `[hub]` on a hub; `[hub_mode]` and
-    `[[machines]]` anywhere else."""
+    """Refuse settings that do not go with `mode`: peers, `[hub]`, `[delegate]`, and a login for
+    loopback on a hub, which has nothing that acts; `[hub_mode]` and `[[machines]]` anywhere
+    else."""
     if mode == "hub":
         if raw.get("peers"):
             raise ConfigError('`peers` cannot be used with `mode = "hub"`')
         if "hub" in raw:
             raise ConfigError(
                 '`hub` ([hub]) cannot be used with `mode = "hub"`: a hub pushes nowhere'
+            )
+        if "delegate" in raw:
+            raise ConfigError('`delegate` cannot be used with `mode = "hub"`: a hub runs no agent')
+        if _table(raw, "server").get("loopback_actions") == "login":
+            raise ConfigError(
+                '`server.loopback_actions = "login"` cannot be used with `mode = "hub"`: '
+                "a hub has no action to protect"
             )
         return
     for key, name in (("hub_mode", "[hub_mode]"), ("machines", "[[machines]]")):
@@ -809,7 +859,8 @@ def load_config(path: Path | None = None) -> Config:
     `[[machines]]` without it, a `[[machines]]` entry without a valid, unique name, or a `[hub]`
     without a valid URL, exactly one credential, a `live_interval` of 60 to 3600, a `share` of
     `snippets`, `titles`, or `none`, and `machine` set to a machine name (`MACHINE_NAME`), or
-    with `mode = "hub"`.
+    with `mode = "hub"`; and on `[delegate] enabled = true` without
+    `server.loopback_actions = "login"`.
     """
     path = path if path is not None else config_path()
     try:
@@ -837,6 +888,7 @@ def load_config(path: Path | None = None) -> Config:
             "hub",
             "fleet",
             "harness",
+            "delegate",
         },
         "",
     )
@@ -854,12 +906,13 @@ def load_config(path: Path | None = None) -> Config:
         if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
             raise ConfigError("`port` must be an integer from 1 to 65535")
     machine = _parse_machine(raw)
+    server = _parse_server(raw)
     return Config(
         claude_home=claude_home,
         port=port,
         resume=_parse_resume(raw),
         usage=_parse_usage(raw),
-        server=_parse_server(raw),
+        server=server,
         review=_parse_review(raw),
         machine=machine,
         peers=_parse_peers(raw, machine),
@@ -869,4 +922,5 @@ def load_config(path: Path | None = None) -> Config:
         hub=_parse_hub_client(raw, machine),
         fleet=_parse_fleet(raw),
         antigravity=_parse_antigravity(raw),
+        delegate=_parse_delegate(raw, server),
     )

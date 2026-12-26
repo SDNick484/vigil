@@ -46,6 +46,16 @@ answers (`vigil.web.healthz`) is only that vigil is up and which commit it runs.
 `/healthz/` and anything below it follow the rules above, and without remote access nothing
 changes: a proxied or non-loopback request is still refused.
 
+With `server.loopback_actions = "login"` (default `open`), with or without remote access, a local
+request that may act needs a credential too (`_local`), because any process that reaches
+127.0.0.1, a contained worker included, is local. Every method but GET and HEAD acts, whatever the
+path, and so does a WebSocket; only login and logout, which the rules above leave open, do not. The
+credential is a bearer token, whose scope then counts, or the cookie from `/login`, made with
+`vigil login-token`'s one-time link (`vigil.web.login_link`) or a `full` token; with the cookie the
+`Origin` rule applies. Without one, the page's script gets a 401 that names the login page, and a
+plain form is sent there. GET and HEAD stay open. Nothing else changes: the `Host` rule comes first,
+a proxied request is not local, and the terminal still opens here.
+
 Every admitted request has a `Grant`: local requests, the cookie and the public paths are
 `full`; a bearer token has the scope it was configured with. `authorize` then decides, from one
 table, whether the grant covers the method and path (403 naming the scope needed otherwise;
@@ -59,7 +69,8 @@ table, whether the grant covers the method and path (403 naming the scope needed
 - `full`: everything else vigil's pages can do; not ingest.
 
 The guard records how a request was let in as `scope["vigil.access"]` (`local`, `bearer`,
-`cookie`, `public` or `access`) and its grant as `scope["vigil.grant"]`.
+`cookie`, `public` or `access`), its grant as `scope["vigil.grant"]`, whether it is local as
+`scope["vigil.desk"]`, and whether it would have to log in to act as `scope["vigil.login"]`.
 """
 
 import ipaddress
@@ -108,6 +119,15 @@ ACCESS_KEY = "vigil.access"
 GRANT_KEY = "vigil.grant"
 """Where the guard records, in the ASGI scope, the `Grant` a request was let in with."""
 
+DESK_KEY = "vigil.desk"
+"""Where the guard records, in the ASGI scope, whether a request is local, however it was let in."""
+
+LOGIN_KEY = "vigil.login"
+"""Where the guard records, in the ASGI scope, that a local request was let in to read only: the
+pages then offer the login page."""
+
+LOGIN_PATH = "/login"
+
 API_PREFIX = "/api/v1/"
 
 MAP_PATH = "/api/v1/map"
@@ -124,6 +144,15 @@ class Admitted(NamedTuple):
 
     how: Access
     grant: Grant
+    signed_in_here: bool = False
+    """It is local, and was let in on a credential."""
+    login: bool = False
+    """It is local and may read only: to act, it would need a login."""
+
+    @property
+    def desk(self) -> bool:
+        """It is local: from this machine, and not through a proxy."""
+        return self.how == "local" or self.signed_in_here
 
 
 class BindRefused(Exception):
@@ -235,18 +264,20 @@ def is_health_check(scope: Scope) -> bool:
 
 @dataclass(frozen=True)
 class Refusal:
-    """A request the guard turns away: `status` with `{"detail": reason}`, or, with `location`,
-    a redirect there."""
+    """A request the guard turns away: `status` with `{"detail": reason}` (and `login`, where to
+    log in, when that would help), or, with `location`, a redirect there."""
 
     status: int
     reason: str
     headers: dict[str, str] = field(default_factory=dict)
     location: str | None = None
+    login: str | None = None
 
     def response(self) -> Response:
         if self.location is not None:
             return RedirectResponse(self.location, status_code=self.status)
-        return JSONResponse({"detail": self.reason}, status_code=self.status, headers=self.headers)
+        body = {"detail": self.reason} | ({"login": self.login} if self.login else {})
+        return JSONResponse(body, status_code=self.status, headers=self.headers)
 
 
 def _json(status: int, reason: str, headers: dict[str, str] | None = None) -> Refusal:
@@ -256,12 +287,46 @@ def _json(status: int, reason: str, headers: dict[str, str] | None = None) -> Re
 _CROSS_ORIGIN = "cross-origin request refused: Origin is missing or not this service"
 
 
-def _local(scope: Scope, headers: Headers, host: str) -> Admitted | Refusal:
-    """The v1 rules, for a request from this machine."""
-    if scope["type"] == "http" and scope["method"] not in SAFE_METHODS:
-        if not is_same_origin(headers.get("origin"), host):
-            return _json(403, _CROSS_ORIGIN)
-    return Admitted("local", FULL)
+def _local(
+    scope: Scope, headers: Headers, host: str, login: AuthSettings | None
+) -> Admitted | Refusal:
+    """A request from this machine: the v1 rules, or, with `login`, the rules for another machine
+    unless it only reads."""
+    reads = scope["type"] == "http" and scope["method"] in SAFE_METHODS
+    if login is None:
+        if scope["type"] == "http" and not reads:
+            if not is_same_origin(headers.get("origin"), host):
+                return _json(403, _CROSS_ORIGIN)
+        return Admitted("local", FULL)
+    if reads:
+        if _signed_in(headers, login):
+            grant = replace(FULL, who=login.login_name)
+            return Admitted("cookie", grant, signed_in_here=True)
+        return Admitted("local", FULL, login=True)
+    answer = _remote(scope, headers, host, login)
+    if isinstance(answer, Admitted):
+        return answer._replace(signed_in_here=True)
+    if answer.status == 401 and headers.get("authorization") is None:
+        return _way_in(scope, headers, answer)
+    return answer
+
+
+def _way_in(scope: Scope, headers: Headers, refusal: Refusal) -> Refusal:
+    """What a local request that acts without a credential gets: the login page for a plain form,
+    and for anything else a 401 that says where it is."""
+    plain_form = (
+        scope["type"] == "http"
+        and not scope["path"].startswith("/api/")
+        and headers.get("hx-request") is None
+        and "text/html" in headers.get("accept", "")
+    )
+    if plain_form:
+        return Refusal(303, "login required", location=LOGIN_PATH)
+    reason = (
+        'login required on this machine too (server.loopback_actions = "login"): open the link '
+        "that `vigil login-token` prints, or send Authorization: Bearer <full token>"
+    )
+    return replace(refusal, reason=reason, login=LOGIN_PATH)
 
 
 def _wants_page(scope: Scope, headers: Headers) -> bool:
@@ -283,6 +348,11 @@ def _login_redirect(scope: Scope) -> Refusal:
     return Refusal(303, "login required", location="/login?next=" + quote(target, safe=""))
 
 
+def _signed_in(headers: Headers, auth: AuthSettings) -> bool:
+    cookie = cookie_parser(headers.get("cookie", "")).get(SESSION_COOKIE)
+    return auth.cookie_ok(cookie, time.time())
+
+
 def _remote(scope: Scope, headers: Headers, host: str, auth: AuthSettings) -> Admitted | Refusal:
     """The rules for a request from another machine (or through a proxy)."""
     authorization = headers.get("authorization")
@@ -295,8 +365,7 @@ def _remote(scope: Scope, headers: Headers, host: str, auth: AuthSettings) -> Ad
             "invalid token in the Authorization header",
             {"WWW-Authenticate": 'Bearer realm="vigil", error="invalid_token"'},
         )
-    cookie = cookie_parser(headers.get("cookie", "")).get(SESSION_COOKIE)
-    signed_in = auth.cookie_ok(cookie, time.time())
+    signed_in = _signed_in(headers, auth)
     is_http = scope["type"] == "http"
     safe = is_http and scope["method"] in SAFE_METHODS
     public = is_http and (
@@ -366,13 +435,17 @@ def _through_access(
 
 
 def check_request(
-    scope: Scope, auth: AuthSettings | None, assertion: Grant | str | None = None
+    scope: Scope,
+    auth: AuthSettings | None,
+    assertion: Grant | str | None = None,
+    loopback: AuthSettings | None = None,
 ) -> Admitted | Refusal:
     """How the request in `scope` is let in and with what grant, or why it is refused (the rules
     in this module's docstring). `assertion` is what `AccessVerifier.verify` made of the
     request's Access assertion: its grant, or why it was refused; None when it was not checked.
-    It counts only when `needs_assertion`, and then nothing else does. Whether the grant covers
-    the request is `authorize`'s part."""
+    It counts only when `needs_assertion`, and then nothing else does. `loopback` is what a local
+    request that acts must satisfy (`server.loopback_actions = "login"`); None when it needs no
+    login. Whether the grant covers the request is `authorize`'s part."""
     headers = Headers(scope=scope)
     host = headers.get("host")
     if auth is None:
@@ -389,7 +462,7 @@ def check_request(
                 "remote access is not enabled: set server.token_file or [[server.tokens]] "
                 "(see the README)",
             )
-        return _local(scope, headers, host)
+        return _local(scope, headers, host, loopback)
 
     name = host_name(host) if host is not None else None
     if host is None or name is None or not _host_allowed(name, auth):
@@ -399,7 +472,7 @@ def check_request(
             "and server.allowed_hosts",
         )
     if _is_local(scope, headers, name):
-        return _local(scope, headers, host)
+        return _local(scope, headers, host, loopback)
     if is_health_check(scope):
         return Admitted("public", FULL)
     if needs_assertion(scope, auth):
@@ -449,11 +522,18 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
 
 class LoopbackGuard:
     """ASGI middleware applying the rules above to every HTTP and WebSocket request, before any
-    route sees it. `auth` is None unless remote access is configured (`vigil.web.auth`)."""
+    route sees it. `auth` is None unless remote access is configured, and `loopback` unless a local
+    request needs a login to act (`vigil.web.auth`)."""
 
-    def __init__(self, app: ASGIApp, auth: AuthSettings | None = None) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        auth: AuthSettings | None = None,
+        loopback: AuthSettings | None = None,
+    ) -> None:
         self.app = app
         self.auth = auth
+        self.loopback = loopback
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -465,7 +545,7 @@ class LoopbackGuard:
                 # Off the event loop when the keys must be fetched: loopback keeps being served.
                 header = Headers(scope=scope).get(ASSERTION_HEADER)
                 assertion = await self.auth.access.verify(header)
-        admitted = check_request(scope, self.auth, assertion)
+        admitted = check_request(scope, self.auth, assertion, self.loopback)
         if not isinstance(admitted, Refusal):
             # A WebSocket handshake is a GET.
             method = scope["method"] if scope["type"] == "http" else "GET"
@@ -480,7 +560,9 @@ class LoopbackGuard:
             return
         scope[ACCESS_KEY] = admitted.how
         scope[GRANT_KEY] = admitted.grant
-        reset = TERMINAL_ALLOWED.set(admitted.how == "local")
+        scope[DESK_KEY] = admitted.desk
+        scope[LOGIN_KEY] = admitted.login
+        reset = TERMINAL_ALLOWED.set(admitted.desk)
         try:
             await self.app(scope, receive, send)
         finally:

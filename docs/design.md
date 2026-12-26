@@ -786,7 +786,7 @@ not import the code that opens `touches.db`, and a test holds them to that (ADR 
 | Tier | Can do | Where it exists | Default |
 | --- | --- | --- | --- |
 | Observe | Read pages, the API, and the stream | Collector and hub | Needs a credential, except on loopback |
-| Local control | Resume, start, review, and apply: what vigil does today | Collector only | As today |
+| Local control | Resume, start, review, and apply: what vigil does today | Collector only | As today. With `server.loopback_actions = "login"`, a login from loopback too |
 | Delegate | Start a worker | Collector only, from the CLI only | **Off** |
 | Approve | Answer a worker's request | Collector only | Exists only while delegation is on |
 
@@ -837,13 +837,18 @@ Stated plainly, because several of these cannot be fixed by vigil:
    harness does not even ask before reading and writing under `/tmp`.
 4. **A contained worker still has its sign-in files and the network.** It can read its own
    harness's credentials and send anything it can read to anywhere. Until loopback is closed, it
-   can also reach every service on the machine's `127.0.0.1`.
+   can also reach every service on the machine's `127.0.0.1`. vigil's own routes that act are
+   closed by `server.loopback_actions = "login"`; its pages stay readable.
 5. **The lead is not confined by vigil either.** The gate on what the lead does with a result is
    Claude Code's own permission mode and the owner's review.
 6. **The terminal check on `answer` is a speed bump.** A determined process can fake a terminal.
 7. **The existing loopback rule remains.** Any local process can reach today's resume and start
    routes. Spike D showed that "any local process" includes a contained worker, so delegation
-   does widen who can reach them unless loopback is closed first (section 17).
+   does widen who can reach them unless loopback is closed first (section 17). It is closed with
+   `server.loopback_actions = "login"`, which delegation requires. Two gaps are left. A browser
+   sends its cookies to every port of a host, so a page that a worker serves on the host name the
+   owner uses for vigil receives the login. And a worker that takes vigil's port while vigil is
+   down receives a one-time link that is opened then.
 8. **The hub operator and the access proxy can read everything the hub holds.** That is why events
    hold no content. The session snapshot does hold snippets unless `hub.share` is tightened.
 9. **A push credential can forge events for its own machine**, which can change that machine's
@@ -988,6 +993,10 @@ Antigravity adapter. Each blocks the issue named.
    sandbox its own network namespace with a user-mode helper that does not forward to the host,
    which covers every local service and is UNVERIFIED. And require a credential on vigil's own
    loopback routes that act, at least while delegation is enabled.
+   **Decided 2026-12-25 for the second part:** the owner said yes to a setting,
+   `server.loopback_actions = "open" | "login"`. It defaults to `open`, so nothing changes until it
+   is turned on, and `[delegate] enabled = true` requires `login`. This replaces decision 3 above.
+   The network namespace is still open.
 2. **Refuse to run uncontained** (blocks delegation). Decision 4 above allowed it. Recommended:
    reverse it, and make bubblewrap a requirement of delegation, because an uncontained worker's
    file access under `/tmp` never reaches the gate.

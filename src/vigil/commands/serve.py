@@ -62,6 +62,11 @@ class ServeCommand:
             print(f"vigil: {refused}", file=sys.stderr)
             return 2
         port = args.port if args.port is not None else config.port
+        if app.state.vigil_loopback is not None:
+            print(
+                "vigil: acting from this machine needs a login; `vigil login-token` prints a link",
+                file=sys.stderr,
+            )
         # The confirm page's URL holds a prompt, which vigil never writes to a log line.
         drop_start_queries()
         # proxy_headers=False: the guard decides who is local from the address the connection
