@@ -369,6 +369,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
 | `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), and `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, and seconds per state in `states`), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/map` | One repository as the [map](#map) draws it, on a grid of `cols` (1 to 400) by `rows` (1 to 200) cells, both required, with what agents did in the last `minutes` (1 to 1440, default 180). `repo` is an `id` from `repositories`; without it, the repository used last. Returns `repositories` (`id`, `name`, `at`), `repo`, `listed` (whether git could list its files), `layout` (the name of this set of tiles), `tiles` and `headers` (null when `have` is that name), `changed` (the numbers of the tiles of files that are not committed), `files` (`path`, `tile`, `start` and `end` in a folder's tile, `total` lines, `ranges` of lines per operation, `whole`: the operations whose lines are not known, `agents`, `failed`, `changed`, `last`), `runs` (the agents, each with its `last` use), `harnesses` (`lines`, `paths`, or `none`), `now`, `minutes`, and `cursor`. 404 when touches are not kept, and on a hub. Needs `observe` or `full`: it holds file paths. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
@@ -802,6 +803,37 @@ always sent that way, and MCP tool names are always hashed.
 
 Claude Code is the only harness it knows so far: a second one is not supported yet.
 
+### Map
+
+`/map` draws one repository of this machine as a treemap: each tile is a file, sized by its bytes,
+and the lines that agents used are lit where they are in the file. It needs `fleet.enabled = true`,
+and the page draws again within a second or two of a tool call.
+
+![The map of a placeholder project, with lines read in blue and edited in magenta](docs/images/map-1440.png)
+
+- **Color and width say what was done:** blue and medium for a read, magenta and full for an edit,
+  and a narrow outline for a search. A dashed frame says that the file was used and the lines are
+  not known.
+- **Marks** in a tile's corner: `M` for a file that is not committed, `!` for an edit that failed and
+  has not succeeded since, and a number when more than one agent read or edited the file. The last
+  is a fact and not a warning: vigil locks nothing.
+- A **letter** is an agent, where it last was. It is green while a call runs, and for a minute after.
+- **Project** lists the repositories in which an agent used a file in the last 24 hours. All worktrees
+  of a repository are one map, so agents in two of them light the same file, also after a worktree
+  under `.claude/worktrees` or `.worktrees` is deleted.
+- Below the map is the same as text: the agents, and the files used last.
+
+| | Files | Lines | While a call runs |
+| --- | --- | --- | --- |
+| Claude Code: Read, Edit, and Write | Yes | Yes | The file, without lines |
+| Claude Code: shell commands | Reads and searches that vigil fully understands, and deleted files | When they are certain | No |
+
+A file that a shell command changed (with `sed -i`, or a script) is seldom shown as edited, and then has
+only its `M`.
+
+**The map stays on the machine.** It holds file paths, which vigil never sends to a hub. A hub has no
+`/map` and no link to it, and a `read` token cannot ask for it.
+
 ### Format drift
 
 Claude Code's transcript format changes without notice, and vigil passes over what it does not know.
@@ -843,7 +875,7 @@ for good. Old events are deleted when vigil starts and then once a day.
 
 Which files the agents used is kept apart from the events, in `touches.db` beside `fleet.db`:
 paths and line numbers only, for 24 hours, readable by you alone, and never sent to a hub. It
-starts with what agents do after vigil starts, and nothing shows it yet. A line number is kept only
+starts with what agents do after vigil starts, and the [map](#map) shows it. A line number is kept only
 when it is certain: `cat` or `tail` on a file says that it was read, and not which lines. A shell
 command that vigil does not fully understand is left out. To keep none, and delete the file when vigil starts, add `touches = false` under
 `[fleet]`; turning the live view off deletes it too.
@@ -901,8 +933,8 @@ each in its own file and each with a scope:
 
 | Scope | Allows |
 | --- | --- |
-| `read` | `GET` and `HEAD` on `/api/v1/*` only. |
-| `observe` | `GET` and `HEAD` on everything but ingest: the pages, `/live`, the API, and its change stream. It can start, change, and send nothing. |
+| `read` | `GET` and `HEAD` on `/api/v1/*` only, but for `/api/v1/map`, which holds file paths. |
+| `observe` | `GET` and `HEAD` on everything but ingest: the pages, `/live`, `/map`, the API, and its change stream. It can start, change, and send nothing. |
 | `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for its bound `name` only. |
 | `full` | Everything vigil's own pages can do (and, on a hub, browsing its pages). Not ingest. |
 
@@ -921,7 +953,8 @@ cover gets 403 naming the scope it needs. Only a `full` token logs a browser in.
 need no token and can do everything but ingest.
 
 `observe` is for a tool or a proxy that can send the token with each request, such as a wall display
-of `/live`. It shows whatever the pages show, titles and short texts of sessions included. A
+of `/live`. It shows whatever the pages show, titles and short texts of sessions and the file paths of
+[the map](#map) included. A
 browser cannot log in with it, and an email in `server.access.emails` always gets `full`.
 
 **Browsers** are sent to `/login`, where you paste the token once. vigil then sets a session

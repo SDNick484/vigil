@@ -440,7 +440,9 @@ def test_the_live_page_is_strict_and_self_contained(hub_client_for: ClientFor) -
     assert_strict(page)
     linked = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
     assert linked == ["/static/vigil.css", "/static/fleet/live.css", "/static/fleet/live.js"]
-    for asset in ("/static/fleet/live.js", "/static/fleet/live.css"):
+    # With the map's: it shares two scripts with this page.
+    names = ("live.js", "feed.js", "panel.js", "map.js", "live.css", "map.css")
+    for asset in [f"/static/fleet/{name}" for name in names]:
         answer = client.get(asset)
         assert answer.status_code == 200
         body = answer.text.replace(SVG_NAMESPACE, "")
