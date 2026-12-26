@@ -227,6 +227,11 @@ count them, as it may have changed since. The collector is handed the store by `
 does not import it, because a hub loads the collector's module too. Each harness's collector has a
 connection of its own, as it works in a thread of its own.
 
+The collector reads only what is new in a transcript, so a new touch store would stay empty for the
+work that was read before it was there, as after an upgrade. So once for each harness, after the
+first sweep, the collector reads the transcripts written in the last 24 hours again, for their
+touches alone, in slices between live passes. `touches.db` remembers that it was done (`filled`).
+
 Antigravity's results name no call, so a result belongs to the call whose turn it is by the step
 numbers (as in the events), and after any other row among the results no more of them are used. The
 time of a touch is when the response with the call ended, which is an estimate. A path that is not

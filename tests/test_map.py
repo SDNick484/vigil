@@ -96,6 +96,7 @@ def agents(tmp_path: Path) -> Agents:
 def test_with_nothing_touched_there_is_nothing_to_show(agents: Agents) -> None:
     data = agents.map()
     assert (data["repositories"], data["repo"], data["tiles"], data["files"]) == ([], None, [], [])
+    assert data["elsewhere"] == 0
     assert not agents.path.exists()
 
 
@@ -135,6 +136,18 @@ def test_the_window_limits_the_files_and_not_the_list(agents: Agents, repo: Path
 def test_a_file_in_no_repository_is_left_out(agents: Agents, tmp_path: Path) -> None:
     agents.did("read", tmp_path / "loose.py")
     assert agents.map()["repositories"] == []
+
+
+def test_files_in_no_repository_are_counted(agents: Agents, repo: Path, tmp_path: Path) -> None:
+    """So that a page with no map can say why: nothing was used, or nothing in a repository."""
+    for name in ("one.py", "two.py", "two.py"):
+        agents.did("read", tmp_path / name)
+        agents.later(1)
+    agents.did("read", tmp_path / "missing.py", ok=False)
+    data = agents.map()
+    assert (data["repo"], data["elsewhere"]) == (None, 2)
+    agents.did("read", repo / "src/a.py")
+    assert agents.map()["elsewhere"] == 2
 
 
 # Which files, and which lines.

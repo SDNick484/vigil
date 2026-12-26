@@ -166,6 +166,21 @@ class Keeper:
             self.close()
             raise
 
+    def is_filled(self, harness: str) -> bool:
+        """Whether `set_filled` was called for `harness` since the store was made. Asking makes no
+        store. Raises what the store raises."""
+        if not self._path.is_file():
+            return False
+        with contextlib.closing(open_store(self._path)) as conn:
+            asked = conn.execute("SELECT 1 FROM filled WHERE harness = ?", (harness,))
+            return asked.fetchone() is not None
+
+    def set_filled(self, harness: str) -> None:
+        """Remember that the store has the touches of `harness` from before it was made. Raises
+        what the store raises."""
+        with contextlib.closing(open_store(self._path)) as conn, conn:
+            conn.execute("INSERT OR IGNORE INTO filled (harness) VALUES (?)", (harness,))
+
     def _on_disk(self) -> tuple[int, int] | None:
         try:
             status = self._path.stat()

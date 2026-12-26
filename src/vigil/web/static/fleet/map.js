@@ -53,7 +53,7 @@ function take(raw) {
   }));
   for (const run of runs) run.letter = letterOf(run);
   data = {
-    now, cursor: raw.cursor, minutes: raw.minutes, repo: raw.repo, listed: raw.listed,
+    now, cursor: raw.cursor, minutes: raw.minutes, repo: raw.repo, listed: raw.listed, elsewhere: raw.elsewhere ?? 0,
     repositories: raw.repositories.map(({ id, name, machine }) => ({ id: String(id), name: clean(name), machine: clean(machine ?? "") })),
     sent: raw.sent ? { machine: clean(raw.sent.machine), time: Date.parse(raw.sent.at), silent: raw.sent.silent } : null,
     changed: new Set(raw.changed), runs, byRun: new Map(runs.map((run) => [keyOf(run), run])),
@@ -106,7 +106,8 @@ function ageWords({ machine, time, silent }) {
 
 function notice() {
   if (data.repo === null && isHub) return "No machine has shared a map in the last day. To share one, list the folders of its repositories as maps under [hub] in that machine's config file (config.toml), and restart vigil there.";
-  if (data.repo === null) return "No agent has used a file in a git repository in the last day. The map starts with what agents do while vigil runs.";
+  if (data.repo === null && data.elsewhere > 0) return `In the last day, agents on this machine used ${data.elsewhere === 1 ? "1 file" : `${data.elsewhere} files`} that vigil knows of, and none in a git repository. The map shows only files in one.`;
+  if (data.repo === null) return "vigil knows of no file that an agent on this machine used in the last day. What agents do on another machine is on that machine's map.";
   return [
     data.sent && ageWords(data.sent),
     !data.listed && "git could not list the files of this repository, so only the files that agents used are shown.",

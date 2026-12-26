@@ -1724,9 +1724,18 @@ class Kept:
         self.threads: set[str] = set()
         self.fails = False
         self.closed = 0
+        self.filled = {"claude-code"}
 
     def since(self) -> datetime:
         return T0 - timedelta(days=30)
+
+    def is_filled(self, harness: str) -> bool:
+        self.threads.add(threading.current_thread().name)
+        return harness in self.filled
+
+    def set_filled(self, harness: str) -> None:
+        self.threads.add(threading.current_thread().name)
+        self.filled.add(harness)
 
     def add(self, touches: Iterable[Touch]) -> None:
         self.threads.add(threading.current_thread().name)
@@ -1801,3 +1810,107 @@ def test_a_sweep_keeps_them_too(fleet_db: sqlite3.Connection, claude_home: Path)
     collect_files(fleet_db, claude(claude_home), "desk", touches=kept)
     collect_files(fleet_db, claude(claude_home), "desk", touches=kept)
     assert [touch.call_id for touch in kept.touches] == ["a1"]
+
+
+# What was read before touches were kept.
+
+
+@pytest.fixture
+def unfilled(loop: Loop) -> Kept:
+    """A new keeper, beside a store that already has the events of a session that read files."""
+    path = install_one_transcript(loop.claude_home, 1)
+    for number in range(6):
+        append_read(path, f"a{number}")
+        append_result(path, f"a{number}")
+    with closing(open_store(loop.db)) as conn:
+        collect_files(conn, claude(loop.claude_home), "desk")
+    kept = loop.touches = Kept()
+    kept.filled = set()
+    return kept
+
+
+@pytest.mark.parametrize("limit", [collector.READ_LIMIT, 1])
+def test_what_was_read_before_is_read_again_once_for_its_files(
+    loop: Loop, unfilled: Kept, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    monkeypatch.setattr(collector, "READ_LIMIT", limit)
+    before = loop.count("tool.started")
+
+    async def body() -> None:
+        await until(lambda: unfilled.filled == {"claude-code"})
+        done = {touch.call_id for touch in unfilled.touches if touch.ok}
+        assert done == {f"a{number}" for number in range(6)}
+        told = len(unfilled.touches)
+        loop.scanned.set()
+        await until(lambda: loop.sweeps == 2)
+        await loop.passes(5)
+        assert len(unfilled.touches) == told
+
+    loop.run(body)
+    assert loop.count("tool.started") == before == 6
+    assert len(unfilled.threads) == 1  # that of the passes
+
+
+def test_a_keeper_that_is_filled_gets_nothing_twice(loop: Loop, unfilled: Kept) -> None:
+    unfilled.filled = {"claude-code"}
+
+    async def body() -> None:
+        await until(lambda: loop.sweeps == 1)
+        await loop.passes(5)
+
+    loop.run(body)
+    assert unfilled.touches == []
+
+
+def test_a_file_older_than_what_is_kept_is_not_read_again(
+    loop: Loop, unfilled: Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (path,) = (loop.claude_home / "projects").glob("*/*.jsonl")
+    old = (unfilled.since() - timedelta(days=1)).timestamp()
+    os.utime(path, (old, old))
+    with closing(open_store(loop.db)) as conn:
+        collect_files(conn, claude(loop.claude_home), "desk")  # it was seen at that time
+
+    async def body() -> None:
+        await until(lambda: unfilled.filled == {"claude-code"})
+
+    loop.run(body)
+    assert unfilled.touches == []
+
+
+def test_a_keeper_that_fails_is_filled_at_the_next_start(
+    loop: Loop, unfilled: Kept, caplog: pytest.LogCaptureFixture
+) -> None:
+    unfilled.fails = True
+
+    async def body() -> None:
+        await until(lambda: "cannot keep touches: OperationalError" in caplog.text)
+        await loop.passes(5)
+
+    loop.run(body)
+    assert unfilled.filled == set()
+    assert "marked-path" not in caplog.text
+
+
+def test_one_unreadable_file_does_not_stop_the_filling(
+    loop: Loop, unfilled: Kept, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (path,) = (loop.claude_home / "projects").glob("*/*.jsonl")
+    other = path.with_name("00000000-0000-4000-8000-000000000000.jsonl")
+    other.write_bytes(path.read_bytes())
+    with closing(open_store(loop.db)) as conn:
+        collect_files(conn, claude(loop.claude_home), "desk")
+    parse = ClaudeCode.parse
+
+    def failing(self: ClaudeCode, source: Source, *args: Any, **kwargs: Any) -> Any:
+        if source.path == other:
+            raise PermissionError("placeholder")
+        return parse(self, source, *args, **kwargs)
+
+    monkeypatch.setattr(ClaudeCode, "parse", failing)
+
+    async def body() -> None:
+        await until(lambda: unfilled.filled == {"claude-code"})
+
+    loop.run(body)
+    assert {touch.session for touch in unfilled.touches} == {SESSION}

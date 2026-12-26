@@ -223,6 +223,11 @@ class TouchKeeper(Protocol):
         """The time of the oldest call to tell of."""
 
     def add(self, touches: Iterable[Touch]) -> None: ...
+
+    def is_filled(self, harness: str) -> bool:
+        """Whether the touches of `harness` from before the keeper's store was made are in it."""
+
+    def set_filled(self, harness: str) -> None: ...
     def close(self) -> None: ...
 
 
@@ -576,6 +581,9 @@ class _Passes:
     """The files of each live session."""
     pending: deque[Source] = field(default_factory=deque)
     """The sources the sweep under way has not looked at yet."""
+    unfilled: deque[tuple[Source, int]] | None = None
+    """What is still to be read again for its touches alone, and from which byte (`_fill`); None
+    before the first sweep."""
     listed: bool = False
     """Whether a sweep was started: before that, transcripts may hold more than the store."""
     runs: dict[str, LiveRun] | None = None
@@ -831,10 +839,15 @@ class _Passes:
         self.projects = listing.projects
         self.pending.extend(listing.sources)
         self.listed = True
+        if self.unfilled is None:
+            self.unfilled = deque((source, 0) for source in listing.sources)
 
     def sweep_slice(self) -> int:
-        """Collect pending sources for `SLICE_SECONDS`. Returns the store's last `seq`."""
+        """Collect pending sources for `SLICE_SECONDS`, and once there are none, fill the touch
+        store (`_fill`). Returns the store's last `seq`."""
         deadline = time.monotonic() + SLICE_SECONDS
+        if not self.pending and self.unfilled:
+            self._fill(self.unfilled, deadline)
         with self._store() as conn:
             while self.pending and time.monotonic() < deadline:
                 # Taken off first, so one that cannot be stored is not tried again and again.
@@ -858,6 +871,46 @@ class _Passes:
                     tracked.settled.pop(source.key, None)  # a settled agent that ran again
                     tracked.quiet.discard(source.key)
             return last_seq(conn)
+
+    def _fill(self, unfilled: deque[tuple[Source, int]], deadline: float) -> None:
+        """Read the sources of `unfilled` again, until `deadline`, for the touches from before there
+        was a store for them. The events in them are stored already, so a pass that looks for what
+        is new never comes to these lines: after an upgrade the map would be empty although agents
+        worked all day. It is done once for a store. A touch that is there already is not added
+        again. When touches cannot be kept it is given up, and done at the next start."""
+        if self.touches is None:
+            unfilled.clear()
+            return
+        try:
+            if self.touches.is_filled(self.harness.id):
+                unfilled.clear()
+                return
+            since = self.touches.since()
+            while unfilled and time.monotonic() < deadline:
+                source, offset = unfilled.popleft()
+                try:
+                    if source.path.stat().st_mtime < since.timestamp():
+                        continue
+                    parsed = self.harness.parse(
+                        source,
+                        offset,
+                        machine=self.machine,
+                        home=str(Path.home()),
+                        limit=READ_LIMIT,
+                        touches_since=since,
+                    )
+                except Exception as error:  # one bad file must not hide the ones after it
+                    self.failures.report(f"cannot read {source.key}", error)
+                    continue
+                if parsed.touches:
+                    self.touches.add(parsed.touches)
+                if parsed.more:
+                    unfilled.appendleft((source, parsed.offset))
+            if not unfilled:
+                self.touches.set_filled(self.harness.id)
+        except Exception as error:
+            unfilled.clear()
+            self.failures.report("cannot keep touches", error)
 
     def flush_drift(self, *, everything: bool = False) -> int:
         """Store the drift events that are due (`DriftTotals.flush`). Returns the last `seq`."""
@@ -944,7 +997,7 @@ async def run(
                         feed.publish(await in_thread(passes.flush_drift, worker))
                     except Exception as error:
                         failures.report("cannot store drift", error)
-            elif passes.pending and clock() >= next_slice:
+            elif (passes.pending or passes.unfilled) and clock() >= next_slice:
                 try:
                     feed.publish(await in_thread(passes.sweep_slice, worker))
                 except Exception as error:
