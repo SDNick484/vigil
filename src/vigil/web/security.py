@@ -115,8 +115,8 @@ MAP_PATH = "/api/v1/map"
 
 INGEST_PREFIX = "/ingest/"
 
-_INGEST = re.compile(r"/ingest/([^/]+)/(sessions|heartbeat|events)")
-_INGEST_METHODS = {"sessions": "PUT", "heartbeat": "POST", "events": "POST"}
+_INGEST = re.compile(r"/ingest/([^/]+)/(sessions|heartbeat|events|map)")
+_INGEST_METHODS = {"sessions": "PUT", "heartbeat": "POST", "events": "POST", "map": "POST"}
 
 
 class Admitted(NamedTuple):
@@ -417,7 +417,7 @@ def authorize(grant: Grant, method: str, path: str) -> Refusal | None:
     - `observe` covers no method but GET and HEAD, whatever the path, and those everywhere but
       under `/ingest/`.
     - Ingest (anything under `/ingest/`) is only ever `PUT /ingest/{name}/sessions`,
-      `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` with a `push` grant bound
+      `POST` to `heartbeat`, `events`, and `map` beside it, with a `push` grant bound
       to `name`; `full` does not cover it either.
     - `full` covers everything else.
     - `read` covers GET and HEAD under `/api/v1/` only, and not `/api/v1/map`, which has paths.

@@ -485,7 +485,9 @@ def test_every_page_links_to_the_live_page(
 
 
 def test_the_hub_has_no_route_that_starts_or_answers_anything(hub_app: FastAPI) -> None:
-    allowed_posts = {"/login", "/logout", "/ingest/{name}/heartbeat", "/ingest/{name}/events"}
+    allowed_posts = {"/login", "/logout"} | {
+        f"/ingest/{{name}}/{what}" for what in ("heartbeat", "events", "map")
+    }
     # `hub_app.routes` holds the included routers and not their routes.
     posts = {
         route.path

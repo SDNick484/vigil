@@ -687,6 +687,7 @@ def test_scope_matrix(scoped_app: FastAPI, hub_app: FastAPI) -> None:
     assert sorted(path for path, _ in ingest) == [
         "/ingest/{name}/events",
         "/ingest/{name}/heartbeat",
+        "/ingest/{name}/map",
         "/ingest/{name}/sessions",
     ]
     verdicts = set()

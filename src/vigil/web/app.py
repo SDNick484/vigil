@@ -23,7 +23,8 @@ from vigil.harness.adapters import claude_code
 from vigil.hub import HUB_DIR, HubStore
 from vigil.index.db import connect
 from vigil.index.scanner import ScanStats
-from vigil.paths import data_dir, fleet_path, index_path, touches_path
+from vigil.maps import store as hub_maps
+from vigil.paths import data_dir, fleet_path, index_path, maps_path, touches_path
 from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
@@ -104,7 +105,8 @@ def create_app(
     is ignored. The machines' snapshots (`vigil.hub.HubStore`, in the data dir's `hub/`) are
     read on startup, and when each was last seen is written on shutdown. The events they send go
     into the fleet store (`vigil.fleet.store`), which the first batch creates; old ones are deleted
-    from it (`vigil.fleet.retention`).
+    from it (`vigil.fleet.retention`). The map data they send is kept apart, for a day
+    (`vigil.maps.store`).
 
     With `config.hub`, this machine's sessions are pushed to that hub while the service runs
     (`vigil.push.run_push_loop`, started after the watcher, whose scans it follows; stopped on
@@ -133,6 +135,7 @@ def create_app(
     )
     if is_hub:
         web.hub = HubStore(data_dir() / HUB_DIR, config.machines, config.hub_mode.stale_after)
+        web.hub_maps = hub_maps.HubMaps(maps_path(), [one.name for one in config.machines])
     if is_hub or config.fleet.enabled:
         web.fleet = functools.partial(open_store, fleet_path())
     if not is_hub:
@@ -177,12 +180,13 @@ def create_app(
         if web.hub is not None:
             store = web.hub
             await asyncio.to_thread(store.load)
-            assert web.fleet is not None  # set above
+            assert web.fleet is not None and web.hub_maps is not None  # set above
+            expiring = asyncio.create_task(hub_maps.run(web.hub_maps), name="vigil-maps")
             retaining = fleet_service.start_hub(web.fleet, fleet_path())
             try:
                 yield
             finally:
-                await fleet_service.end(retaining)
+                await fleet_service.end(retaining, expiring)
                 await asyncio.to_thread(store.flush, force=True)
             return
         # A review still marked running was cut off when the service last stopped.

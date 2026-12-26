@@ -34,6 +34,7 @@ from vigil.harness.claude.cli import (
 )
 from vigil.harness.claude.waiting import with_registry
 from vigil.hub import HubStore
+from vigil.maps.store import HubMaps
 from vigil.peers import PeerHub
 from vigil.push import HubPusher
 from vigil.review.runner import ReviewSlot
@@ -164,6 +165,9 @@ class WebState:
 
     maps: Maps | None = None
     """Makes the maps of `/map`; None on a hub, and when touches are not kept."""
+
+    hub_maps: HubMaps | None = None
+    """The map data that machines sent; set only in hub mode."""
 
     def reload_config(self) -> None:
         """Re-read the config file (`vigil.paths.config_path`, where `vigil serve` reads it) after

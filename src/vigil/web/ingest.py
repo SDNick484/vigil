@@ -7,6 +7,8 @@
 - `POST /ingest/{name}/events`: a batch of the machine's fleet events (`vigil.fleet.events`), which
   the hub keeps in its fleet store. The answer names the hub's cursor, which decides what the
   machine sends next.
+- `POST /ingest/{name}/map`: the map data of the repositories that the machine shares
+  (`vigil.maps.wire`), which the hub keeps for a day (`vigil.maps.store`).
 
 The guard lets only a `push` credential bound to `{name}` this far (`vigil.web.security`), with
 no `Origin` needed: these are not browser requests. `{name}` must also be one of the hub's
@@ -33,6 +35,8 @@ from vigil.fleet.store import event_bytes, last_seq
 from vigil.fleet.store import ingest as store_batch
 from vigil.hub import MAX_SNAPSHOT_BYTES, HubStore
 from vigil.index.db import to_db
+from vigil.maps import store as map_store
+from vigil.maps import wire as map_wire
 from vigil.web import hub_only, state
 from vigil.wire import SnapshotError, parse_snapshot
 
@@ -297,3 +301,41 @@ async def post_events(request: Request, name: str) -> JSONResponse:
             "hub: dropped %d of %d events from %s: %s", dropped, batch.count, name, batch.problem
         )
     return _answer(200, ok=True, acked=acked, dropped=dropped)
+
+
+@router.post(
+    "/ingest/{name}/map",
+    responses={
+        **_REFUSALS,
+        409: {"description": "the hub wants a message that begins again, with no `base`"},
+        500: {},
+        507: {"description": "the lists of files take more space than a machine may use here"},
+    },
+)
+async def post_map(request: Request, name: str) -> JSONResponse:
+    """Store the map data of the repositories that machine `name` shares (`vigil.maps.wire`): those
+    the message does not name are deleted, and the rest adds to what `base` stands for, or begins
+    again when it is null. Answers `{"ok": true, "base": "<16 hex digits>"}`, the `base` of the next
+    message, or 409 `{"ok": false, "need_all": true}` when it does not fit what is here. Otherwise
+    `{"ok": false, "reason": "..."}` with 403, 413, 422, 500, or 507, and nothing has changed."""
+    store = _store(request, name)
+    if isinstance(store, JSONResponse):
+        return store
+    body = await read_capped(request, map_wire.MAX_BYTES)
+    if body is None:
+        return _refused(413, f"map larger than {map_wire.MAX_BYTES // (1024 * 1024)} MiB")
+    maps = state(request).hub_maps
+    assert maps is not None  # a hub always has them (`create_app`)
+    try:
+        message = await asyncio.to_thread(map_wire.parse, body)
+        taken = await asyncio.to_thread(maps.take, name, message)
+    except map_wire.MapError as error:
+        return _refused(422, str(error))
+    except map_store.NeedsAll:
+        return _answer(409, ok=False, need_all=True)
+    except map_store.Full:
+        return _refused(507, f"the lists of files of {name!r} are too large together")
+    except (OSError, sqlite3.Error) as error:
+        _log.error("hub: could not store the map of %s: %s", name, type(error).__name__)
+        return _refused(500, "could not store the map")
+    return _answer(200, ok=True, base=taken.base)

@@ -498,7 +498,7 @@ The pages also fetch two HTML fragments: `GET /sessions/{id}/reviews/{rid}` (one
 reloads itself while it runs) and `GET /reviews/{rid}/suggestions/{i}/change` (a file
 suggestion's diff and its Apply form, or the text to copy and why).
 
-On a hub (`mode = "hub"`), machines push their sessions and events to three more endpoints, outside
+On a hub (`mode = "hub"`), machines push what they share to four more endpoints, outside
 `/api/v1`. Only a `push` credential bound to `{name}` may use them (see Scopes under
 [Remote access](#remote-access)), with no `Origin` header, and `{name}` must be one of the hub's
 `machines`; on a vigil that is not a hub they answer 404.
@@ -526,6 +526,20 @@ On a hub (`mode = "hub"`), machines push their sessions and events to three more
   event the hub holds without a gap before it, from which the machine goes on, and how many of
   these it left out because they did not fit its rules. A malformed envelope, or an event that
   names another machine, refuses the whole batch (422).
+- `POST /ingest/{name}/map` stores the [map](#map) data of the repositories that the machine shares:
+  `{"format": 1, "base": "<16 hex digits or null>", "harnesses": {"claude-code": "lines"},
+  "repositories": [{"name", "listing", "files", "changed", "uses"}]}`, at most 20 repositories and
+  4 MiB. `files` are `[path, size]` pairs, at most 20,000, and `listing` is a name for them (64 hex
+  digits). `changed` are the paths that are not committed. Either is null when the hub has it
+  already. `uses`, at most 2,000 for each repository, are lists of a time with a zone, the harness,
+  the run, the call, the path, the operation (`read`, `search`, `edit`, `create`, or `delete`), the
+  first and the last line, whether the call succeeded (null while it runs), and how many lines the
+  file has. A path is relative, with no `..`. A repository that the message does not name is
+  deleted. The rest adds to the state that `base` names, or begins again when it is null. It answers
+  `{"ok": true, "base": "<16 hex digits>"}` for the next message, or 409
+  `{"ok": false, "need_all": true}` when the message does not fit what the hub has. Anything outside
+  this shape refuses the whole message (422), and 507 says that the lists are over 16 MiB together.
+  The hub keeps it in `$XDG_DATA_HOME/vigil/maps.db`, for 24 hours.
 
 The service only answers requests whose `Host` is `127.0.0.1`, `localhost` or `[::1]` (400
 otherwise), which stops other web sites reaching it through DNS rebinding. A POST must carry an
@@ -935,7 +949,7 @@ each in its own file and each with a scope:
 | --- | --- |
 | `read` | `GET` and `HEAD` on `/api/v1/*` only, but for `/api/v1/map`, which holds file paths. |
 | `observe` | `GET` and `HEAD` on everything but ingest: the pages, `/live`, `/map`, the API, and its change stream. It can start, change, and send nothing. |
-| `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for its bound `name` only. |
+| `push` | `PUT /ingest/{name}/sessions`, and `POST` to `/ingest/{name}/heartbeat`, `/ingest/{name}/events`, and `/ingest/{name}/map`, for its bound `name` only. |
 | `full` | Everything vigil's own pages can do (and, on a hub, browsing its pages). Not ingest. |
 
     [[server.tokens]]
@@ -1399,7 +1413,7 @@ a bearer token is not accepted in its place.
 | Who | Credential | Scope | May |
 | --- | --- | --- | --- |
 | You, in a browser | Access sign-in, email in `server.access.emails` | `full` | Browse the hub's pages: sessions list, session pages, `/api/v1`. Not ingest. |
-| A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions`, `POST /ingest/{name}/heartbeat`, and `POST /ingest/{name}/events` for that machine only. |
+| A machine | Access service token, or a `[[server.tokens]]` token, with its `machine` | `push` | `PUT /ingest/{name}/sessions`, and `POST` to `/ingest/{name}/heartbeat`, `/ingest/{name}/events`, and `/ingest/{name}/map`, for that machine only. |
 | A reader (a dashboard, a script) | Access service token with `scope = "read"`, or a `read` `[[server.tokens]]` token | `read` | `GET` and `HEAD` on `/api/v1/*` only. |
 | A viewer (a wall display) | Access service token with `scope = "observe"`, or an `observe` `[[server.tokens]]` token | `observe` | `GET` and `HEAD` on the pages, `/live`, and `/api/v1/*`. Nothing that changes anything, and not ingest. |
 | A monitor | None (vigil asks for none; what is in front of it may) | none | `GET` and `HEAD` on `/healthz` only. |
