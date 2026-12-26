@@ -6,6 +6,9 @@ All notable changes to this project are recorded here, in the style of
 
 ## [Unreleased]
 
+### Fixed
+- Two tests of what is sent to a hub no longer fail now and then on a busy machine: they looked for the touches of a call a moment before they were stored.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
