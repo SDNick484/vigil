@@ -59,9 +59,7 @@ class Machine:
         self.token.chmod(0o600)
         self.sender = self.start()
 
-    def start(
-        self, *folders: Path, keeps: bool = True, home: str = "/home/placeholder"
-    ) -> MapSender:
+    def start(self, *folders: Path, keeps: bool = True, home: str = "/home/user") -> MapSender:
         """vigil starts with these folders in `hub.maps`."""
         config = HubClientConfig(url=HUB_URL, token_file=self.token)
         self.sender = MapSender(
