@@ -118,13 +118,15 @@ def _key(touch: Touch, path: str) -> _Key:
     )
 
 
-def _named(folders: Iterable[Path]) -> list[_Shared]:
-    """The folders with a name for each: its own, and a number when it is not the first with it."""
+def _named(folders: Iterable[Path], home: str) -> list[_Shared]:
+    """The folders with a name for each: its own, and a number when it is not the first with it.
+    The home folder is `~`, as in the events: its own name is the login name."""
     found: list[_Shared] = []
     taken: dict[str, int] = {}
     for folder in folders:
-        taken[folder.name] = count = taken.get(folder.name, 0) + 1
-        found.append(_Shared(folder, folder.name if count == 1 else f"{folder.name} ({count})"))
+        name = "~" if str(folder) == home else folder.name
+        taken[name] = count = taken.get(name, 0) + 1
+        found.append(_Shared(folder, name if count == 1 else f"{name} ({count})"))
     return found
 
 
@@ -146,11 +148,11 @@ class MapSender:
         clock: Callable[[], datetime] = utc_now,
         monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
-        self._folders = _named(folders)
+        self._home = str(Path.home()) if home is None else home
+        self._folders = _named(folders, self._home)
         self._store = store
         self._harnesses = dict(harnesses)
         self._pusher = pusher
-        self._home = str(Path.home()) if home is None else home
         self._clock = clock
         self._monotonic = monotonic
         self._lister = Lister(monotonic)
@@ -432,7 +434,8 @@ class MapSender:
     def _failed(self, reason: str) -> float:
         self._backoff = min(self._backoff * 2, BACKOFF_MAX) if self._backoff else BACKOFF_START
         self._error = reason
-        if reason not in self._logged:
+        # With nothing to share, the pushes to the same hub say what is wrong with it.
+        if self._folders and reason not in self._logged:
             self._logged.add(reason)
             log.warning("maps: sending to the hub: %s", reason)
         return self._backoff

@@ -141,9 +141,10 @@ TouchOp = Literal["read", "search", "edit", "create", "delete"]
 
 @dataclass(frozen=True, slots=True)
 class Touch:
-    """One use of a file by one tool call (ADR 0018). It is not an event: it holds a path, and never
-    leaves the machine. It never holds a line's text, a search pattern, or a
-    command. Making one that makes no sense raises `ValueError`, whose text holds no path."""
+    """One use of a file by one tool call (ADR 0018). It is not an event: it holds a path, and
+    leaves the machine only for the map of a repository in `[hub] maps` (ADR 0019). It never holds a
+    line's text, a search pattern, or a command. Making one that makes no sense raises `ValueError`,
+    whose text holds no path."""
 
     ts: datetime
     """When the call was made."""
@@ -195,7 +196,7 @@ class Parsed:
     """When `more`, the `Harness.read_mark` of the file up to `offset`."""
     touches: list[Touch] = field(default_factory=list)
     """The files the calls used, when asked for: for a call that ended, what it is known to have
-    used, and for one that runs, what it says it will. They are not events, and are never sent."""
+    used, and for one that runs, what it says it will. They are not events."""
 
 
 @dataclass(frozen=True, slots=True)

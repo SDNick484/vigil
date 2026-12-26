@@ -187,7 +187,7 @@ class FleetConfig:
     enabled: bool = False
     """Whether this machine collects content-free events from its Claude Code sessions."""
     touches: bool = True
-    """Whether it also keeps, for a day and never sent, which files they used (`vigil.touches`)."""
+    """Whether it also keeps, for a day, which files they used (`vigil.touches`)."""
 
     @property
     def keeps_touches(self) -> bool:

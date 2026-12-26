@@ -59,7 +59,9 @@ class Machine:
         self.token.chmod(0o600)
         self.sender = self.start()
 
-    def start(self, *folders: Path, keeps: bool = True) -> MapSender:
+    def start(
+        self, *folders: Path, keeps: bool = True, home: str = "/home/placeholder"
+    ) -> MapSender:
         """vigil starts with these folders in `hub.maps`."""
         config = HubClientConfig(url=HUB_URL, token_file=self.token)
         self.sender = MapSender(
@@ -67,7 +69,7 @@ class Machine:
             self.store if keeps else None,
             {"claude-code": "lines"},
             HubPusher(config, "laptop", transport=httpx.MockTransport(self._answer)),
-            home="/home/placeholder",
+            home=home,
             clock=lambda: self.now,
             monotonic=lambda: self.time,
         )
@@ -256,6 +258,12 @@ def test_two_folders_of_one_name_get_two_names(
     assert machine.hub.names() == [("laptop", "app"), ("laptop", "app (2)")]
 
 
+def test_the_home_folder_does_not_tell_the_login_name(machine: Machine, repo: Path) -> None:
+    machine.did("read", repo / "src/a.py")
+    machine.start(repo, home=str(repo)).step()
+    assert machine.hub.names() == [("laptop", "~")]
+
+
 def test_a_use_that_the_hub_refuses_holds_up_no_other(machine: Machine, repo: Path) -> None:
     machine.did("read", repo / "src/a.py", run="a b")
     machine.did("read", repo / "src/b.py")
@@ -438,6 +446,18 @@ def test_a_failure_is_tried_again_ever_later(machine: Machine, repo: Path, answe
     assert waits == [5, 10, 20] and machine.sender.status()["last_error"]
     machine.sender.step()
     assert machine.sender.retry_in == 0 and machine.files() == ["src/a.py"]
+
+
+def test_a_failure_is_logged_once_and_only_with_something_to_share(
+    machine: Machine, repo: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    machine.did("read", repo / "src/a.py")
+    for folders, lines in (((), 0), ((repo,), 1)):
+        machine.answers = [403] * 3
+        machine.start(*folders)
+        for _ in range(3):
+            machine.sender.step()
+        assert caplog.text.count("the hub refused") == lines
 
 
 def test_an_answer_that_was_lost_does_no_harm(machine: Machine, repo: Path) -> None:

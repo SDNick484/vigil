@@ -216,7 +216,8 @@ events because rule 1 forbids paths in them. Decision: ADR 0018.
 | `ok` | Whether the call succeeded. Empty while it runs |
 
 A touch never holds a line's text, a search pattern, or a command. Touches live in `touches.db` on
-the dev machine for 24 hours. They are never sent, and a hub has no such file.
+the dev machine for 24 hours, and a hub has no such file. They are never sent as events. For the
+repositories that the owner lists, `vigil.touches.share` sends a map of them (section 10, ADR 0019).
 
 `parse` returns touches beside its events when it is asked for them. A call and its result are two
 records, often in two reads, and only the call holds a command. So when a result comes alone, the
@@ -404,6 +405,9 @@ of any harness are searching, reading, and editing. Decisions: ADR 0018 and ADR 
   machines share (ADR 0019): each is its machine's, and one that two machines have is two.
 - A hub draws from what it was sent and says when that was. A call of a machine that is not in
   contact is not drawn as running, as nothing would tell that it ended.
+- A machine sends what the hub does not have yet, at most every 3 seconds, and lists the files of a
+  repository again at most once a minute, and only when an agent used one since. The hub answers
+  with a name for its state, and asks for everything when a message does not fit it.
 - A hub's page follows a stream of its own (`/api/v1/map/stream`), since map data can arrive after
   the events of the same calls.
 - The layout is a pure function on the server, as for the lanes. The browser only draws.
@@ -721,7 +725,8 @@ Decisions: ADR 0009, 0011, 0012, 0013, and 0015.
 | --- | --- | --- |
 | Transcript text, prompts, replies, thinking | Always | Never in events |
 | Tool arguments and results, commands, file paths | Always | Never |
-| Touches: file paths and line numbers, for 24 hours (`touches.db`) | Always | Never |
+| Touches: file paths and line numbers, for 24 hours (`touches.db`) | Unless the repository is listed in `[hub] maps` | For a listed repository: paths from its top folder that git lists, line numbers, times, operations, and results |
+| The names and sizes of a repository's files | Unless it is listed | For a listed repository, for 24 hours (`maps.db`) |
 | Task text of a delegation | In the workspace, mode 0600, pruned with it | Never. Only its SHA-256 |
 | Worker summary and run log | Always | Never |
 | Tool names, tool kinds, model names, token counts, times, states | | Yes |
@@ -744,7 +749,8 @@ Two harness-specific fields are dropped at the adapter and never stored: the acc
 Antigravity's status line data, and the account identity in Claude Code's telemetry.
 
 Touches are not events and are not in the store the outbox reads. The outbox and the push client do
-not import the code that opens `touches.db`, and a test holds them to that (ADR 0018).
+not import the code that opens `touches.db`, and a test holds them to that (ADR 0018). One module,
+`vigil.touches.share`, reads touches to send them, and a test names it (ADR 0019).
 
 ### Trust tiers
 
@@ -929,6 +935,7 @@ that first needs it.
 | Hub mode never runs `claude` | Hub mode never runs any agent binary and has no control route |
 | Resume may only run `claude` or `tmux` | Unchanged for resume. **New:** `vigil delegate` may run a registered adapter's binary, only from the CLI, only when delegation is enabled, and only for an allowlisted repository and harness |
 | vigil may write only two files in a project folder | **New:** on `take`, vigil may create one branch and the objects it needs in an allowlisted repository, and may create and delete refs under `refs/vigil/`. It never touches the working tree, the index, or the configuration |
+| File paths never leave the machine | **New (ADR 0019):** the paths that git lists in a repository named in `[hub] maps` go to the hub, for the map. The default is none |
 | `/start` prompts are never stored | Unchanged. A delegation's task text is stored in its workspace only, and pruned with it |
 | A hub neither computes nor stores analysis | The hub stores content-free events and rollups that machines send |
 | Indexed text is cut to 500 characters | Unchanged, and the new `hub.share` setting can reduce what is sent |
