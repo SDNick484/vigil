@@ -839,7 +839,7 @@ is not `~/.gemini/antigravity-cli`, set it:
 | Subagents, with type and parent | Yes. Nothing says when one is done, so it ends with its session |
 | Tool calls, and whether they failed | Yes. A command sent to the background has no end |
 | Tokens | Yes. Input leaves out what came from the cache, as for Claude Code. What was written to the cache is not reported |
-| Files used, for the [map](#map) | Not yet |
+| Files used, for the [map](#map) | The files its own tools read, write, and edit, and not which lines. Files that a shell command used are not known, because a transcript does not say in which folder it ran |
 
 A session that is open and has not written for longer than the page shows leaves the page, as an
 idle one does, because nothing says that it still works.
@@ -891,6 +891,8 @@ and the page draws again within a second or two of a tool call.
 | --- | --- | --- | --- |
 | Claude Code: Read, Edit, and Write | Yes | Yes | The file, without lines |
 | Claude Code: shell commands | Reads and searches that vigil fully understands, and deleted files | When they are certain | No |
+| Antigravity CLI: `read_file`, `write_file`, and `edit_file` | Yes. A new file is shown as edited, as nothing says that it is new | No, and the page says so | The file |
+| Antigravity CLI: shell commands | No: a transcript does not say in which folder one ran | No | No |
 
 A file that a shell command changed (with `sed -i`, or a script) is seldom shown as edited, and then has
 only its `M`.

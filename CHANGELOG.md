@@ -26,6 +26,7 @@ All notable changes to this project are recorded here, in the style of
 - Antigravity CLI is a second harness, which vigil only observes: its sessions are in the list and on the live page, with subagents, tool calls, and tokens, and are open while a process holds their lock. It cannot say that a session waits for you, and the page says so. `harness.antigravity.home` sets its folder (#119).
 - `harness.antigravity.read_summaries` (off by default) lets vigil say that an Antigravity session waits for you, from one flag in a copy, in memory, of a database that also holds message text; the file itself is never opened as a database (#119).
 - `scripts/make_antigravity_fixture.py` turns Antigravity conversations into fixtures with no content (#119).
+- The map shows the files that Antigravity CLI's `read_file`, `write_file`, and `edit_file` calls use, without lines, which its transcripts do not give. What its shell commands used is not shown (#147).
 
 ### Changed
 - Resume and Restart with Remote Control, from the web, a peer, and `vigil resume`, no longer treat a session that could not be listed as not running: they ask Claude Code's session registry, and when that cannot tell either, they start nothing until you choose to go on (#138).

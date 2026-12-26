@@ -80,14 +80,15 @@ def start(
     scanned: asyncio.Event,
     pusher: HubPusher | None,
     changes: deque[Path] | None = None,
-    touches: collector.TouchKeeper | None = None,
+    touches: Callable[[], collector.TouchKeeper] | None = None,
     others: Sequence[Observed] = (),
 ) -> FleetTasks:
     """Start the collector for `machine`, retention, and the outbox when there is a `pusher` to
     send with. `scanned` is set by the caller after each scan of every transcript, and `changes`
-    gets the files it sees change in between. `touches` keeps the files that tool calls used, when
-    they are kept: neither the feed nor the outbox gets them. Each of `others` gets a collector of
-    its own once this machine has it. The store is first opened by the tasks, in their threads, so
+    gets the files it sees change in between. `touches` makes what keeps the files that tool calls
+    used, when they are kept: neither the feed nor the outbox gets them. Each collector has one of
+    its own, as each works in a thread of its own. Each of `others` gets a collector once this
+    machine has it. The store is first opened by the tasks, in their threads, so
     nothing here waits for it. Call `stop` with the result."""
 
     collecting = _begin(
@@ -100,14 +101,20 @@ def start(
             feed,
             scanned,
             changes=changes,
-            touches=touches,
+            touches=None if touches is None else touches(),
         ),
     )
 
     async def observe(other: Observed) -> None:
         await until_here(other.harness)
         await collector.run(
-            store, other.harness, machine, feed, other.scanned, changes=other.changes
+            store,
+            other.harness,
+            machine,
+            feed,
+            other.scanned,
+            changes=other.changes,
+            touches=None if touches is None else touches(),
         )
 
     observing = tuple(

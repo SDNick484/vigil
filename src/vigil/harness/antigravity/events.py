@@ -19,16 +19,22 @@ steps right after it, in the order of the calls (seen for 40 results, of up to f
 response), so a call's id is made from the conversation and the number of the step that will hold
 its result.
 
-Every attribute goes through `clean_attrs`, and no text of a row is read here."""
+Every attribute goes through `clean_attrs`, and no text of a row is read here, but for the file that
+a call names when the caller asks for touches (`_Touching`), which are no events."""
 
+import contextlib
+import io
 import os
 from collections import Counter
 from collections.abc import Iterator, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import IO
 
 from vigil.fleet.events import Event, clean_attrs, event_id
 from vigil.harness import ANTIGRAVITY as HARNESS
-from vigil.harness import Parsed, Source
+from vigil.harness import Parsed, Source, Touch
+from vigil.harness.antigravity import touches
 from vigil.harness.records import (
     Record,
     agent_label,
@@ -82,6 +88,9 @@ _TOKEN_ATTRS = {
     "cache_read_tokens": "gen_ai.usage.cache_read.input_tokens",
     "output_tokens": "gen_ai.usage.output_tokens",
 }
+LOOK_BACK = (2**16, 2**19, 2**22)
+"""How many bytes before the offset are searched for the call of a result, each when the one before
+was not enough. A result is a few KB, and a call can hold a whole file."""
 _ALWAYS = ("step_index", "status", "created_at")
 _OF_RESPONSE = ("model", *_TOKEN_ATTRS)
 
@@ -212,6 +221,123 @@ def _event(source: Source, fact: _Fact, machine: str) -> Event:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """A call that uses a file. It holds none of the call's other arguments."""
+
+    id: str
+    use: touches.Use
+    at: datetime
+
+
+class _Touching:
+    """Finds the touches in the rows of one read. A call and its result are often in two reads, as
+    the collector reads twice a second. The call is then looked for in the file again, so that
+    nothing has to be held from one read to the next."""
+
+    def __init__(self, source: Source, since: datetime) -> None:
+        self._source = source
+        self._since = since
+        self._calls: dict[int, _Call] = {}
+        """Of the last response, the calls without a result, by the step that will hold it."""
+        self._are_told = False
+        """Whether those calls are told as running."""
+        self._found: list[Touch] = []
+
+    def see(self, row: Record, began: datetime, ended: datetime, *, again: bool = False) -> None:
+        """Take what `row`, whose step ran from `began` to `ended`, holds of a call or a result.
+        With `again`, an earlier read told of it."""
+        kind, step = row.get("type"), _step(row)
+        if kind == RESULT:
+            call = None if step is None else self._calls.get(step)
+            status = _TOOL_STATUS.get(str(row.get("status")))
+            if step is not None and call is not None and status is not None:
+                del self._calls[step]
+                if not again:
+                    self._tell(call, ok=status == "completed")
+            return
+        # Whatever else comes, the results of the response before it are over: a row among them
+        # would have taken the step of one, and which call the next is of is then not certain.
+        self._leave()
+        if kind != RESPONSE or step is None or began < self._since:
+            return
+        # Whether the calls of a response that was cut off were made shows by their results alone.
+        self._are_told = not again and row.get("status") == "DONE"
+        for number, given in enumerate(tool_calls(row), 1):
+            use = touches.use_of(given)
+            call_id = identifier(f"{self._source.run}:{step + number}")
+            if use is not None and call_id is not None:
+                self._calls[step + number] = _Call(call_id, use, ended)
+
+    def look_back(self, handle: IO[bytes], offset: int) -> None:
+        """When the read from byte `offset` begins with a result, see again the response it is of,
+        and what came after that."""
+        rows = (row for _, _, row in read_lines(handle, offset))
+        first = next((row for row in rows if row is not None), None)
+        if first is None or first.get("type") != RESULT:
+            return
+        position = _last_response(handle, offset)
+        if position is None:
+            return
+        before: list[Record] = []
+        for start, _, row in read_lines(handle, position):
+            if start >= offset:
+                break
+            if row is not None:
+                before.append(row)
+        for row, after in zip(before, [*before[1:], first], strict=True):
+            began = utc_time(row.get("created_at"))
+            if began is not None:
+                self.see(row, began, _ended(row, began, after, None), again=True)
+
+    def found(self) -> list[Touch]:
+        """The touches, once every row of the read was seen."""
+        self._leave()
+        return self._found
+
+    def _leave(self) -> None:
+        for call in self._calls.values() if self._are_told else ():
+            self._tell(call, ok=None)
+        self._calls = {}
+
+    def _tell(self, call: _Call, *, ok: bool | None) -> None:
+        # A path that cannot be one is text a model made up.
+        with contextlib.suppress(ValueError):
+            self._found.append(
+                Touch(
+                    ts=call.at,
+                    harness=HARNESS,
+                    session=self._source.session,
+                    run=self._source.run,
+                    call_id=call.id,
+                    path=call.use.path,
+                    op=call.use.op,
+                    first_line=None,
+                    last_line=None,
+                    ok=ok,
+                )
+            )
+
+
+def _last_response(handle: IO[bytes], offset: int) -> int | None:
+    """Where the last response before byte `offset` starts; None when it is too far back."""
+    for size in LOOK_BACK:
+        position = max(0, offset - size)
+        handle.seek(max(0, position - 1))
+        if position:
+            position += len(handle.readline()) - 1  # to the next line, if not at one
+        last = None
+        while position < offset and (line := handle.readline()):
+            if RESPONSE.encode() in line:
+                _, _, row = next(read_lines(io.BytesIO(line), 0), (0, 0, None))
+                if row is not None and row.get("type") == RESPONSE:
+                    last = position
+            position += len(line)
+        if last is not None or offset <= size:
+            return last
+    return None
+
+
 type _Line = tuple[int, int, Record | None]
 
 
@@ -224,21 +350,32 @@ def _with_next(found: Iterator[_Line]) -> Iterator[tuple[_Line, _Line | None]]:
         current = after
 
 
-def parse_source(source: Source, offset: int, *, machine: str, limit: int | None = None) -> Parsed:
+def parse_source(
+    source: Source,
+    offset: int,
+    *,
+    machine: str,
+    limit: int | None = None,
+    touches_since: datetime | None = None,
+) -> Parsed:
     """The events in the complete lines of `source` from byte `offset`.
 
     With `limit`, the read stops before the line that would take it past that many bytes, and says
     so (`Parsed.more`): reading from the offset returned gives the rest. At least one line is read.
-    The start of the run comes with the read that holds its first row."""
+    The start of the run comes with the read that holds its first row. With `touches_since`, also
+    the touches of the calls made since then, by when the response that holds them began."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
     last: datetime | None = None
     end = offset
     more = False
     mark = 0
+    touching = None if touches_since is None else _Touching(source, touches_since)
     with source.path.open("rb") as handle:
         modified = datetime.fromtimestamp(os.fstat(handle.fileno()).st_mtime, UTC)
         started = offset > 0 and held_record(handle, offset)
+        if touching is not None and offset:
+            touching.look_back(handle, offset)
         for (start, line_end, row), after in _with_next(read_lines(handle, offset)):
             if limit is not None and start > offset and line_end - offset > limit:
                 more = True
@@ -257,6 +394,8 @@ def parse_source(source: Source, offset: int, *, machine: str, limit: int | None
             ended = _ended(
                 row, began, None if after is None else after[2], modified if after is None else None
             )
+            if touching is not None:
+                touching.see(row, began, ended)
             step = _step(row)
             if row.get("type") == RESPONSE:
                 key = f"@{start}" if step is None else str(step)
@@ -269,4 +408,5 @@ def parse_source(source: Source, offset: int, *, machine: str, limit: int | None
     versioned: Counter[tuple[str | None, str]] = Counter(
         {(None, name): count for name, count in drift.items()}
     )
-    return Parsed(events, end, drift, versioned, more, mark)
+    found = [] if touching is None else touching.found()
+    return Parsed(events, end, drift, versioned, more, mark, found)

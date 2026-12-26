@@ -207,9 +207,11 @@ def test_a_second_read_gives_the_same_ids(subject: Subject, home: Path) -> None:
 
 
 def test_touches_are_told_when_asked_for(subject: Subject, home: Path) -> None:
-    subject.transcript(home, subject.tool_call("t1", T1, "a") + subject.tool_call("t2", T3, "b"))
+    one, two = "/home/user/src/app/a", "/home/user/src/app/b"
+    subject.transcript(home, subject.tool_call("t1", T1, one) + subject.tool_call("t2", T3, two))
     harness = subject.adapter(home)
     source = only(harness)
+    given = {subject.call_id(call_id): call_id for call_id in ("t1", "t2")}
 
     def told(since: datetime | None) -> list[str]:
         parsed = harness.parse(source, 0, machine="desk", touches_since=since)
@@ -221,7 +223,8 @@ def test_touches_are_told_when_asked_for(subject: Subject, home: Path) -> None:
             )
             if harness.capabilities.touches == "paths":
                 assert touch.first_line is None
-        return [touch.call_id for touch in parsed.touches]
+            assert touch.path in (one, two)
+        return [given[touch.call_id] for touch in parsed.touches]
 
     tells = harness.capabilities.touches != "none"
     assert told(datetime.fromisoformat(T1)) == (["t1", "t2"] if tells else [])

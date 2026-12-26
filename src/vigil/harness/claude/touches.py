@@ -4,7 +4,6 @@ Everything here is a pure function of the call and its result, which hold file t
 search patterns: a `Use` holds none of them. A result of a shape not known here tells less, and is
 never an error. What is not sure is left out, or has no lines."""
 
-import posixpath
 import re
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
@@ -12,6 +11,7 @@ from datetime import datetime
 from typing import Any, NamedTuple
 
 from vigil.harness import TouchOp
+from vigil.harness.records import absolute_path
 from vigil.touches import shell
 
 type _Fields = dict[str, Any]
@@ -60,17 +60,6 @@ def _items(value: object) -> list[Any]:
 
 def _count(value: object) -> int | None:
     return value if type(value) is int and 0 <= value < _MOST else None
-
-
-def _place(path: object, cwd: str | None) -> str | None:
-    """`path` from `cwd`, without `.` and `..`; None when it is relative to nowhere."""
-    if not isinstance(path, str) or not path:
-        return None
-    if not path.startswith("/"):
-        if cwd is None or not cwd.startswith("/"):
-            return None
-        path = f"{cwd}/{path}"
-    return "/" + posixpath.normpath(path).lstrip("/")
 
 
 def _text(content: object) -> str:
@@ -132,7 +121,7 @@ def _edits(path: str, op: TouchOp, hunks: object) -> list[Use]:
 
 def _placed(found: Iterable[shell.Access], cwd: str | None) -> Iterator[Use]:
     for access in found:
-        path = _place(access.path, cwd)
+        path = absolute_path(access.path, cwd)
         if path is not None:
             # Lines up to the end of the file, or counted from it, are not known: a file may have
             # changed since, so it is not looked at.
@@ -159,7 +148,7 @@ def _command(call: Call, result: _Fields, text: str) -> list[Use]:
     changed: list[Use] = []
     # A shared diff can hold what another command changed that ran at the same time.
     for file in [] if diff.get("shared") is True else map(_fields, _items(diff.get("files"))):
-        path = _place(file.get("filePath"), call.cwd)
+        path = absolute_path(file.get("filePath"), call.cwd)
         if path is None:
             continue
         if file.get("deleted") is True:
@@ -197,7 +186,7 @@ def while_running(call: Call) -> list[Use]:
     """What a call that has no result yet uses, as far as its arguments say."""
     op: TouchOp = "read" if call.tool == "Read" else "edit"
     name = "file_path" if call.tool == "Read" else _EDITORS.get(call.tool)
-    path = None if name is None else _place(call.given.get(name), call.cwd)
+    path = None if name is None else absolute_path(call.given.get(name), call.cwd)
     return [] if path is None else [Use(path, op, None, None)]
 
 

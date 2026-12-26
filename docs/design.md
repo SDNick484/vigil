@@ -223,7 +223,13 @@ records, often in two reads, and only the call holds a command. So when a result
 adapter looks for its call in the transcript again, at most 4 MiB back, and holds no command
 between reads. Lines that are not certain are left empty: a file read to its end is not opened to
 count them, as it may have changed since. The collector is handed the store by `vigil.web.app` and
-does not import it, because a hub loads the collector's module too.
+does not import it, because a hub loads the collector's module too. Each harness's collector has a
+connection of its own, as it works in a thread of its own.
+
+Antigravity's results name no call, so a result belongs to the call whose turn it is by the step
+numbers (as in the events), and after any other row among the results no more of them are used. The
+time of a touch is when the response with the call ended, which is an estimate. A path that is not
+absolute is left out, because no row says which folder the session runs in.
 
 ## 7. Harness adapters
 
@@ -266,7 +272,7 @@ harness cannot report waiting" instead of showing nothing. Each entry is `yes`, 
 | Usage | Per message, deduplicated | Per step. Input excludes cached tokens, as for Claude Code; cache writes are not reported |
 | Launch | Existing resume and start only | `agy acp` (confirmed, spike D) |
 | Answer a permission request | No | Yes, for a worker vigil started (confirmed, spike D) |
-| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | None yet. A call's arguments name the file and no lines |
+| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | Paths. The arguments of `read_file`, `write_file`, and `edit_file` name the file. Nothing gives its lines, the folder a shell command ran in, or whether a written file is new |
 
 Adapter rules:
 
