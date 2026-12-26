@@ -45,6 +45,7 @@ class ServeCommand:
         # would pay for it otherwise.
         import uvicorn
 
+        from vigil.web import WebState
         from vigil.web.app import create_app
         from vigil.web.auth import AuthError
         from vigil.web.security import BindRefused, check_bind_address
@@ -73,14 +74,14 @@ class ServeCommand:
             proxy_headers=False,
             timeout_graceful_shutdown=STOP_WITHIN,
         )
-        feed = app.state.vigil.feed
+        web: WebState = app.state.vigil
 
         class Server(uvicorn.Server):
             async def shutdown(self, sockets: list[socket.socket] | None = None) -> None:
                 # Before uvicorn waits for open requests, which it does before the application's
                 # own shutdown. Not in `handle_exit`: a signal handler could interrupt this thread
-                # while it holds the feed's lock.
-                feed.close()
+                # while it holds a feed's lock.
+                web.end_streams()
                 await super().shutdown(sockets)
 
         server = Server(server_config)

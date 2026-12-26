@@ -5,18 +5,22 @@ than `KEEP` by this hub's clock. It is made by the first machine that shares a r
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from vigil.fleet.store import RunRow
 from vigil.fleet.threads import in_thread
 from vigil.index.db import connect_private, to_db
+from vigil.maps.draw import Drawer, Use, nothing
+from vigil.maps.layout import FileSize
 from vigil.maps.wire import Message, SentRepository
 
 log = logging.getLogger(__name__)
@@ -31,6 +35,18 @@ MAX_STORED_USES = 20_000
 """Most uses kept for one repository; the oldest go first."""
 
 
+LISTS_KEPT = 4
+"""How many lists of files are kept in memory, to draw from again."""
+
+_REPOSITORIES = """
+SELECT r.id, r.machine, r.name, r.listing, r.changed, m.received_at, m.harnesses,
+    ifnull((SELECT max(ts) FROM uses WHERE repository = r.id), m.received_at) AS used_at
+FROM repositories r JOIN machines m USING (machine)
+ORDER BY used_at DESC, r.machine, r.name
+"""
+"""Every repository, the one used last first."""
+
+
 class NeedsAll(Exception):
     """The message adds to something that this hub does not have."""
 
@@ -43,11 +59,33 @@ class Taken(NamedTuple):
     base: str
     """What the machine's next message adds to."""
     revision: int
-    """The store's count of messages, this one included."""
+    """A number that grows with every message."""
 
 
 def _utc_now() -> datetime:
     return datetime.now(UTC)
+
+
+def _id_of(machine: str, name: str) -> str:
+    """What a page calls a repository: the same for as long as both names are."""
+    return hashlib.sha256(f"{machine}\0{name}".encode()).hexdigest()[:12]
+
+
+def _revision(conn: sqlite3.Connection) -> int:
+    return int(conn.execute("SELECT number FROM revision").fetchone()[0])
+
+
+def _use(row: sqlite3.Row) -> Use:
+    return Use(
+        ts=datetime.fromisoformat(row["ts"]),
+        harness=row["harness"],
+        run=row["run"],
+        path=row["path"],
+        op=row["op"],
+        first_line=row["first_line"],
+        last_line=row["last_line"],
+        ok=None if row["ok"] is None else bool(row["ok"]),
+    )
 
 
 class HubMaps:
@@ -61,6 +99,8 @@ class HubMaps:
         self._machines = tuple(machines)
         self._clock = clock
         self._lock = threading.Lock()
+        self._drawer = Drawer()
+        self._lists: dict[tuple[str, str, str], Sequence[FileSize]] = {}
 
     def _open(self) -> sqlite3.Connection:
         return connect_private(self._path, "vigil.maps")
@@ -110,8 +150,10 @@ class HubMaps:
         ).fetchone()[0]
         if (size or 0) > MAX_STORED_BYTES:
             raise Full
+        # By the clock, so that a store made anew goes on from the one before.
         revision = conn.execute(
-            "UPDATE revision SET number = number + 1 RETURNING number"
+            "UPDATE revision SET number = max(number + 1, ?) RETURNING number",
+            (int(now.timestamp() * 1000),),
         ).fetchone()[0]
         return Taken(base, revision)
 
@@ -132,6 +174,7 @@ class HubMaps:
                 (machine, sent.name, sent.listing, files),
             ).fetchone()[0]
             self._forget_unlisted(conn, number, listed)
+            self._lists.pop((machine, sent.name, sent.listing), None)
         elif row is None or row["listing"] != sent.listing:
             raise NeedsAll
         else:
@@ -192,6 +235,93 @@ class HubMaps:
             "(SELECT seq FROM uses WHERE repository = ? ORDER BY ts DESC, seq DESC LIMIT ?)",
             (number, number, MAX_STORED_USES),
         )
+
+    def revision(self) -> int:
+        """The number of the last message stored; 0 when there is none."""
+        with self._lock:
+            if not self._path.is_file():
+                return 0
+            with contextlib.closing(self._open()) as conn:
+                return _revision(conn)
+
+    def read(
+        self,
+        *,
+        cols: int,
+        rows: int,
+        minutes: int,
+        silent: Collection[str],
+        runs: Callable[[str, list[str]], Mapping[str, RunRow]],
+        repo: str | None = None,
+        have: str | None = None,
+    ) -> dict[str, Any]:
+        """The map of the repository `repo`, as `vigil.touches.view.Maps.read` gives a machine its
+        own. `repositories` say which `machine` each is on, and `sent` when that of the one drawn
+        last sent something. A call never runs on a machine that is `silent`. `runs` gives what is
+        known of a machine's runs by their ids. `cursor` is the `revision`."""
+        with self._lock:
+            now = self._clock()
+            if not self._path.is_file():
+                return nothing(now, minutes, {}) | {"cursor": 0}
+            with contextlib.closing(self._open()) as conn:
+                answer = nothing(now, minutes, {}) | {"cursor": _revision(conn)}
+                found = conn.execute(_REPOSITORIES).fetchall()
+                if not found:
+                    return answer
+                ids = [_id_of(row["machine"], row["name"]) for row in found]
+                chosen = found[ids.index(repo) if repo in ids else 0]
+                uses = conn.execute(
+                    "SELECT * FROM uses WHERE repository = ? ORDER BY ts, seq", (chosen["id"],)
+                ).fetchall()
+                files = self._files(conn, chosen)
+            machine = chosen["machine"]
+            totals = {row["path"]: row["total"] for row in uses if row["total"] is not None}
+            is_silent = machine in silent
+            return (
+                answer
+                | {
+                    "harnesses": json.loads(chosen["harnesses"]),
+                    "repositories": [
+                        {
+                            "id": number,
+                            "name": row["name"],
+                            "machine": row["machine"],
+                            "at": row["used_at"],
+                        }
+                        for number, row in zip(ids, found, strict=True)
+                    ],
+                    "sent": {
+                        "machine": machine,
+                        "at": datetime.fromisoformat(chosen["received_at"]).isoformat(),
+                        "silent": is_silent,
+                    },
+                }
+                | self._drawer.draw(
+                    _id_of(machine, chosen["name"]),
+                    files,
+                    json.loads(chosen["changed"]),
+                    [_use(row) for row in uses if not (is_silent and row["ok"] is None)],
+                    cols=cols,
+                    rows=rows,
+                    since=now - timedelta(minutes=minutes),
+                    now=now,
+                    runs=runs(machine, sorted({row["run"] for row in uses})),
+                    total=lambda use: totals.get(use.path),
+                    have=have,
+                )
+            )
+
+    def _files(self, conn: sqlite3.Connection, repository: sqlite3.Row) -> Sequence[FileSize]:
+        """Its files, read again only when the list is another than the last time."""
+        key = (repository["machine"], repository["name"], repository["listing"])
+        if key not in self._lists:
+            files = conn.execute(
+                "SELECT files FROM repositories WHERE id = ?", (repository["id"],)
+            ).fetchone()["files"]
+            self._lists[key] = [FileSize(path, size) for path, size in json.loads(files)]
+            while len(self._lists) > LISTS_KEPT:
+                del self._lists[next(iter(self._lists))]
+        return self._lists[key]
 
     def expire(self) -> None:
         """Delete what is older than `KEEP`, and all of a machine that is not in the config."""

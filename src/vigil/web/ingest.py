@@ -338,4 +338,5 @@ async def post_map(request: Request, name: str) -> JSONResponse:
     except (OSError, sqlite3.Error) as error:
         _log.error("hub: could not store the map of %s: %s", name, type(error).__name__)
         return _refused(500, "could not store the map")
+    state(request).map_feed.publish(taken.revision)
     return _answer(200, ok=True, base=taken.base)

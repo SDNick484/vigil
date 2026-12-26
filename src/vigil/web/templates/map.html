@@ -10,12 +10,12 @@
   <link rel="stylesheet" href="/static/fleet/map.css">
   <script type="module" src="/static/fleet/map.js"></script>
 </head>
-<body class="live map">
+<body class="live map"{% if request.app.state.vigil.config.mode == "hub" %} data-hub{% endif %}>
   <header>
     <a class="brand" href="/">vigil</a>
     <nav>
       <a href="/">Sessions</a>
-      <a href="/usage">Usage</a>
+      {% if request.app.state.vigil.config.mode != "hub" %}<a href="/usage">Usage</a>{% endif %}
       <a href="/live">Live</a>
       <a href="/map" aria-current="page">Map</a>
     </nav>

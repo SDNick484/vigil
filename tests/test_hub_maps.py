@@ -13,13 +13,15 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from tests.conftest import FULL, PUSH_DESK, PUSH_LAPTOP, READ, HubEnv
+from tests.conftest import FULL, PUSH_DESK, PUSH_LAPTOP, READ, HubEnv, state_event
 from tests.test_hub_mode import local
 from tests.test_watcher import wait_for
 from vigil.config import load_config
+from vigil.fleet.events import to_wire
 from vigil.maps import store, wire
 from vigil.maps.store import HubMaps
 from vigil.web.app import create_app
+from vigil.web.fleet import LIVE_CSP
 
 ClientFor = Callable[..., TestClient]
 NOW = datetime(2026, 1, 31, 12, tzinfo=UTC)
@@ -480,3 +482,144 @@ def test_a_hub_deletes_what_is_old_when_it_starts(hub_env: HubEnv) -> None:
     app: FastAPI = create_app(load_config(hub_env.config_path))
     with local(app):
         assert wait_for(lambda: count() == 0, 5)
+
+
+# What the hub draws.
+
+
+def drawn(hub: Hub, **asked: Any) -> dict[str, Any]:
+    given: dict[str, Any] = {"cols": 120, "rows": 40, "minutes": 180, "silent": set()} | asked
+    return hub.maps.read(runs=given.pop("runs", lambda *_: {}), **given)
+
+
+def test_with_nothing_sent_there_is_nothing_to_draw(hub: Hub) -> None:
+    data = drawn(hub)
+    assert (data["repositories"], data["repo"], data["cursor"]) == ([], None, 0)
+    assert not hub.path.exists()
+
+
+def test_a_repository_is_drawn_from_what_was_sent(hub: Hub) -> None:
+    hub.take(message(repository(uses=[use(), use("src/b.py", "c2", op="edit", ok=False)])))
+    data = drawn(hub)
+    assert [(one["machine"], one["name"]) for one in data["repositories"]] == [("laptop", "app")]
+    assert data["repo"] == data["repositories"][0]["id"]
+    assert {tile["path"] for tile in data["tiles"]} == {"src/a.py", "src/b.py"}
+    files = {file["path"]: file for file in data["files"]}
+    assert files["src/a.py"]["ranges"]["read"] == [[3, 9]] and files["src/a.py"]["total"] == 100
+    assert files["src/b.py"]["failed"] and files["src/b.py"]["changed"]
+    assert data["harnesses"] == {"claude-code": "lines"}
+    assert data["sent"] == {"machine": "laptop", "at": NOW.isoformat(), "silent": False}
+
+
+def test_one_repository_on_two_machines_is_two(hub: Hub) -> None:
+    hub.take(message(repository()))
+    later = (NOW - timedelta(seconds=5)).isoformat()
+    hub.take(message(repository(uses=[use("src/b.py", at=later)])), "desk")
+    data = drawn(hub)
+    assert [one["machine"] for one in data["repositories"]] == ["laptop", "desk"]  # by last use
+    first, second = (one["id"] for one in data["repositories"])
+    assert first != second
+    assert [file["path"] for file in drawn(hub, repo=second)["files"]] == ["src/b.py"]
+    assert drawn(hub, repo="0" * 12)["repo"] == first
+
+
+def test_a_silent_machine_runs_nothing(hub: Hub) -> None:
+    hub.take(message(repository(uses=[use(), use("src/b.py", "c2", ok=None)])))
+    assert len(drawn(hub)["files"]) == 2
+    data = drawn(hub, silent={"laptop"})
+    assert [file["path"] for file in data["files"]] == ["src/a.py"]
+    assert data["sent"]["silent"] is True
+
+
+def test_the_runs_are_asked_for_by_machine(hub: Hub) -> None:
+    hub.take(message(repository()), "desk")
+    asked = []
+
+    def runs(machine: str, wanted: list[str]) -> dict[str, Any]:
+        asked.append((machine, wanted))
+        return {}
+
+    drawn(hub, runs=runs)
+    assert asked == [("desk", ["s1"])]
+
+
+def test_the_length_that_was_last_told_counts(hub: Hub) -> None:
+    longer = use(call="c2", at=(NOW + timedelta(seconds=1)).isoformat(), total=120)
+    unknown = use(call="c3", at=(NOW + timedelta(seconds=2)).isoformat(), total=None)
+    hub.now += timedelta(minutes=1)
+    hub.take(message(repository(uses=[use(), longer, unknown])))
+    assert drawn(hub)["files"][0]["total"] == 120
+
+
+def test_the_tiles_are_left_out_when_the_page_has_them(hub: Hub) -> None:
+    hub.take(message(repository()))
+    name = drawn(hub)["layout"]
+    assert drawn(hub, have=name)["tiles"] is None
+
+
+def test_the_cursor_moves_with_every_message_also_in_a_new_store(hub: Hub) -> None:
+    hub.take(message(repository()))
+    first = drawn(hub)["cursor"]
+    hub.take(message(repository()))
+    second = drawn(hub)["cursor"]
+    for path in hub.path.parent.glob("maps.db*"):
+        path.unlink()
+    hub.now += timedelta(seconds=1)
+    hub.take(message(repository()))
+    assert first < second < drawn(hub)["cursor"]
+
+
+ASK = "/api/v1/map?cols=120&rows=40"
+
+
+def test_the_hub_answers_with_the_map(hub_client_for: ClientFor) -> None:
+    client = hub_client_for(FULL)
+    assert client.get(ASK).json()["repositories"] == []
+    hub_client_for(PUSH_LAPTOP).post("/ingest/laptop/map", json=now_message())
+    data = client.get(ASK).json()
+    assert [file["path"] for file in data["files"]] == ["src/a.py"]
+    # It pushed no sessions and no heartbeat, so nothing says that it is still there.
+    assert data["sent"]["silent"] is True
+    assert client.get("/api/v1/map/cursor").json() == {"cursor": data["cursor"]}
+
+
+@pytest.mark.parametrize("token", [READ, PUSH_LAPTOP])
+def test_the_hub_gives_paths_to_no_other_program(token: str, hub_client_for: ClientFor) -> None:
+    hub_client_for(PUSH_LAPTOP).post("/ingest/laptop/map", json=now_message())
+    answer = hub_client_for(token).get(ASK)
+    assert answer.status_code == 403 and "src" not in answer.text
+
+
+def test_the_label_of_a_run_comes_from_its_events(
+    hub_env: HubEnv, hub_client_for: ClientFor
+) -> None:
+    client = hub_client_for(PUSH_LAPTOP)
+    event = to_wire(state_event("s1", datetime.now(UTC), "running", machine="laptop"))
+    sent = {"format": 1, "epoch": "0" * 16, "first_seq": 1, "events": [event]}
+    assert client.post("/ingest/laptop/events", json=sent).json()["dropped"] == 0
+    client.post("/ingest/laptop/map", json=now_message())
+    (run,) = hub_client_for(FULL).get(ASK).json()["runs"]
+    assert (run["run"], run["label"], run["ended"]) == ("s1", "main", False)
+
+
+def test_the_stream_tells_of_map_data(hub_app: FastAPI, hub_client_for: ClientFor) -> None:
+    feed = hub_app.state.vigil.map_feed
+    client = hub_client_for(PUSH_LAPTOP)
+    client.post("/ingest/laptop/map", json=now_message())
+    assert feed.cursor == hub_client_for(FULL).get("/api/v1/map/cursor").json()["cursor"] > 0
+    assert hub_app.state.vigil.feed.cursor == 0  # the live page has nothing to read
+
+
+def test_a_machine_has_no_stream_of_its_own_for_the_map(web_client: TestClient) -> None:
+    assert web_client.get("/api/v1/map/cursor").status_code == 404
+    assert web_client.get("/api/v1/map/stream").status_code == 404
+
+
+def test_the_hub_has_the_page_and_links_to_it(hub_client_for: ClientFor) -> None:
+    client = hub_client_for(FULL)
+    page = client.get("/map")
+    assert page.status_code == 200
+    assert page.headers["content-security-policy"] == LIVE_CSP
+    assert "data-hub" in page.text and "/usage" not in page.text
+    for path in ("/", "/live"):
+        assert client.get(path).text.count('<a href="/map">Map</a>') == 1

@@ -178,8 +178,15 @@ async def stream(request: Request, after: str | None = None) -> StreamingRespons
         with contextlib.closing(fleet()) as conn:
             return last_seq(conn)
 
+    return await follow(request, state(request).feed, stored, after)
+
+
+async def follow(
+    request: Request, feed: FleetFeed, stored: Callable[[], int], after: str | None
+) -> StreamingResponse:
+    """The answer that tells of every change `feed` does, as `stream` says. `stored` reads the
+    cursor from the store that the feed is about."""
     # The feed starts at 0 with the service, whatever the store already holds.
-    feed = state(request).feed
     feed.publish(await asyncio.to_thread(stored))
     given = (request.headers.get("last-event-id"), after)
     seen = next((int(value) for value in given if value and _CURSOR.fullmatch(value)), feed.cursor)

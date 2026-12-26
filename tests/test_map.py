@@ -11,13 +11,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from tests.conftest import (
-    FULL,
     FakeBin,
-    HubEnv,
     VigilEnv,
     make_event,
     state_event,
@@ -444,17 +441,6 @@ def test_with_touches_off_the_api_says_so_and_the_page_answers(
         assert client.get("/map").status_code == 200
 
 
-def test_a_hub_has_no_map_and_no_link_to_one(
-    hub_env: HubEnv, hub_app: FastAPI, hub_client_for: ClientFor
-) -> None:
-    client = hub_client_for(FULL)
-    assert client.get("/map").status_code == 404
-    assert client.get("/api/v1/map?cols=120&rows=40").status_code == 404
-    for page in ("/", "/live"):
-        assert "/map" not in client.get(page).text
-    assert not list(hub_env.data_dir.glob("touches.db*"))
-
-
 def test_every_page_of_a_machine_links_to_the_map(web_client: TestClient) -> None:
     for page in ("/", "/live"):
         assert web_client.get(page).text.count('<a href="/map">Map</a>') == 1
@@ -474,6 +460,7 @@ def test_a_read_token_gets_no_paths() -> None:
 def test_the_page_is_strict_and_self_contained(web_client: TestClient) -> None:
     page = web_client.get("/map")
     assert page.headers["content-security-policy"] == LIVE_CSP
+    assert "data-hub" not in page.text
     assert "<script>" not in page.text and "style" not in page.text.replace("stylesheet", "")
     assert not re.search(r"\son\w+=", page.text)
     linked = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)

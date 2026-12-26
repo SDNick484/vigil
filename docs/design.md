@@ -433,10 +433,14 @@ Decision: ADR 0007.
 ### Map
 
 `/map` draws one repository as a treemap and lights the files, and the lines in them, that agents
-of any harness are searching, reading, and editing. Decision: ADR 0018.
+of any harness are searching, reading, and editing. Decisions: ADR 0018 and ADR 0019.
 
-- It exists on the collector only. In hub mode `/map` and `/api/v1/map` answer 404, and no page of
-  the hub links to them.
+- On a collector it is about the repositories of that machine. On a hub it is about those that
+  machines share (ADR 0019): each is its machine's, and one that two machines have is two.
+- A hub draws from what it was sent and says when that was. A call of a machine that is not in
+  contact is not drawn as running, as nothing would tell that it ended.
+- A hub's page follows a stream of its own (`/api/v1/map/stream`), since map data can arrive after
+  the events of the same calls.
 - The layout is a pure function on the server, as for the lanes. The browser only draws.
 - The files are those that `git ls-files` and `git status` name. Two worktrees of one repository
   light the same file.
