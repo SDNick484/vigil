@@ -375,8 +375,9 @@ def test_no_path_is_sent_to_the_hub(vigil_env_with_fleet: VigilEnv, tmp_path: Pa
         )
         # The call itself was sent, and its file was kept here.
         assert wait_for(lambda: any(b"read1" in one.content for one in hub.requests), WITHIN)
+        # An event is stored, and may be sent, a moment before the touches of its call are kept.
         with contextlib.closing(open_store(touches_path())) as conn:
-            assert [one.path for one in recent(conn, T0)] == [PATH]
+            assert wait_for(lambda: [one.path for one in recent(conn, T0)] == [PATH], WITHIN)
         pages = ["/", "/live", "/api/v1/sessions", "/api/v1/lanes", "/api/v1/health"]
         shown = [client.get(page).content for page in pages]
     sent = [request.content for request in hub.requests]

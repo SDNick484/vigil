@@ -411,9 +411,14 @@ def test_no_path_is_sent_to_the_hub(repo: Path, tmp_path: Path) -> None:
         # The calls were sent, and their files were kept here.
         for call in (b"agy-root:2", b"agy-root:3"):
             assert wait_for(functools.partial(was_sent, call), WITHIN)
+        # An event is stored, and may be sent, a moment before the touches of its call are kept.
         with contextlib.closing(open_store(touches_path())) as conn:
-            kept = [one for one in recent(conn, START) if one.harness == ANTIGRAVITY]
-        assert [Path(one.path).name for one in kept] == ["a.py", "b.py"]
+
+            def names() -> list[str]:
+                kept = [one for one in recent(conn, START) if one.harness == ANTIGRAVITY]
+                return [Path(one.path).name for one in kept]
+
+            assert wait_for(lambda: names() == ["a.py", "b.py"], WITHIN), names()
         pages = ["/", "/live", "/api/v1/sessions", "/api/v1/lanes", "/api/v1/health"]
         shown = [client.get(page).content for page in pages]
         with contextlib.closing(app.state.vigil.fleet()) as conn:
