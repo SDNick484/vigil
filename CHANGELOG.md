@@ -116,6 +116,7 @@ All notable changes to this project are recorded here, in the style of
 - A mistyped command or choice now gets a suggestion (`vigil ugprade`: "maybe you meant 'upgrade'?").
 
 ### Fixed
+- The map answers when an agent searched a folder whose path is a file in another worktree of the repository; it failed with an error (#158).
 - A session started with a local command such as `/model` (or a `!` bash-mode command) is named after the first typed prompt, and command output is no longer taken for a prompt.
 - Resume, Restart with Remote Control and the attach command shown pass `claude attach` and `claude stop` the 8-character job id they require, not the full session id they refuse (Resume's attach command had been wrong since v1).
 - After `claude --bg`, vigil follows the session that actually started (its job id from the output, its full id from `claude agents --json`): a copy of a background session resumed with flags (the answer says so with `copy_of`), or a new session's own id, since `--bg` ignores `--session-id`.

@@ -203,7 +203,7 @@ class _Lister:
             opened = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
         except OSError:
             return None
-        with open(opened, "rb") as file:
+        try:
             status = os.fstat(opened)
             if not stat.S_ISREG(status.st_mode) or status.st_size > MAX_COUNTED:
                 return None
@@ -211,10 +211,12 @@ class _Lister:
             known = self._counts.get(path)
             if known is not None and known[0] == key:
                 return known[1]
-            try:
+            with open(opened, "rb", closefd=False) as file:
                 text = file.read(MAX_COUNTED)
-            except OSError:
-                return None
+        except OSError:
+            return None
+        finally:
+            os.close(opened)
         lines = text.count(b"\n") + (text != b"" and not text.endswith(b"\n"))
         self._counts[path] = (key, lines)
         return lines
