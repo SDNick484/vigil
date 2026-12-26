@@ -1,5 +1,6 @@
 """Antigravity CLI as a `vigil.harness.Harness`: observed only, from its transcripts, the link files
-of its subagents, and the locks of its open sessions. The work is in the modules beside this one."""
+of its subagents, the locks of its open sessions, and, when allowed, one flag of its summaries. The
+work is in the modules beside this one."""
 
 import os
 from collections.abc import Collection, Mapping
@@ -21,9 +22,12 @@ from vigil.harness import (
     VersionRange,
     records,
 )
-from vigil.harness.antigravity import events, facts, files, presence, program
+from vigil.harness.antigravity import events, facts, files, presence, program, summaries
+from vigil.harness.antigravity.summaries import Summaries
 
 VERIFIED = VersionRange(*events.VERIFIED)
+CLOCK_SLACK = 2.0
+"""How far (s) the clock of a file's time may be behind the one of a process's start."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -33,18 +37,23 @@ class Antigravity:
     home: Path
     locks: Path = presence.LOCKS
     """Where the system lists the locks that are held."""
+    flags: Summaries | None = None
+    """What says that a session waits. None unless the owner allowed it to be read."""
     id = ANTIGRAVITY
     verified = VERIFIED
-    capabilities = Capabilities(
-        history="yes",
-        live="yes",
-        waiting="unknown",
-        subagents="yes",
-        usage="yes",
-        launch="no",
-        answer="no",
-        touches="none",
-    )
+
+    @property
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            history="yes",
+            live="yes",
+            waiting="unknown" if self.flags is None else "yes",
+            subagents="yes",
+            usage="yes",
+            launch="no",
+            answer="no",
+            touches="none",
+        )
 
     def detect(self) -> Installed | None:
         return program.installed()
@@ -122,16 +131,48 @@ class Antigravity:
     def live(
         self, previous: Mapping[str, LiveRun] | None = None, *, skip_gone: bool = False
     ) -> dict[str, LiveRun] | None:
-        """The open sessions. Whether one works, waits, or is idle is not known (`unknown`). Nothing
-        says since when either, so a state counts from the look that first saw it."""
+        """The open sessions. Whether one works or is idle is not known (`unknown`), and that one
+        waits for a person only with `flags`; what it waits for is not known then. Nothing says
+        since when either, so a state counts from the look that first saw it."""
         open_now = presence.held(self.home, self.locks)
         if open_now is None:
             return None
+        waiting = self._waiting(open_now)
         now = datetime.now(UTC)
         runs = {}
         for session, pid in open_now.items():
             old = (previous or {}).get(session)
-            since = old.at if old is not None and old.state == "unknown" else now
+            state = "requires_action" if session in waiting else "unknown"
+            since = old.at if old is not None and old.state == state else now
             version = old.version if old and old.pid == pid else program.version_of(pid)
-            runs[session] = LiveRun(session, "unknown", None, since, version, pid)
+            runs[session] = LiveRun(session, state, None, since, version, pid)
         return runs
+
+    def _waiting(self, open_now: Mapping[str, int]) -> set[str]:
+        """Those of the open sessions that wait for a person, themselves or in a subagent.
+
+        A process that was killed while it waited leaves the flag set, and the session can be opened
+        again since. So the flag counts only when the conversation was written to after the process
+        that has it open now had started: a call is in the transcript before it is asked about."""
+        if self.flags is None or not open_now:
+            return set()
+        flagged = self.flags.waiting()
+        if not flagged:
+            return set()
+        return {
+            session
+            for session, pid in open_now.items()
+            if (since := summaries.started(pid)) is not None
+            and any(
+                self._written(one) >= since - CLOCK_SLACK
+                for one in files.family(self.home, session)
+                if one in flagged
+            )
+        }
+
+    def _written(self, conversation: str) -> float:
+        """When the transcript of `conversation` was last written; 0 when there is none."""
+        try:
+            return files.transcript(self.root(), conversation).stat().st_mtime
+        except OSError:
+            return 0.0

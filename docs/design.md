@@ -260,7 +260,7 @@ harness cannot report waiting" instead of showing nothing. Each entry is `yes`, 
 | --- | --- | --- |
 | History | Transcript files | Transcript files |
 | Live state | Registry files, polled. `claude agents --json` is the fallback, and cannot tell a background shell from a busy turn | Presence locks, read from `/proc/locks`: open or not. The lock file alone means nothing |
-| Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. A signal exists in the summaries database, which also holds message text. Reading it is an open owner decision (section 17) |
+| Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. With `harness.antigravity.read_summaries`, off by default, reported from the summaries database, without what it waits for (section 17) |
 | Waiting, for a worker vigil started | Not applicable in v1 | Reported, over ACP (confirmed, spike D) |
 | Subagents | Meta files, with parent and depth; workflow agents included. A subagent whose session was killed never gets `finished`, so its run ends with its session | Link files under the parent's folder, with type and parent. Their `state` does not show completion |
 | Usage | Per message, deduplicated | Per step. Input excludes cached tokens, as for Claude Code; cache writes are not reported |
@@ -273,7 +273,12 @@ Adapter rules:
 - An adapter reads and never writes. Antigravity's SQLite files are in WAL mode, and opening them
   read-only still created sidecar files during research. The adapter reads the JSONL
   transcripts, the subagent link files, and the presence locks, and never opens a database in
-  place.
+  place. With `harness.antigravity.read_summaries` it reads the bytes of the summaries database
+  and of its write-ahead log into memory, lays the committed pages over the copy when their
+  checksums are right, and asks that copy for two columns, the conversation's id and its waiting
+  flag. A flag counts only while the session's lock is held, and only when the conversation was
+  written to since the process that holds it started, because a killed process leaves its flag set.
+  Anything uncertain is `unknown`, and `Capabilities` says "unknown" or "yes" by the setting.
 - A harness besides Claude Code is found by one `stat` a minute, and only then gets a watcher and a
   collector of its own. A machine without it does nothing else. Resume, start, restart, review, and
   analysis refuse its sessions.
@@ -981,6 +986,8 @@ Antigravity adapter. Each blocks the issue named.
    was right in five of five waits. It also holds message text, and its schema is unpublished.
    Recommended: allow it as an optional source, off by default, read into memory with nothing
    written anywhere, combined with the presence lock, and falling back to `unknown`.
+   **Decided by the owner on 2026-12-25: yes, off by default.** The setting is
+   `harness.antigravity.read_summaries`, and section 7 says how it reads.
 4. **The look of the live view** (spike C). Three prototypes exist. Recommended: the signal
    panel, with the strip board's "needs you" card at phone width.
 

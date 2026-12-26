@@ -131,6 +131,11 @@ def _tree(
                 left.append((child, _Place(session, conversation, place.depth + 1)))
 
 
+def family(home: Path, session: str) -> list[str]:
+    """`session` and every subagent under it."""
+    return [one for one, _ in _tree(session, functools.partial(children, brain(home)))]
+
+
 def _by_key(sources: Iterator[Source | None]) -> list[Source]:
     return sorted((source for source in sources if source is not None), key=lambda s: s.key)
 

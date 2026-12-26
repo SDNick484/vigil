@@ -198,6 +198,9 @@ class AntigravityConfig:
     nothing runs, while `home` holds no conversations."""
 
     home: Path = field(default_factory=lambda: Path.home() / ".gemini" / "antigravity-cli")
+    read_summaries: bool = False
+    """Whether to read a copy, in memory, of Antigravity's summaries database, for the one flag that
+    says that a session waits for a person. The database holds message text too."""
 
 
 @dataclass(frozen=True)
@@ -562,13 +565,16 @@ def _parse_antigravity(raw: dict[str, Any]) -> AntigravityConfig:
     table = harnesses.get("antigravity", {})
     if not isinstance(table, dict):
         raise ConfigError("`harness.antigravity` must be a table")
-    _check_keys(table, {"home"}, "harness.antigravity")
+    _check_keys(table, {"home", "read_summaries"}, "harness.antigravity")
     home = AntigravityConfig().home
     if "home" in table:
         if not isinstance(table["home"], str) or not table["home"]:
             raise ConfigError("`harness.antigravity.home` must be a path")
         home = Path(table["home"]).expanduser()
-    return AntigravityConfig(home=home)
+    read_summaries = table.get("read_summaries", AntigravityConfig().read_summaries)
+    if not isinstance(read_summaries, bool):
+        raise ConfigError("`harness.antigravity.read_summaries` must be true or false")
+    return AntigravityConfig(home=home, read_summaries=read_summaries)
 
 
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")

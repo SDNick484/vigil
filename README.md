@@ -334,6 +334,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.live_interval` | `900` | Seconds, 60 to 3600, between the push loop's own checks of which sessions are live (`claude agents --json`); a check made for a page in between is used too. |
 | `hub.share` | `"snippets"` | How much session text is pushed: `"snippets"` (titles, prompt and reply snippets, and notes), `"titles"`, or `"none"`. See [What the hub holds](#what-the-hub-holds). |
 | `harness.antigravity.home` | `~/.gemini/antigravity-cli` | The folder of [Antigravity CLI](#antigravity-cli), which vigil only observes. Nothing happens while it holds no sessions. |
+| `harness.antigravity.read_summaries` | `false` | Read a copy, in memory, of Antigravity's summaries database, for the flag that says that a session [waits for you](#antigravity-cli). The database also holds titles and message text, which vigil does not ask for. |
 | `fleet.enabled` | `false` | Collect content-free events about this machine's agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
@@ -833,7 +834,8 @@ is not `~/.gemini/antigravity-cli`, set it:
 | Sessions, with the first and last prompt and the last reply | Yes, those with a transcript under `brain/`. Older ones that exist only as a database are not read |
 | Which folder, project, or branch a session ran in, and its title | No: a transcript does not say. Such a session is listed without a project |
 | Whether a session is open | Yes, from the lock its process holds. An `agy` outside this Linux system (one that runs on Windows, say) cannot be seen this way |
-| Whether an open session works, is idle, or **waits for you** | **No.** The page says "state not known", and "antigravity: cannot report waiting" beside the machine |
+| Whether an open session **waits for you** | **No, unless you allow it** (see below). The page says "state not known", and "antigravity: cannot report waiting" beside the machine |
+| Whether an open session works or is idle | No: "state not known" |
 | Subagents, with type and parent | Yes. Nothing says when one is done, so it ends with its session |
 | Tool calls, and whether they failed | Yes. A command sent to the background has no end |
 | Tokens | Yes. Input leaves out what came from the cache, as for Claude Code. What was written to the cache is not reported |
@@ -846,8 +848,24 @@ Times are close, not exact: a transcript says when a step started and not when i
 takes the start of the next step, or the time the file was last written.
 
 vigil writes nothing under Antigravity's folder. It reads the transcripts, the small files that link
-a subagent to its parent, and the names of the lock files, and it opens none of the databases there.
+a subagent to its parent, and the names of the lock files, and it opens none of the databases there
+unless you allow the one below.
 `agy` updates itself, so "unverified version" beside a machine is common, and no reason to act.
+
+**Waiting for you** is in one place on disk: a flag in Antigravity's summaries database, which also
+holds the titles of your sessions and text of their messages. vigil does not open it unless you say
+so:
+
+    [harness.antigravity]
+    read_summaries = true
+
+While a session is open, vigil then reads the bytes of `conversation_summaries.db`, and of the
+`-wal` file beside it, which holds what was written last, into memory each time they change. It opens
+that copy, never the file itself, and asks it for each session's id and flag. The files' bytes are in
+vigil's memory for that moment, text included; none of it is kept, stored, logged, or sent. The page
+then says "waiting on you", also when it is a subagent that waits, and not what for. On any doubt (a
+file caught half written, a format vigil does not know) the state is "not known", so with the
+setting on, too, "state not known" does not mean that nothing waits.
 
 ### Map
 

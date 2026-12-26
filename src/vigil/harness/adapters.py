@@ -5,6 +5,7 @@ from pathlib import Path
 from vigil.config import Config
 from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, VersionRange
 from vigil.harness.antigravity import adapter as antigravity_cli
+from vigil.harness.antigravity.summaries import Summaries
 from vigil.harness.claude.adapter import VERIFIED, ClaudeCode
 
 VERIFIED_VERSIONS: dict[str, VersionRange] = {
@@ -19,12 +20,15 @@ def claude_code(home: Path) -> Harness:
     return ClaudeCode(home)
 
 
-def antigravity(home: Path) -> Harness:
-    """Antigravity CLI, whose home folder is `home`."""
-    return antigravity_cli.Antigravity(home)
+def antigravity(home: Path, *, read_summaries: bool = False) -> Harness:
+    """Antigravity CLI, whose home folder is `home`. Its summaries database is not opened unless
+    `read_summaries` (`vigil.harness.antigravity.summaries`)."""
+    flags = Summaries(home) if read_summaries else None
+    return antigravity_cli.Antigravity(home, flags=flags)
 
 
 def others(config: Config) -> list[Harness]:
     """The harnesses besides Claude Code, whether or not this machine has them
     (`vigil.harness.here`). vigil only observes these."""
-    return [antigravity(config.antigravity.home)]
+    own = config.antigravity
+    return [antigravity(own.home, read_summaries=own.read_summaries)]
