@@ -51,6 +51,7 @@ def test_finding_the_ends_costs_the_same_however_many_runs_were_never_listed(
         assert collector._ends(fleet_db, CLAUDE_CODE, "desk", {}, {}) == []
 
     append(fleet_db, never_listed(0, 5))
+    ends()  # some versions of SQLite also count what it takes to prepare a statement, once
     few = steps(fleet_db, ends)
     append(fleet_db, never_listed(5, 495))
     assert steps(fleet_db, ends) == few
