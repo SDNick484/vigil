@@ -1,7 +1,9 @@
 # ADR 0017: A worker gets a private harness home, and loopback is closed before delegation ships
 
 Status: Proposed (2026-12-23). The private harness home was tested in spike D and is adopted in the
-design. How to close loopback, and whether to refuse uncontained runs, await the owner.
+design. Whether to refuse uncontained runs, and the sandbox's own network namespace, await the
+owner. The credential on vigil's loopback routes that act was approved on 2026-12-25, as the setting
+`server.loopback_actions = "login"`, which delegation requires (#120).
 
 ## Context
 

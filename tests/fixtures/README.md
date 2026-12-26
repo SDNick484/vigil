@@ -90,8 +90,8 @@ The module docstring of `src/vigil/transcript.py` lists the exact field and feat
 
 Made on 2026-12-25 with `scripts/make_antigravity_fixture.py --version 1.6.4` from conversations that
 the spikes had left with **`agy` 1.6.4** (`agy --version`), Linux. Every prompt, reply, thought, tool
-argument, result, and error is replaced by `x`, every id by a numbered one, and the first time by
-2026-01-01. Types, statuses, tool names, token counts, exit codes, and the distances between the
+argument, result, and error is replaced by `x`, but for the path of a file, which is replaced by a
+numbered one, as is every id. The first time is replaced by 2026-01-01. Types, statuses, tool names, token counts, exit codes, and the distances between the
 times are as recorded.
 
 | Conversation (last digit) | What it holds |
@@ -102,6 +102,8 @@ times are as recorded.
 | 5 | A command sent to the background, and the message that it ended |
 | 6 and its subagent 7 | A subagent that finished and sent its answer |
 | 8 | A canceled response |
+| 9 | A file written, and then edited; it began before conversation 1, so its times are in 2025 |
+| 10 | A read and a write that failed, and a write that did not |
 
 `fleet/antigravity/1.6.4/events.json` holds the events they give. After a change that is meant, write
 it again with `python -m tests.test_harness_antigravity`. No database, lock file, or status line

@@ -18,6 +18,7 @@
       <a href="/map">Map</a>
       {# Add a nav link by appending one line here. #}
       {% if request.scope.get("vigil.access") == "cookie" %}<form method="post" action="/logout"><button type="submit">Log out</button></form>{% endif %}
+      {% if request.scope.get("vigil.login") %}<a href="/login">Log in</a>{% endif %}
     </nav>
   </header>
   <main>
@@ -98,6 +99,15 @@
       } else if (data.id) {
         target.className = "result ok";
         target.append("Saved");
+      } else if (xhr.status === 401 && data.login === "/login") {
+        // This machine needs a login to act. In a new tab, so that this page keeps what it holds.
+        var login = document.createElement("a");
+        login.href = "/login";
+        login.target = "_blank";
+        login.rel = "noopener";
+        login.textContent = "Log in";
+        target.className = "result refused";
+        target.append("Not done: vigil needs a login for this. ", login, ", then try again here.");
       } else {
         target.className = "result refused";
         target.append(data.reason || data.detail || "Request failed (" + xhr.status + ")");

@@ -30,10 +30,15 @@ All notable changes to this project are recorded here, in the style of
 - Antigravity CLI is a second harness, which vigil only observes: its sessions are in the list and on the live page, with subagents, tool calls, and tokens, and are open while a process holds their lock. It cannot say that a session waits for you, and the page says so. `harness.antigravity.home` sets its folder (#119).
 - `harness.antigravity.read_summaries` (off by default) lets vigil say that an Antigravity session waits for you, from one flag in a copy, in memory, of a database that also holds message text; the file itself is never opened as a database (#119).
 - `scripts/make_antigravity_fixture.py` turns Antigravity conversations into fixtures with no content (#119).
+- The map shows the files that Antigravity CLI's `read_file`, `write_file`, and `edit_file` calls use, without lines, which its transcripts do not give. What its shell commands used is not shown (#147).
+- `server.loopback_actions = "login"` (default `"open"`, which changes nothing): Resume, Restart, Start, Review, Apply, and every other request that is not a plain read then needs a login or a `full` token from `127.0.0.1` too, and `vigil login-token` prints a one-time link that logs a browser on this machine in (#120).
+- `[delegate] enabled`, which nothing uses yet: vigil refuses a config that turns it on without `server.loopback_actions = "login"` (#120).
 
 ### Changed
 - Resume and Restart with Remote Control, from the web, a peer, and `vigil resume`, no longer treat a session that could not be listed as not running: they ask Claude Code's session registry, and when that cannot tell either, they start nothing until you choose to go on (#138).
 - Analysis refuses a session of another harness than Claude Code (409 from the API), and `vigil analyze --last`, project reports, and the usage page count Claude Code's sessions only (#119).
+- **Behavior change when you turn it on:** with `server.loopback_actions = "login"`, a script that posts to vigil on `127.0.0.1` must send `Authorization: Bearer <full token>`, and each browser on the machine logs in once every 30 days (#120).
+- The access log of `vigil serve` leaves out the query of `/login`, which could hold a prompt on its way to `/start` (#120).
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
 - The index can hold sessions of more than one harness: it is rebuilt on first start (migration 0009), every row is kept, and what you typed (labels, notes, pins, and archived marks) is also kept as it was in the table `session_meta_before_0009`. Restart `vigil serve` after the upgrade; an older vigil cannot write to the new index (#110).
 - Sessions in the JSON API, in `--json` output, and in what a machine pushes have a `harness` (`claude-code` when a machine does not send it). Resume, restart, and review refuse a session of another harness, and pages name the harness only when there is more than one (#110).

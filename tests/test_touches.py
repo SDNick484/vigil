@@ -280,13 +280,13 @@ def test_what_sends_and_receives_does_not_load_them(module: str) -> None:
     assert done.stdout.strip() == "[]"
 
 
-def _session_that_reads(claude_home: Path) -> None:
-    """A transcript of a session that just read lines 3 to 9 of `PATH`."""
+def session_that_reads(claude_home: Path, file: str = PATH) -> None:
+    """A transcript of a session that just read lines 3 to 9 of `file`."""
     path = claude_home / "projects" / "-srv-placeholder-repo" / f"{SESSION}.jsonl"
     path.parent.mkdir(parents=True)
-    call = {"type": "tool_use", "id": "read1", "name": "Read", "input": {"file_path": PATH}}
+    call = {"type": "tool_use", "id": "read1", "name": "Read", "input": {"file_path": file}}
     done = {"type": "tool_result", "tool_use_id": "read1", "content": "placeholder"}
-    lines = {"filePath": PATH, "content": "placeholder", "startLine": 3, "numLines": 7}
+    lines = {"filePath": file, "content": "placeholder", "startLine": 3, "numLines": 7}
     records: list[dict[str, Any]] = [
         {"type": "user", "message": {"content": "placeholder"}},
         {"type": "assistant", "message": {"content": [call]}},
@@ -311,7 +311,7 @@ def _session_that_reads(claude_home: Path) -> None:
 
 
 def test_the_service_keeps_what_a_session_read(vigil_env_with_fleet: VigilEnv) -> None:
-    _session_that_reads(vigil_env_with_fleet.claude_home)
+    session_that_reads(vigil_env_with_fleet.claude_home)
     with local(create_app(load_config())):
         assert wait_for(touches_path().is_file, WITHIN)
         with contextlib.closing(open_store(touches_path())) as conn:
@@ -322,7 +322,7 @@ def test_the_service_keeps_what_a_session_read(vigil_env_with_fleet: VigilEnv) -
 
 
 def test_with_them_off_none_are_kept(vigil_env_with_fleet: VigilEnv) -> None:
-    _session_that_reads(vigil_env_with_fleet.claude_home)
+    session_that_reads(vigil_env_with_fleet.claude_home)
     config = load_config()
     config = dataclasses.replace(config, fleet=FleetConfig(enabled=True, touches=False))
     with local(create_app(config)) as client:
@@ -332,7 +332,7 @@ def test_with_them_off_none_are_kept(vigil_env_with_fleet: VigilEnv) -> None:
 
 def test_no_path_is_sent_to_the_hub(vigil_env_with_fleet: VigilEnv, tmp_path: Path) -> None:
     hub = FakeHub()
-    _session_that_reads(vigil_env_with_fleet.claude_home)
+    session_that_reads(vigil_env_with_fleet.claude_home)
     with local(create_app(with_hub(load_config(), tmp_path), hub_transport=hub)) as client:
         kinds = ("/events", "/sessions")
         assert wait_for(

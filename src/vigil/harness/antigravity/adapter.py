@@ -52,7 +52,7 @@ class Antigravity:
             usage="yes",
             launch="no",
             answer="no",
-            touches="none",
+            touches="paths",
         )
 
     def detect(self) -> Installed | None:
@@ -115,8 +115,9 @@ class Antigravity:
         limit: int | None = None,
         touches_since: datetime | None = None,
     ) -> Parsed:
-        """It tells of no touches yet (`capabilities.touches`)."""
-        return events.parse_source(source, offset, machine=machine, limit=limit)
+        return events.parse_source(
+            source, offset, machine=machine, limit=limit, touches_since=touches_since
+        )
 
     def read_mark(self, source: Source, offset: int) -> int:
         return records.read_mark(source.path, offset)

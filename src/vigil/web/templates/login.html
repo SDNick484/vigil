@@ -2,14 +2,37 @@
 {% block title %}Log in{% endblock %}
 {% block content %}
 <h1>Log in</h1>
+{% if one_time %}
+<p>This vigil needs a login to resume, start, review, or change anything, from this machine too. In a
+  terminal on this machine, run <code>vigil login-token</code> and open the link it prints, or paste
+  the part after <code>#code=</code> here. A <code>full</code> access token works as well. You stay
+  logged in on this browser for 30 days.</p>
+{% else %}
 <p>This vigil is reached from another machine. Enter the access token from its
   <code>server.token_file</code> to continue. You stay logged in on this browser for 30 days.</p>
+{% endif %}
 {% if error %}<p class="result refused" role="alert">{{ error }}</p>{% endif %}
-<form method="post" action="/login">
+<form id="login" method="post" action="/login">
   <input type="hidden" name="next" value="{{ next }}">
-  <label>Token
+  <label>{{ "Code or token" if one_time else "Token" }}
     <input type="password" name="token" required autofocus autocomplete="current-password">
   </label>
   <button type="submit">Log in</button>
 </form>
+{% if one_time %}
+<script>
+  // The link of `vigil login-token` holds its code after the #, where no request and no log has it.
+  // Take it out of the address, and so of the history, and post it.
+  function useCode() {
+    var code = /^#code=([A-Za-z0-9_-]+)$/.exec(window.location.hash);
+    if (!code) return;
+    history.replaceState(null, "", window.location.pathname + window.location.search);
+    var form = document.getElementById("login");
+    form.elements.token.value = code[1];
+    form.submit();
+  }
+  window.addEventListener("hashchange", useCode);
+  useCode();
+</script>
+{% endif %}
 {% endblock %}

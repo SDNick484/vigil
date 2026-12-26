@@ -407,7 +407,7 @@ def test_the_api_answers_with_the_map(seen: Path) -> None:
     with local(app) as client:
         data = client.get("/api/v1/map?cols=120&rows=40").json()
         assert [one["path"] for one in data["files"]] == ["src/a.py"]
-        assert data["harnesses"] == {"claude-code": "lines"}
+        assert data["harnesses"] == {"claude-code": "lines", "antigravity": "paths"}
         # The collector may have stored something of its own by now.
         assert 0 <= data["cursor"] <= client.get("/api/v1/fleet/cursor").json()["cursor"]
         datetime.fromisoformat(data["now"])

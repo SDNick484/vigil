@@ -3,6 +3,7 @@ they hold only what an event may carry. It knows no harness."""
 
 import hashlib
 import json
+import posixpath
 import re
 import zlib
 from collections.abc import Iterator
@@ -76,6 +77,18 @@ def tool_label(name: str) -> str | None:
     if not name:
         return None
     return name if _IDENT.accepts(name) else f"custom-{digest(name)}"
+
+
+def absolute_path(path: object, cwd: str | None = None) -> str | None:
+    """`path` from the folder `cwd`, without `.` and `..`; None when it is relative to nowhere, or
+    is no path. It is for a touch (`vigil.harness.Touch`): no event may carry one."""
+    if not isinstance(path, str) or not path:
+        return None
+    if not path.startswith("/"):
+        if cwd is None or not cwd.startswith("/"):
+            return None
+        path = f"{cwd}/{path}"
+    return "/" + posixpath.normpath(path).lstrip("/")
 
 
 def utc_time(value: object) -> datetime | None:

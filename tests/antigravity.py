@@ -36,6 +36,11 @@ def response(step: int, second: int, *tools: str, **fields: Any) -> dict[str, An
     return row(step, "PLANNER_RESPONSE", second, **(given | fields))
 
 
+def uses(name: str, path: object, **given: object) -> dict[str, Any]:
+    """A tool call that names a file. The value of every argument is a string that holds JSON."""
+    return {"name": name, "args": {k: json.dumps(v) for k, v in {"Path": path, **given}.items()}}
+
+
 def result(step: int, second: int, status: str = "DONE") -> dict[str, Any]:
     return row(step, "GENERIC", second, status, content="x")
 

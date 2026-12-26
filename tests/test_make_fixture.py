@@ -3,10 +3,11 @@
 import json
 import subprocess
 import sys
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
-from tests.antigravity import AgyHome, prompt, response, row
+from tests.antigravity import AgyHome, at, prompt, response, row, uses
 from vigil.harness import Source
 from vigil.harness.adapters import antigravity
 from vigil.harness.claude.events import parse_source
@@ -120,10 +121,11 @@ AGY_SCRIPT = SCRIPT.with_name("make_antigravity_fixture.py")
 
 def run_antigravity(home: AgyHome, out: Path, **env: str) -> subprocess.CompletedProcess[str]:
     call = {"name": "read_file", "args": {"Path": json.dumps(MARK), f"a {MARK}": MARK}}
+    calls = [call, uses("edit_file", f"/srv/{MARK}/a"), uses("read_file", f"/srv/{MARK}/a")]
     own = {"name": f"{MARK}_tool", "args": {MARK: MARK}}
     rows = [
         prompt(0, 0, MARK) | {"account_email": MARK, f"{MARK} key": 1, "nested": {MARK: MARK}},
-        response(1, 1, tool_calls=[call, own, MARK], content=MARK, thinking=MARK, model=MARK),
+        response(1, 1, tool_calls=[*calls, own, MARK], content=MARK, thinking=MARK, model=MARK),
         row(2, "GENERIC", 2, "ERROR", content=MARK, error=MARK, truncated_fields=[MARK]),
         row(3, f"new {MARK}", 3, f"{MARK} x"),
     ]
@@ -154,9 +156,14 @@ def test_an_antigravity_fixture_holds_no_content(agy: AgyHome, tmp_path: Path) -
     assert [event.name for event in parsed.events] == [
         "session.started",
         "usage.recorded",
-        *["tool.started"] * 3,
+        *["tool.started"] * 5,
         "tool.finished",
     ]
+    touches = harness.parse(
+        root, 0, machine="desk", touches_since=at(0) - timedelta(days=400)
+    ).touches
+    # What names one file still does, and what is no path is no path.
+    assert [touch.path for touch in touches] == ["/home/user/src/project/file1.txt"] * 2
     again = run_antigravity(agy, out)
     assert again.returncode == 1 and "exists" in again.stderr
 
