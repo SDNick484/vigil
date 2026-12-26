@@ -132,6 +132,16 @@ waits for: "needs permission", "asked a question" or "waiting for your reply". P
 `127.0.0.1`, so other machines can't reach it (see [Remote access](#remote-access) if you want
 them to).
 
+**Resume** and **Restart with Remote Control** first find out whether the session is running, so
+that it is never started twice. They ask `claude agents --json`; when that fails, they read Claude
+Code's registry of running processes (`~/.claude/sessions/`). When neither answers (or the registry
+cannot be read whole), nothing is started: vigil says it could not tell, and goes on only if you
+choose **Resume anyway** or **Restart anyway**. A restart then still runs `claude stop`, and starts
+the session again only if that succeeds. `vigil resume` asks `Resume anyway? [y/N]` at a terminal
+and refuses without one; `--print` prints the commands with a warning. A new session (**Start**)
+has nothing to look up, so it never asks. A session on a [peer](#peers) is checked by the peer,
+which needs a version that asks: an older one goes on as if the session were not running.
+
 ### Gentoo
 
 On Gentoo, install vigil with `emerge` instead of the steps above. A live ebuild
@@ -439,7 +449,10 @@ pages:
   one is available. It answers `{"ok": true, "attach": "<command>", "opened_terminal": <bool>,
   "remote_url": <link or null>, "pending": <bool>, "at_desk": <bool>}`, or 409 with
   `{"ok": false, "reason": "<why>", "restartable": <bool>}` when resume is refused (already open
-  in a terminal, folder gone, no `claude --bg` and no tmux), or 404 for an unknown session. For a
+  in a terminal, folder gone, no `claude --bg` and no tmux), or 404 for an unknown session. The
+  409 also has `"unknown": true` when vigil could not tell whether the session is running; the same
+  request with the form field `confirm_unknown=yes` then goes on. Restart, the suggestion
+  `/resume`, and their peer mirrors take the same field and answer the same way. For a
   request from another device, `remote_url` is the session's Remote Control link and `pending`
   says it was started but no link turned up in time (see
   [Joining from a phone](#joining-from-a-phone)); `at_desk` says the request came from this

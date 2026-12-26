@@ -482,6 +482,7 @@ def test_remote_resume_does_not_open_terminal(
     with conn:
         conn.execute("UPDATE sessions SET cwd = ? WHERE session_id = ?", (str(tmp_path), NAMED))
     conn.close()
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     vigil_env.bin.install("xterm")
     monkeypatch.setenv("DISPLAY", ":99")  # a terminal could be opened here

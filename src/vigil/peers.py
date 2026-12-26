@@ -318,16 +318,25 @@ def fetch_peer_sessions(
 class ResumeForwardError(Exception):
     """A forwarded resume did not go ahead: answer `status` with `reason` (user-facing)."""
 
-    def __init__(self, status: int, reason: str, *, restartable: bool = False) -> None:
+    def __init__(
+        self, status: int, reason: str, *, restartable: bool = False, unknown: bool = False
+    ) -> None:
         super().__init__(reason)
         self.status = status
         self.reason = reason
         self.restartable = restartable
         """The peer says restarting the session with Remote Control would get past a 409."""
+        self.unknown = unknown
+        """The peer could not tell whether the session is running: the author's say
+        (`confirm_unknown`) would get past a 409."""
 
 
 def forward_resume(
-    peer: Peer, session_id: str, *, transport: httpx.BaseTransport | None = None
+    peer: Peer,
+    session_id: str,
+    *,
+    confirm_unknown: bool = False,
+    transport: httpx.BaseTransport | None = None,
 ) -> dict[str, object]:
     """Ask `peer` to resume its session `session_id` (`POST /sessions/{id}/resume` with the
     peer's token). The peer starts it there; asked from another machine it never opens a
@@ -341,16 +350,24 @@ def forward_resume(
     Raises ResumeForwardError: 404 for an id that is not a session id, the peer's own 404 or 409
     refusal (reason prefixed with the peer's name), else 502 when the peer cannot be reached or
     refuses the request."""
-    return _forward_launch(peer, session_id, "resume", None, transport)
+    form = {"confirm_unknown": "yes"} if confirm_unknown else None
+    return _forward_launch(peer, session_id, "resume", form, transport)
 
 
 def forward_restart(
-    peer: Peer, session_id: str, *, transport: httpx.BaseTransport | None = None
+    peer: Peer,
+    session_id: str,
+    *,
+    confirm_unknown: bool = False,
+    transport: httpx.BaseTransport | None = None,
 ) -> dict[str, object]:
     """Ask `peer` to stop its background session `session_id` and start it again with Remote
     Control (`POST /sessions/{id}/restart-remote`, with the confirmation the peer requires, and the
     peer's token). Answers and raises as `forward_resume` does."""
-    return _forward_launch(peer, session_id, "restart-remote", {"confirm": "yes"}, transport)
+    form = {"confirm": "yes"}
+    if confirm_unknown:
+        form["confirm_unknown"] = "yes"
+    return _forward_launch(peer, session_id, "restart-remote", form, transport)
 
 
 Answer = dict[str, Any] | list[Any] | str
@@ -384,6 +401,7 @@ def launch_answer(name: str, status: int, data: Answer) -> dict[str, object]:
             status,
             reason if isinstance(reason, str) else f"{name}: refused",
             restartable=status == 409 and refusal.get("restartable") is True,
+            unknown=status == 409 and refusal.get("unknown") is True,
         )
     attach = data.get("attach") if isinstance(data, dict) else None
     if not isinstance(data, dict) or data.get("ok") is not True or not isinstance(attach, str):
@@ -431,9 +449,10 @@ def forward(
     A 2xx answer is returned as the peer sent it: parsed JSON (an object or a list), or the text
     of an HTML answer. A 400, 404 or 409 refusal with a reason (`reason`, or a 404's `detail`)
     comes back with that status as `{"ok": False, "reason"}`, the reason prefixed with the peer's
-    name and cleaned (`vigil.review.schema.clean`), keeping only a boolean `restartable` and an
-    integer `review_id` from the rest. Anything else (unreachable, timed out, a redirect, a
-    refused token, an answer that is not JSON) is 502 with the reason. Nothing is raised."""
+    name and cleaned (`vigil.review.schema.clean`), keeping only a boolean `restartable` and
+    `unknown` and an integer `review_id` from the rest. Anything else (unreachable, timed out, a
+    redirect, a refused token, an answer that is not JSON) is 502 with the reason. Nothing is
+    raised."""
     deadline = time.monotonic() + timeout
     data = dict(form) if form is not None else None
     try:
@@ -468,6 +487,8 @@ def forward(
             refusal: dict[str, Any] = {"ok": False, "reason": f"{peer.name}: {clean(reason)}"}
             if isinstance(parsed.get("restartable"), bool):
                 refusal["restartable"] = parsed["restartable"]
+            if parsed.get("unknown") is True:
+                refusal["unknown"] = True
             if is_count(parsed.get("review_id")):
                 refusal["review_id"] = parsed["review_id"]
             return status, refusal
@@ -735,20 +756,28 @@ class PeerHub:
             else:
                 self._results.pop(name, None)
 
-    def resume(self, name: str, session_id: str) -> dict[str, object]:
+    def resume(
+        self, name: str, session_id: str, *, confirm_unknown: bool = False
+    ) -> dict[str, object]:
         """`forward_resume` to the peer called `name`; 404 (ResumeForwardError) when there is
         none. The peer's sessions are fetched again next time, for their new status."""
         peer = self._peer_or_404(name)
         try:
-            return forward_resume(peer, session_id, transport=self.transport)
+            return forward_resume(
+                peer, session_id, confirm_unknown=confirm_unknown, transport=self.transport
+            )
         finally:
             self.forget(name)
 
-    def restart(self, name: str, session_id: str) -> dict[str, object]:
+    def restart(
+        self, name: str, session_id: str, *, confirm_unknown: bool = False
+    ) -> dict[str, object]:
         """`forward_restart` to the peer called `name`, as `resume` does."""
         peer = self._peer_or_404(name)
         try:
-            return forward_restart(peer, session_id, transport=self.transport)
+            return forward_restart(
+                peer, session_id, confirm_unknown=confirm_unknown, transport=self.transport
+            )
         finally:
             self.forget(name)
 
