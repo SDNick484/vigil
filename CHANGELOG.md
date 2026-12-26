@@ -44,6 +44,7 @@ All notable changes to this project are recorded here, in the style of
 - Opening a database reads the bundled migration files once in a process, not at every open: the live view opens its store twice a second.
 - A change to one transcript no longer causes work over the whole Claude home. Where change notifications arrive, the index scans the transcript that changed and nothing for an agent's file, where it scanned every transcript for each. The live view reads the files that changed, and sweeps everything only after a scan of everything, where it swept once in 30 seconds while any session wrote.
 - The live view's collector opens its store once and keeps the connection, not one open at every pass: where the data folder is on a Windows drive under WSL2, an open cost 6 ms of CPU, twice a second, and each pass read its pages again. A pass that fails, or a store that was deleted or replaced, still leads to a new open at the next pass.
+- The live view no longer reads the events of every run that never ended to find the sessions that did: a run records that it was listed as running, so a pass costs the same however many such runs collect (fleet migration 0005).
 
 ## [0.2.0] - 2026-12-21
 

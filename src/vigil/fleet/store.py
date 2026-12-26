@@ -244,6 +244,9 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
                 ),
             )
         case "session.state_changed":
+            # Whatever its time: a later state does not undo that the run was listed.
+            if event.source == "registry":
+                conn.execute("UPDATE runs SET listed = 1 WHERE machine = ? AND run = ?", key)
             # `<=`: of two states at one time the last to arrive counts, as in `state_changes`.
             conn.execute(
                 "UPDATE runs SET state = ?, waiting_on = ?, state_source = ?, state_at = ? "
@@ -465,29 +468,29 @@ def last_event_at(conn: sqlite3.Connection, machine: str, run: str) -> datetime 
     return None if row is None else _time(row["last_event_at"])
 
 
-_MAIN_OPEN = (
-    "SELECT * FROM runs WHERE ended_at IS NULL AND state = ? AND machine = ? AND harness = ? "
-    "AND run = session "
+# Each query is written as its index is (migration 0005), with no bound state, and names it: the
+# planner would otherwise take another and read every run of the machine, and each one's events.
+_IDLE = (
+    "SELECT * FROM runs INDEXED BY runs_listed WHERE ended_at IS NULL AND state = 'idle' "
+    "AND machine = ? AND harness = ? AND run = session "
+    "AND (listed OR state_source = 'registry')"
+)
+_STATELESS = (
+    "SELECT * FROM runs INDEXED BY runs_stateless WHERE ended_at IS NULL AND state = 'unknown' "
+    "AND machine = ? AND harness = ? AND run = session AND state_at = ''"
 )
 
 
 def idle_sessions(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
     """The main runs that are idle, have no end, and were once listed as a running session. One
-    that is only guessed to be idle, since it was never seen running, is left out. The
-    run's own row is asked too: the events that say so may have expired."""
-    rows = conn.execute(
-        _MAIN_OPEN + "AND (state_source = 'registry' "
-        "OR EXISTS (SELECT 1 FROM events WHERE name = 'session.state_changed' "
-        "AND events.machine = runs.machine AND events.run = runs.run AND source = 'registry'))",
-        ("idle", machine, harness),
-    )
-    return [_run_row(row) for row in rows]
+    that is only guessed to be idle, since it was never seen running, is left out. The run's own
+    row says so (`listed`): the events that did may have expired."""
+    return [_run_row(row) for row in conn.execute(_IDLE, (machine, harness))]
 
 
 def stateless_sessions(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
     """The main runs with no end of which no state was ever recorded."""
-    rows = conn.execute(_MAIN_OPEN + "AND state_at = ''", ("unknown", machine, harness))
-    return [_run_row(row) for row in rows]
+    return [_run_row(row) for row in conn.execute(_STATELESS, (machine, harness))]
 
 
 def orphans(conn: sqlite3.Connection, machine: str, harness: str) -> list[tuple[RunRow, datetime]]:
