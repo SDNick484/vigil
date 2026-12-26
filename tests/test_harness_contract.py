@@ -7,6 +7,7 @@ import ast
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -159,6 +160,29 @@ def test_a_second_read_gives_the_same_ids(subject: Subject, home: Path) -> None:
         assert [event.id for event in first.events] == [event.id for event in second.events]
         elsewhere = harness.parse(source, 0, machine="laptop")
         assert not {e.id for e in first.events} & {e.id for e in elsewhere.events}
+
+
+def test_touches_are_told_when_asked_for(subject: Subject, home: Path) -> None:
+    subject.transcript(home, subject.tool_call("t1", T1, "a") + subject.tool_call("t2", T3, "b"))
+    harness = subject.adapter(home)
+    source = only(harness)
+
+    def told(since: datetime | None) -> list[str]:
+        parsed = harness.parse(source, 0, machine="desk", touches_since=since)
+        for touch in parsed.touches:
+            assert (touch.harness, touch.session, touch.run) == (
+                harness.id,
+                source.session,
+                source.run,
+            )
+            if harness.capabilities.touches == "paths":
+                assert touch.first_line is None
+        return [touch.call_id for touch in parsed.touches]
+
+    tells = harness.capabilities.touches != "none"
+    assert told(datetime.fromisoformat(T1)) == (["t1", "t2"] if tells else [])
+    assert told(datetime.fromisoformat(T2)) == (["t2"] if tells else [])
+    assert told(None) == []
 
 
 def test_a_last_line_that_is_being_written_is_left(subject: Subject, home: Path) -> None:

@@ -20,8 +20,8 @@ All notable changes to this project are recorded here, in the style of
 - The `observe` scope, which opens the pages, the API, and the live stream and can change nothing; an optional `name` for each `[[server.tokens]]` entry; and an audit log of every control action, chained by hash, copied to the hub with the live view on, and checked by `vigil audit verify`. An action that cannot be recorded is refused.
 - The workspaces of delegations (`vigil.delegate`), which nothing uses yet: a fresh copy of an allowed repository for a worker, and fetching, measuring, taking, and discarding its work without running a program the worker left there.
 - The treemap of a repository (`vigil.touches.layout`) and the list of its files (`vigil.touches.repository`), which git makes without reading the programs that the repository's configuration names. Nothing uses them yet (#147).
-- A parser that tells which files, and which of their lines, a shell command read, searched, or removed, and gives up on what it is not sure of (`vigil.touches.shell`). Nothing uses it yet (#147).
-- A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. Nothing fills it yet (#147).
+- A parser that tells which files, and which of their lines, a shell command read, searched, or removed, and gives up on what it is not sure of (`vigil.touches.shell`) (#147).
+- A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. The collector fills it from Claude Code's transcripts, subagents included; nothing shows it yet (#147).
 
 ### Changed
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).

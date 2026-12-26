@@ -21,6 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import Protocol
 
 from vigil.fleet.events import MAX_DRIFT_NAMES, Event, event_id
 from vigil.fleet.feed import FleetFeed
@@ -39,7 +40,7 @@ from vigil.fleet.store import (
     stateless_sessions,
 )
 from vigil.fleet.threads import in_thread
-from vigil.harness import Harness, LiveRun, Source
+from vigil.harness import Harness, LiveRun, Source, Touch
 
 log = logging.getLogger(__name__)
 
@@ -213,6 +214,18 @@ def _counts(names: Counter[str]) -> str:
     return ",".join(f"{name}={count}" for name, count in sorted(kept.items()))
 
 
+class TouchKeeper(Protocol):
+    """Where the files that tool calls used are kept: `vigil.touches.store.Keeper`. It is given to
+    the collector, and not imported here: a hub loads this module, and may not load that one
+    (ADR 0018). It is only used in the thread of the passes."""
+
+    def since(self) -> datetime:
+        """The time of the oldest call to tell of."""
+
+    def add(self, touches: Iterable[Touch]) -> None: ...
+    def close(self) -> None: ...
+
+
 def _silent_for(stats: CollectStats) -> float:
     """Seconds since the one source of `stats`, which was not read, was last written. The two
     times can come from two clocks, when the Claude home is on a Windows drive: seconds apart at
@@ -233,9 +246,13 @@ def _collect_source(
     source: Source,
     machine: str,
     limit: int | None = None,
+    *,
+    touches: TouchKeeper | None = None,
+    failures: FailureLog,
 ) -> CollectStats:
-    """Read what is new in `source` into the store, at most about `limit` bytes of it. Raises what
-    `stat`, the parser, or the store raises."""
+    """Read what is new in `source` into the store, at most about `limit` bytes of it, and the files
+    its tool calls used into `touches`. Raises what `stat`, the parser, or the store raises. Touches
+    that cannot be kept are logged and lost: the events do not wait for them."""
     key = _row_key(source.key, finished=source.finished)
     known = get_source(conn, key)
     status = source.path.stat()
@@ -252,8 +269,20 @@ def _collect_source(
         # Replaced while partly read: what was read of the old file says nothing of the new one.
         if harness.read_mark(source, offset) != known[1]:
             offset = 0
-    parsed = harness.parse(source, offset, machine=machine, home=str(Path.home()), limit=limit)
+    parsed = harness.parse(
+        source,
+        offset,
+        machine=machine,
+        home=str(Path.home()),
+        limit=limit,
+        touches_since=None if touches is None else touches.since(),
+    )
     new = append(conn, parsed.events)
+    if touches is not None and parsed.touches:
+        try:
+            touches.add(parsed.touches)
+        except Exception as error:
+            failures.report("cannot keep touches", error)
     if parsed.more:
         set_source(conn, source.key, _PARTLY, parsed.mark, parsed.offset)
         return CollectStats(1, new, parsed.drift, parsed.versioned, partial=1)
@@ -283,6 +312,7 @@ def collect_files(
     *,
     failures: FailureLog | None = None,
     limit: int | None = None,
+    touches: TouchKeeper | None = None,
 ) -> CollectStats:
     """Read what is new in `sources` (default: every source of `harness`) into the store.
 
@@ -296,7 +326,9 @@ def collect_files(
     versioned: Counter[tuple[str | None, str]] = Counter()
     for source in harness.sources() if sources is None else sources:
         try:
-            stats = _collect_source(conn, harness, source, machine, limit)
+            stats = _collect_source(
+                conn, harness, source, machine, limit, touches=touches, failures=failures
+            )
         except sqlite3.Error:
             raise
         except Exception as error:  # one bad file must not hide the ones after it
@@ -528,6 +560,8 @@ class _Passes:
     machine: str
     clock: Callable[[], float] = time.monotonic
     failures: FailureLog = field(default_factory=FailureLog)
+    touches: TouchKeeper | None = None
+    """Where touches go; None when none are kept."""
     folders: dict[str, Path] = field(default_factory=dict)
     """The project folder of each session known to have one."""
     projects: list[Path] = field(default_factory=list)
@@ -598,11 +632,13 @@ class _Passes:
             conn.close()
 
     def finish(self) -> None:
-        """Store what is left of the drift, and close the store."""
+        """Store what is left of the drift, and close both stores."""
         try:
             self.flush_drift(everything=True)
         finally:
             self.close()
+            if self.touches is not None:
+                self.touches.close()
 
     def live(self) -> int:
         """One live pass. Returns the store's last `seq`."""
@@ -677,7 +713,15 @@ class _Passes:
             if source.key in tracked.settled:
                 continue
             try:
-                stats = _collect_source(conn, self.harness, source, self.machine, READ_LIMIT)
+                stats = _collect_source(
+                    conn,
+                    self.harness,
+                    source,
+                    self.machine,
+                    READ_LIMIT,
+                    touches=self.touches,
+                    failures=self.failures,
+                )
             except FileNotFoundError:
                 if source.kind == "main":  # it moved, as when a session enters a worktree
                     self._forget(session)
@@ -801,6 +845,7 @@ class _Passes:
                     [source],
                     failures=self.failures,
                     limit=READ_LIMIT,
+                    touches=self.touches,
                 )
                 self.drift.add(stats.versioned)
                 if stats.partial:
@@ -828,6 +873,7 @@ async def run(
     scanned: asyncio.Event,
     *,
     changes: deque[Path] | None = None,
+    touches: TouchKeeper | None = None,
     live_every: float = 0.5,
     sweep_every: float = 300.0,
     sweep_gap: float = 30.0,
@@ -846,14 +892,15 @@ async def run(
 
     `store` opens the fleet store. It is called in the one worker thread that every pass runs in,
     at the first pass and again after one that failed, and the connection is closed in that thread
-    when this ends (`_Passes._store`). `feed` gets the store's last `seq` when it moves. `clock`
-    tells the seconds that pace the loop.
+    when this ends (`_Passes._store`). `touches`, when given, gets the files that tool calls used,
+    in that thread too, and is closed with it. `feed` gets the store's last `seq` when it moves.
+    `clock` tells the seconds that pace the loop.
 
     Listing the files of a sweep touches no database, so live passes go on beside it, in another
     thread. Reading them is done in slices between live passes, so the store has one writer. A
     pass that fails is logged, and the loop goes on at its normal pace."""
     failures = FailureLog(clock)
-    passes = _Passes(store, harness, machine, clock, failures)
+    passes = _Passes(store, harness, machine, clock, failures, touches)
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="vigil-collector")
     listing: asyncio.Task[_Listing] | None = None
     after_scan = False  # the sweep under way cleared `scanned`

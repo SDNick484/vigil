@@ -219,6 +219,7 @@ def create_app(
                 fleet_scanned,
                 web.pusher,
                 fleet_changes,
+                touches.Keeper(touches_path()) if config.fleet.keeps_touches else None,
             )
         # In the background: nothing waits for a store that somebody else holds.
         keep_or_discard = touches.run if config.fleet.keeps_touches else touches.discard

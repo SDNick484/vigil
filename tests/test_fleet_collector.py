@@ -9,7 +9,7 @@ import sqlite3
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Sequence
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -43,7 +43,7 @@ from vigil.fleet.store import (
     run_state,
     set_source,
 )
-from vigil.harness import CLAUDE_CODE, Harness, LiveRun, Parsed, Source
+from vigil.harness import CLAUDE_CODE, Harness, LiveRun, Parsed, Source, Touch
 from vigil.harness.adapters import claude_code as claude
 from vigil.harness.claude import events as claude_events
 from vigil.harness.claude.adapter import ClaudeCode
@@ -141,13 +141,10 @@ def test_an_unchanged_file_is_not_opened(
     def record(
         source: Source,
         offset: int,
-        *,
-        machine: str,
-        home: str | None = None,
-        limit: int | None = None,
+        **kwargs: Any,
     ) -> Parsed:
         opened.append(source.key)
-        return parse_source(source, offset, machine=machine, home=home, limit=limit)
+        return parse_source(source, offset, **kwargs)
 
     monkeypatch.setattr(claude_events, "parse_source", record)
     assert collect_files(fleet_db, claude(claude_home), "desk").files_read == 0
@@ -235,14 +232,11 @@ def test_a_file_that_is_gone_or_fails_is_named_and_skipped(
     def parse(
         source: Source,
         offset: int,
-        *,
-        machine: str,
-        home: str | None = None,
-        limit: int | None = None,
+        **kwargs: Any,
     ) -> Parsed:
         if source.session == "s1":
             raise ValueError("placeholder content")
-        return parse_source(source, offset, machine=machine, home=home, limit=limit)
+        return parse_source(source, offset, **kwargs)
 
     monkeypatch.setattr(claude_events, "parse_source", parse)
     assert collect_files(fleet_db, claude(claude_home), "desk", sources).files_read == 1
@@ -444,6 +438,7 @@ class Loop:
         self.store: Callable[[], sqlite3.Connection] = lambda: open_store(db)
         self.scanned: asyncio.Event
         self.changes: deque[Path] | None = None
+        self.touches: Kept | None = None
         self.task: asyncio.Task[None]
 
         def counted_discover(home: Path) -> list[Source]:
@@ -471,6 +466,7 @@ class Loop:
                     self.feed,
                     self.scanned,
                     changes=self.changes,
+                    touches=self.touches,
                     live_every=0.005,
                     clock=self.clock,
                 )
@@ -1296,10 +1292,7 @@ def test_an_unreadable_live_file_is_not_logged_by_every_pass(
     def refuse(
         source: Source,
         offset: int,
-        *,
-        machine: str,
-        home: str | None = None,
-        limit: int | None = None,
+        **kwargs: Any,
     ) -> Parsed:
         raise PermissionError("placeholder")
 
@@ -1532,14 +1525,11 @@ def test_live_passes_run_during_a_sweep(loop: Loop, monkeypatch: pytest.MonkeyPa
     def slow_parse(
         source: Source,
         offset: int,
-        *,
-        machine: str,
-        home: str | None = None,
-        limit: int | None = None,
+        **kwargs: Any,
     ) -> Parsed:
         order.append("file")
         time.sleep(0.01)
-        return parse_source(source, offset, machine=machine, home=home, limit=limit)
+        return parse_source(source, offset, **kwargs)
 
     def live(*args: Any, **kwargs: Any) -> tuple[dict[str, LiveRun], int]:
         order.append("live")
@@ -1721,3 +1711,93 @@ def test_run_opens_the_store_once_in_one_thread_and_closes_it_when_cancelled(loo
     loop.run(body)  # which checks that no file of the store is left open
     assert len(opens.made) == 1 and len(opens.threads) == 1
     assert opens.threads != {threading.get_ident()}
+
+
+# The files that tool calls used.
+
+
+class Kept:
+    """A `TouchKeeper` that remembers what it was given, and in which thread."""
+
+    def __init__(self) -> None:
+        self.touches: list[Touch] = []
+        self.threads: set[str] = set()
+        self.fails = False
+        self.closed = 0
+
+    def since(self) -> datetime:
+        return T0 - timedelta(days=30)
+
+    def add(self, touches: Iterable[Touch]) -> None:
+        self.threads.add(threading.current_thread().name)
+        if self.fails:
+            raise sqlite3.OperationalError("placeholder: /home/user/marked-path")
+        self.touches += touches
+
+    def close(self) -> None:
+        self.threads.add(threading.current_thread().name)
+        self.closed += 1
+
+
+def append_read(path: Path, call_id: str) -> None:
+    call = {"type": "tool_use", "id": call_id, "name": "Read", "input": {"file_path": "a.py"}}
+    with path.open("ab") as handle:
+        handle.write(_line("assistant", f"u-{call_id}", message={"content": [call]}))
+
+
+def append_result(path: Path, call_id: str) -> None:
+    done = {"type": "tool_result", "tool_use_id": call_id, "content": "1\tplaceholder"}
+    with path.open("ab") as handle:
+        handle.write(_line("user", f"r-{call_id}", message={"content": [done]}))
+
+
+def test_the_loop_keeps_the_files_a_live_session_uses(loop: Loop) -> None:
+    path = install_one_transcript(loop.claude_home, 1)
+    write_registry(loop.claude_home, SESSION)
+    kept = Kept()
+    loop.touches = kept
+
+    async def body() -> None:
+        append_read(path, "a1")
+        await until(lambda: [touch.ok for touch in kept.touches] == [None])
+        append_result(path, "a1")
+        await until(lambda: [touch.ok for touch in kept.touches] == [None, True])
+        assert kept.closed == 0
+
+    loop.run(body)
+    assert {(touch.path, touch.call_id) for touch in kept.touches} == {
+        ("/home/user/src/app/a.py", "a1")
+    }
+    assert kept.touches[1].last_line == 1
+    assert kept.closed == 1
+    assert len(kept.threads) == 1 and kept.threads.pop().startswith("vigil-collector")
+
+
+def test_events_go_on_when_touches_cannot_be_kept(
+    loop: Loop, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = install_one_transcript(loop.claude_home, 1)
+    write_registry(loop.claude_home, SESSION)
+    kept = Kept()
+    kept.fails = True
+    loop.touches = kept
+
+    async def body() -> None:
+        append_read(path, "a1")
+        await until(lambda: loop.count("tool.started") == 1)
+        kept.fails = False
+        append_read(path, "a2")
+        await until(lambda: [touch.call_id for touch in kept.touches] == ["a2"])
+
+    loop.run(body)
+    assert "cannot keep touches: OperationalError" in caplog.text
+    assert "marked-path" not in caplog.text
+
+
+def test_a_sweep_keeps_them_too(fleet_db: sqlite3.Connection, claude_home: Path) -> None:
+    path = install_one_transcript(claude_home, 1)
+    append_read(path, "a1")
+    kept = Kept()
+    collect_files(fleet_db, claude(claude_home), "desk", touches=kept)
+    collect_files(fleet_db, claude(claude_home), "desk", touches=kept)
+    assert [touch.call_id for touch in kept.touches] == ["a1"]

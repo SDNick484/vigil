@@ -40,6 +40,7 @@ class ClaudeCode:
         usage="yes",
         launch="no",
         answer="no",
+        touches="lines",
     )
 
     def detect(self) -> Installed | None:
@@ -95,8 +96,11 @@ class ClaudeCode:
         machine: str,
         home: str | None = None,
         limit: int | None = None,
+        touches_since: datetime | None = None,
     ) -> Parsed:
-        return events.parse_source(source, offset, machine=machine, home=home, limit=limit)
+        return events.parse_source(
+            source, offset, machine=machine, home=home, limit=limit, touches_since=touches_since
+        )
 
     def read_mark(self, source: Source, offset: int) -> int:
         return events.read_mark(source.path, offset)

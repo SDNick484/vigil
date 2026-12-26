@@ -13,6 +13,7 @@ fork's key.
 The ids of the other events come from the session and run, never from the project folder: a
 transcript moves to another one when its session enters a worktree, and is then read again."""
 
+import contextlib
 import hashlib
 import json
 import os
@@ -27,7 +28,8 @@ from typing import IO, Any
 
 from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
 from vigil.harness import CLAUDE_CODE as HARNESS
-from vigil.harness import Parsed, Source, VersionRange
+from vigil.harness import Parsed, Source, Touch, VersionRange
+from vigil.harness.claude import touches
 
 HEAD = 200
 """Lines of a main transcript searched for a `cwd`: it opens with state records that have none."""
@@ -97,6 +99,9 @@ _TYPE_NAME = Ident(100)
 """A record type that drift may name: with its prefix it is still an identifier."""
 _MARK_BYTES = 4096
 """How many bytes before the offset of a partly read file identify what was read."""
+LOOK_BACK = (2**16, 2**19, 2**22)
+"""How many bytes before the offset are searched for the call of a result, each when the one before
+was not enough. In a sample of 20,000 calls, 9 of 10 were within 88 KB and all within 3.1 MB."""
 
 type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
@@ -547,6 +552,110 @@ def read_mark(path: Path, offset: int) -> int:
         return _mark(handle, offset)
 
 
+class _Touching:
+    """Finds the touches in the records of one read. A call and its result are two records, often
+    in two reads, as the collector reads twice a second. The call is then looked for in the file
+    again, so that nothing has to hold a command from one read to the next."""
+
+    def __init__(self, source: Source, since: datetime) -> None:
+        self._source = source
+        self._since = since
+        self._calls: dict[str, touches.Call | None] = {}
+        """The calls seen, by id: None for one that a fork copied."""
+        self._results: dict[str, tuple[bool, object, object]] = {}
+        """Of each call that ended, whether it failed, and its result in both forms."""
+
+    def see(self, record: _Record, at: datetime) -> None:
+        """Take what `record`, written at `at`, holds of a call or a result."""
+        message = record.get("message")
+        if at < self._since or not isinstance(message, dict):
+            return  # a call is older than its result
+        if record.get("type") == "assistant":
+            self._calls.update(self._calls_in(record, message, at))
+        elif record.get("type") == "user":
+            blocks = list(_blocks(message, "tool_result"))
+            denied = record.get("toolDenialKind") is not None
+            # With more than one, nothing says which of them it is of.
+            result = record.get("toolUseResult") if len(blocks) == 1 else None
+            for block in blocks:
+                if (call_id := _id(block.get("tool_use_id"))) is not None:
+                    failed = denied or block.get("is_error") is True
+                    self._results[call_id] = failed, block.get("content"), result
+
+    def _calls_in(
+        self, record: _Record, message: _Record, at: datetime
+    ) -> Iterator[tuple[str, touches.Call | None]]:
+        is_copy = _is_copy(self._source, record)
+        for block in _blocks(message, "tool_use"):
+            call_id, tool, given = _id(block.get("id")), block.get("name"), block.get("input")
+            if call_id is None:
+                continue
+            if is_copy or not isinstance(tool, str) or not isinstance(given, dict):
+                yield call_id, None
+            else:
+                yield call_id, touches.Call(call_id, tool, given, _text(record.get("cwd")), at)
+
+    def _look_back(self, handle: IO[bytes], offset: int) -> None:
+        """Find the calls that the results are of and that are before byte `offset`."""
+        for size in LOOK_BACK if self._results.keys() - self._calls.keys() else ():
+            wanted = [call_id.encode() for call_id in self._results.keys() - self._calls.keys()]
+            position = max(0, offset - size)
+            handle.seek(max(0, position - 1))
+            if position:
+                position += len(handle.readline()) - 1  # to the next line, if not at one
+            while position < offset and (line := handle.readline()):
+                position += len(line)
+                if b"tool_use" not in line or not any(call_id in line for call_id in wanted):
+                    continue
+                try:
+                    record = json.loads(line.decode(errors="replace"))
+                except ValueError, RecursionError:
+                    continue
+                if not isinstance(record, dict) or record.get("type") != "assistant":
+                    continue
+                message, at = record.get("message"), _time(record.get("timestamp"))
+                if isinstance(message, dict) and at is not None:
+                    for call_id, call in self._calls_in(record, message, at):
+                        if call_id in self._results:
+                            self._calls[call_id] = call
+            if offset <= size or not self._results.keys() - self._calls.keys():
+                break
+
+    def found(self, handle: IO[bytes], offset: int) -> list[Touch]:
+        """The touches, once every record of a read that began at byte `offset` was seen."""
+        self._look_back(handle, offset)
+        found: list[Touch] = []
+        for call_id, (failed, content, result) in self._results.items():
+            call = self._calls.pop(call_id, None)
+            if call is not None:
+                uses = touches.when_done(call, failed=failed, content=content, result=result)
+                found += self._made(call, uses)
+        for call in self._calls.values():
+            if call is not None:
+                found += self._made(call, touches.while_running(call))
+        return found
+
+    def _made(self, call: touches.Call, uses: list[touches.Use]) -> Iterator[Touch]:
+        if call.at < self._since:
+            return
+        for path, op, lines, ok in uses:
+            first, last = lines or (None, None)
+            # A path that cannot be one is text a model made up.
+            with contextlib.suppress(ValueError):
+                yield Touch(
+                    ts=call.at,
+                    harness=HARNESS,
+                    session=self._source.session,
+                    run=self._source.run,
+                    call_id=call.id,
+                    path=path,
+                    op=op,
+                    first_line=first,
+                    last_line=last,
+                    ok=ok,
+                )
+
+
 def parse_source(
     source: Source,
     offset: int,
@@ -554,6 +663,7 @@ def parse_source(
     machine: str,
     home: str | None = None,
     limit: int | None = None,
+    touches_since: datetime | None = None,
 ) -> Parsed:
     """The events in the complete lines of `source` from byte `offset`.
 
@@ -564,12 +674,14 @@ def parse_source(
     A main transcript read from 0 that is too short to say where it started (`_opening`) is left
     unread: no events and offset 0, so the next pass reads the same bytes again. A read from
     above 0 never emits `session.started`. A subagent's start comes with the read that holds its
-    first record. `home` is the home folder, when known (`_project`)."""
+    first record. `home` is the home folder, when known (`_project`). With `touches_since`, also the
+    touches of the calls made since then."""
     events: list[Event] = []
     drift: Counter[str] = Counter()
     versioned: Counter[tuple[str | None, str]] = Counter()
     version: str | None = None  # of the last record that says one: state records say none
     counted: set[str] = set()
+    touching = None if touches_since is None else _Touching(source, touches_since)
     last: datetime | None = None
     end = offset
     more = False
@@ -628,13 +740,16 @@ def parse_source(
                 )
                 for fact in facts
             ]
+            if touching is not None:
+                touching.see(record, at or last or modified)
         if more:
             mark = _mark(handle, end)
+        found_touches = [] if touching is None else touching.found(handle, offset)
     # What came before the first record that says a version is taken to be of that one.
     first = next((key for key, _ in versioned if key is not None), None)
     for unnamed in [key for key in versioned if key[0] is None]:
         versioned[first, unnamed[1]] += versioned.pop(unnamed)
-    return Parsed(events, end, drift, versioned, more, mark)
+    return Parsed(events, end, drift, versioned, more, mark, found_touches)
 
 
 def is_finished(source: Source) -> bool:

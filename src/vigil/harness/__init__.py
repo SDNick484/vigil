@@ -9,7 +9,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, get_args
 
 from vigil.fleet.events import Event
 
@@ -38,6 +38,9 @@ class Capabilities:
     """It has a `Launcher`."""
     answer: Support
     """It can answer a permission request."""
+    touches: Literal["lines", "paths", "none"]
+    """What it tells of the files a tool call used (`Touch`): the files with their lines where they
+    are known, the files only, or nothing."""
 
 
 _RELEASE = re.compile(r"([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})")
@@ -133,6 +136,47 @@ class Source:
         return f"agent/{self.session}/{self.run}"
 
 
+TouchOp = Literal["read", "search", "edit", "create", "delete"]
+
+
+@dataclass(frozen=True, slots=True)
+class Touch:
+    """One use of a file by one tool call (ADR 0018). It is not an event: it holds a path, and never
+    leaves the machine. It never holds a line's text, a search pattern, or a
+    command. Making one that makes no sense raises `ValueError`, whose text holds no path."""
+
+    ts: datetime
+    """When the call was made."""
+    harness: str
+    session: str
+    run: str
+    call_id: str
+    """As in the call's `tool.started` event."""
+    path: str
+    """Absolute."""
+    op: TouchOp
+    first_line: int | None
+    last_line: int | None
+    """Counted from 1, and both None when the lines are not known."""
+    ok: bool | None
+    """Whether the call succeeded; None while it runs."""
+
+    def __post_init__(self) -> None:
+        if not self.path.startswith("/") or "\0" in self.path:
+            raise ValueError("a touch needs an absolute path")
+        try:
+            self.path.encode()
+        except UnicodeEncodeError:
+            raise ValueError("a touch needs a path that can be written as UTF-8") from None
+        if self.op not in get_args(TouchOp):
+            raise ValueError("a touch has no such operation")
+        if self.first_line is None or self.last_line is None:
+            if self.first_line is not self.last_line:
+                raise ValueError("a touch has a first and a last line, or neither")
+        elif not 1 <= self.first_line <= self.last_line:
+            raise ValueError("a touch's lines are counted from 1, the first before the last")
+
+
 @dataclass(frozen=True, slots=True)
 class Parsed:
     """What one read of a source found."""
@@ -149,6 +193,9 @@ class Parsed:
     """Whether the read stopped at its limit, before the last complete line."""
     mark: int = 0
     """When `more`, the `Harness.read_mark` of the file up to `offset`."""
+    touches: list[Touch] = field(default_factory=list)
+    """The files the calls used, when asked for: for a call that ended, what it is known to have
+    used, and for one that runs, what it says it will. They are not events, and are never sent."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,10 +285,12 @@ class Harness(Protocol):
         machine: str,
         home: str | None = None,
         limit: int | None = None,
+        touches_since: datetime | None = None,
     ) -> Parsed:
         """The events in the complete lines of `source` from byte `offset`, at most about `limit`
         bytes of them. The same lines always give the same event ids. `home` is the owner's home
-        folder, when known. Raises `OSError`."""
+        folder, when known. With `touches_since`, also the touches of the calls made since then.
+        Raises `OSError`."""
 
     def read_mark(self, source: Source, offset: int) -> int:
         """A checksum of what ends at byte `offset`, which tells whether a file read up to there was

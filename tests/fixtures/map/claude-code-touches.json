@@ -1,0 +1,8 @@
+{
+  "projects/-home-user-src-fixture-repo/c8232e85-1b73-42a7-b6af-192de6b33a26.jsonl": [
+    ["toolu_019US8UQD19tPAybAGNJrPRc", "c8232e85-1b73-42a7-b6af-192de6b33a26", "/home/user/src/fixture-repo/README.md", "read", [1, 2], true]
+  ],
+  "projects/-home-user-src-fixture-repo/f26f1b2c-d3b2-4389-b0ed-aba7e19e8594.jsonl": [
+    ["toolu_01W9MavRAdrPtkSaBpy8ykff", "f26f1b2c-d3b2-4389-b0ed-aba7e19e8594", "/home/user/.claude/plans/plan-how-to-add-recursive-piglet.md", "create", [1, 11], true]
+  ]
+}

@@ -66,15 +66,26 @@ def start(
     scanned: asyncio.Event,
     pusher: HubPusher | None,
     changes: deque[Path] | None = None,
+    touches: collector.TouchKeeper | None = None,
 ) -> FleetTasks:
     """Start the collector for `machine`, retention, and the outbox when there is a `pusher` to
     send with. `scanned` is set by the caller after each scan of every transcript, and `changes`
-    gets the files it sees change in between. The store is first opened by the tasks, in their
-    threads, so nothing here waits for it. Call `stop` with the result."""
+    gets the files it sees change in between. `touches` keeps the files that tool calls used, when
+    they are kept: neither the feed nor the outbox gets them. The store is first opened by the
+    tasks, in their threads, so nothing here waits for it. Call `stop` with the result."""
 
     collecting = _begin(
         COLLECTOR,
-        functools.partial(collector.run, store, harness, machine, feed, scanned, changes=changes),
+        functools.partial(
+            collector.run,
+            store,
+            harness,
+            machine,
+            feed,
+            scanned,
+            changes=changes,
+            touches=touches,
+        ),
     )
     retaining = _begin(
         RETENTION,
