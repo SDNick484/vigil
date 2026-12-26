@@ -14,31 +14,38 @@ The ids of the other events come from the session and run, never from the projec
 transcript moves to another one when its session enters a worktree, and is then read again."""
 
 import contextlib
-import hashlib
 import json
 import os
-import re
-import zlib
 from collections import Counter
 from collections.abc import Collection, Iterator, Mapping
 from datetime import UTC, datetime
 from itertools import islice
 from pathlib import Path, PurePosixPath, PureWindowsPath
-from typing import IO, Any
+from typing import IO
 
-from vigil.fleet.events import VERSION, Event, Ident, clean_attrs, event_id
+from vigil.fleet.events import VERSION, Event, clean_attrs, event_id
 from vigil.harness import CLAUDE_CODE as HARNESS
 from vigil.harness import Parsed, Source, Touch, VersionRange
 from vigil.harness.claude import touches
+from vigil.harness.records import (
+    Record,
+    agent_label,
+    digest,
+    drift_name,
+    held_record,
+    identifier,
+    mark_at,
+    read_lines,
+    tool_label,
+    utc_time,
+    utf8,
+)
 
 HEAD = 200
 """Lines of a main transcript searched for a `cwd`: it opens with state records that have none."""
 VERIFIED = ("2.1.312", "2.1.325")
 """The oldest and newest Claude Code versions the fixtures cover (`tests/fixtures/transcripts/`).
 The adapter runs on any version; outside this range it says so."""
-OTHER = "other"
-"""What drift is counted under when the name it has may not be sent."""
-
 # The record types counted by name in transcripts of Claude Code 2.1.304 to 2.1.355.
 _KNOWN_TYPES = frozenset(
     {
@@ -91,32 +98,14 @@ _TOKEN_ATTRS = {
 }
 _SHARED_NAMES = frozenset({"usage.recorded", "tool.started", "tool.finished"})
 """Events whose id does not depend on the file they were read from (forks copy their records)."""
-_SLUG_LEN = 40
-_NOT_SLUG = re.compile(r"[^A-Za-z0-9]+")
 _AGENT_FILES = (("agent-*.jsonl", "subagent"), ("workflows/wf_*/agent-*.jsonl", "workflow"))
-_IDENT = Ident()
-_TYPE_NAME = Ident(100)
-"""A record type that drift may name: with its prefix it is still an identifier."""
-_MARK_BYTES = 4096
-"""How many bytes before the offset of a partly read file identify what was read."""
 LOOK_BACK = (2**16, 2**19, 2**22)
 """How many bytes before the offset are searched for the call of a result, each when the one before
 was not enough. In a sample of 20,000 calls, 9 of 10 were within 88 KB and all within 3.1 MB."""
 
-type _Record = dict[str, Any]
 type _Fact = tuple[str, str | None, Mapping[str, object]]
 """An event a record holds: its name, its record key (None for the record's own), and its
 attributes before cleaning."""
-
-
-def _utf8(text: str) -> str:
-    """`text` with what UTF-8 cannot encode (a lone surrogate) replaced."""
-    return text.encode(errors="replace").decode()
-
-
-def _drift_name(value: object) -> str:
-    """A record type as drift names it: as it is when it is a short identifier, else `OTHER`."""
-    return value if isinstance(value, str) and _TYPE_NAME.accepts(value) else OTHER
 
 
 def is_verified(version: str) -> bool:
@@ -124,7 +113,7 @@ def is_verified(version: str) -> bool:
     return VersionRange(*VERIFIED).holds(version)
 
 
-def _missing_fields(record: _Record) -> Iterator[str]:
+def _missing_fields(record: Record) -> Iterator[str]:
     """The fields this adapter reads that every such record of a verified version has, and that
     `record` lacks, as `<record>.<field>`."""
     kind = record.get("type")
@@ -152,21 +141,16 @@ def _missing_fields(record: _Record) -> Iterator[str]:
             yield "tool_use.name"
 
 
-def _record_version(record: _Record) -> str | None:
+def _record_version(record: Record) -> str | None:
     version = record.get("version")
     return version if isinstance(version, str) and VERSION.fullmatch(version) else None
 
 
-def _id(value: object) -> str | None:
-    """`value` when it can be an id in an event, else None."""
-    return value if isinstance(value, str) and _IDENT.accepts(value) else None
-
-
 def _relative_key(claude_home: Path, path: Path) -> str:
-    return _utf8(path.relative_to(claude_home).as_posix())
+    return utf8(path.relative_to(claude_home).as_posix())
 
 
-def _meta(path: Path) -> _Record:
+def _meta(path: Path) -> Record:
     """The `agent-*.meta.json` beside the transcript `path`, or {} when it cannot be read."""
     try:
         data = json.loads(path.with_suffix(".meta.json").read_bytes())
@@ -187,7 +171,7 @@ def _agent_source(claude_home: Path, path: Path, session: str, run: str, kind: s
         path=path,
         session=session,
         run=run,
-        parent_run=_id(meta.get("parentAgentId")) or session,
+        parent_run=identifier(meta.get("parentAgentId")) or session,
         kind=kind,
         label=_text(meta.get("agentType")),
         model=_text(meta.get("model")),
@@ -222,7 +206,7 @@ def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> S
     if not rest or path.suffix != ".jsonl":
         return None
     session = path.stem if len(rest) == 1 else rest[0]
-    if _id(session) is None or session in skip:
+    if identifier(session) is None or session in skip:
         return None
     if len(rest) == 1:
         return _main_source(claude_home, path, session) if path.is_file() else None
@@ -230,7 +214,7 @@ def source_of(claude_home: Path, path: Path, *, skip: Collection[str] = ()) -> S
         return None
     inside = PurePosixPath(*rest[2:])
     kind = next((kind for pattern, kind in _AGENT_FILES if inside.full_match(pattern)), None)
-    run = _id(path.stem.removeprefix("agent-"))
+    run = identifier(path.stem.removeprefix("agent-"))
     if kind is None or run is None or not path.is_file():
         return None
     return _agent_source(claude_home, path, session, run, kind)
@@ -242,7 +226,7 @@ def discover_session(
     """The sources of one session in `project_dir`: its main transcript and its agents' files.
     The ids come from file names, and a file whose name is not one is skipped. An agent's file
     whose key (`Source.key`) is in `skip` is left out, untouched but for the listing."""
-    if _id(session) is None:
+    if identifier(session) is None:
         return []
     sources: list[Source] = []
     main = project_dir / f"{session}.jsonl"
@@ -253,7 +237,7 @@ def discover_session(
         for path in sorted(subagents.glob(pattern)):
             if skip and _relative_key(claude_home, path) in skip:
                 continue
-            run = _id(path.stem.removeprefix("agent-"))
+            run = identifier(path.stem.removeprefix("agent-"))
             if run is not None and path.is_file():
                 sources.append(_agent_source(claude_home, path, session, run, kind))
     return sources
@@ -275,57 +259,18 @@ def tool_kind(name: str) -> str:
     return _KIND_OF_TOOL.get(name, "other")
 
 
-def _digest(name: str) -> str:
-    return hashlib.sha256(_utf8(name).encode()).hexdigest()[:8]
-
-
-def _label(name: str | None) -> str | None:
-    """The label of an agent type, which the owner writes in an agent definition: `name` when it
-    is an identifier. Anything else is cut to its ASCII letters and digits, joined by `-`, or is
-    `custom-<hash>` when it has none or holds a path separator, so that no part of a path is sent.
-    None when there is no name."""
-    if not name:
-        return None
-    if _IDENT.accepts(name):
-        return name
-    if "/" not in name and "\\" not in name:
-        slug = _NOT_SLUG.sub("-", name).strip("-")[:_SLUG_LEN].rstrip("-")
-        if slug:
-            return slug
-    return f"custom-{_digest(name)}"
-
-
 def _tool_name(name: str) -> str | None:
     """The label of a tool. An MCP tool's name holds its server's name, so it is sent as a hash.
     Claude Code's own names are identifiers, so any other name that is not one is text a model
     made up, and is never sent: it becomes `custom-<hash>`. None when there is no name."""
     stripped = name.strip()
     lowered = stripped.lower()
-    if lowered.startswith("mcp__") or ("mcp__" in lowered and not _IDENT.accepts(name)):
-        return "mcp__" + _digest(stripped)
-    if not name:
-        return None
-    return name if _IDENT.accepts(name) else f"custom-{_digest(name)}"
+    if lowered.startswith("mcp__") or ("mcp__" in lowered and identifier(name) is None):
+        return "mcp__" + digest(stripped)
+    return tool_label(name)
 
 
-def _lines(handle: IO[bytes], offset: int) -> Iterator[tuple[int, int, _Record | None]]:
-    """Every complete line from `offset` as `(start, end, record)`; the record is None when the
-    line is not a JSON object. A last line with no newline yet is left."""
-    handle.seek(offset)
-    start = offset
-    for line in handle:
-        if not line.endswith(b"\n"):
-            return
-        try:
-            data = json.loads(line.decode(errors="replace"))
-        except ValueError, RecursionError:
-            data = None
-        end = start + len(line)
-        yield start, end, data if isinstance(data, dict) else None
-        start = end
-
-
-def _is_copy(source: Source, record: _Record) -> bool:
+def _is_copy(source: Source, record: Record) -> bool:
     """True for an `assistant` record a fork copied from the session it was forked from."""
     requested = record.get("requestSessionId")
     return (
@@ -336,7 +281,7 @@ def _is_copy(source: Source, record: _Record) -> bool:
 type _Opening = tuple[int | None, str | None, str]
 
 
-def _continues(record: _Record, session: str) -> bool:
+def _continues(record: Record, session: str) -> bool:
     """Whether `record` says that `session` was started by `/clear` in another one. Claude Code
     2.1.355 writes that near the top of the new session's transcript."""
     origins = record.get("sessions")
@@ -356,7 +301,7 @@ def _opening(handle: IO[bytes], session: str) -> _Opening | None:
     first: int | None = None
     origin = "new"
     lines = 0
-    for start, _, record in islice(_lines(handle, 0), HEAD):
+    for start, _, record in islice(read_lines(handle, 0), HEAD):
         lines += 1
         if record is None:
             continue
@@ -368,16 +313,6 @@ def _opening(handle: IO[bytes], session: str) -> _Opening | None:
             first = start
     # `first` is None when all `HEAD` lines are unreadable: that session never gets a start.
     return (first, None, origin) if lines == HEAD else None
-
-
-def _held_record(handle: IO[bytes], offset: int) -> bool:
-    """True when an earlier read, up to `offset`, held a record."""
-    for start, _, record in _lines(handle, 0):
-        if start >= offset:
-            break
-        if record is not None:
-            return True
-    return False
 
 
 def _project(cwd: str | None, home: str | None) -> str | None:
@@ -403,7 +338,7 @@ def _session_fact(cwd: str | None, origin: str, home: str | None) -> _Fact:
 
 def _agent_fact(source: Source) -> _Fact:
     attrs: dict[str, object] = {
-        "gen_ai.agent.name": _label(source.label),
+        "gen_ai.agent.name": agent_label(source.label),
         "gen_ai.request.model": source.model,
         "vigil.agent.depth": source.depth,
         "vigil.run.kind": source.kind,
@@ -411,7 +346,7 @@ def _agent_fact(source: Source) -> _Fact:
     return "agent.started", None, attrs
 
 
-def _blocks(message: _Record, kind: str) -> Iterator[_Record]:
+def _blocks(message: Record, kind: str) -> Iterator[Record]:
     content = message.get("content")
     if isinstance(content, list):
         for block in content:
@@ -419,18 +354,18 @@ def _blocks(message: _Record, kind: str) -> Iterator[_Record]:
                 yield block
 
 
-def _assistant_facts(message: _Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
+def _assistant_facts(message: Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
     usage = message.get("usage")
     if isinstance(usage, dict) and message.get("model") != "<synthetic>":
         tokens = clean_attrs({attr: usage.get(key) for key, attr in _TOKEN_ATTRS.items()})
-        message_id = _id(message.get("id"))
+        message_id = identifier(message.get("id"))
         if tokens and message_id is None:
             drift["bad_id"] += 1
         elif tokens and message_id is not None and message_id not in counted:
             counted.add(message_id)
             yield "usage.recorded", message_id, tokens
     for block in _blocks(message, "tool_use"):
-        call_id = _id(block.get("id"))
+        call_id = identifier(block.get("id"))
         if call_id is None:
             drift["bad_id"] += 1
             continue
@@ -443,9 +378,9 @@ def _assistant_facts(message: _Record, counted: set[str], drift: Counter[str]) -
         yield "tool.started", call_id, attrs
 
 
-def _user_facts(record: _Record, message: _Record, drift: Counter[str]) -> Iterator[_Fact]:
+def _user_facts(record: Record, message: Record, drift: Counter[str]) -> Iterator[_Fact]:
     for block in _blocks(message, "tool_result"):
-        call_id = _id(block.get("tool_use_id"))
+        call_id = identifier(block.get("tool_use_id"))
         if call_id is None:
             drift["bad_id"] += 1
             continue
@@ -460,7 +395,7 @@ def _user_facts(record: _Record, message: _Record, drift: Counter[str]) -> Itera
         )
 
 
-def _record_facts(record: _Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
+def _record_facts(record: Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
     kind = record.get("type")
     message = record.get("message")
     if kind == "assistant" and isinstance(message, dict):
@@ -477,17 +412,6 @@ def _record_facts(record: _Record, counted: set[str], drift: Counter[str]) -> It
         yield "context.compacted", None, {}
 
 
-def _time(value: object) -> datetime | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-        # A time with no zone is not Claude Code's, and would be read as this machine's.
-        return None if parsed.utcoffset() is None else parsed.astimezone(UTC)
-    except ValueError, OverflowError:
-        return None
-
-
 def _event(
     source: Source,
     *,
@@ -501,7 +425,7 @@ def _event(
 ) -> Event:
     source_key = "" if name in _SHARED_NAMES else source.id_key
     return Event(
-        id=event_id(machine, HARNESS, source_key, _utf8(record_key), name),
+        id=event_id(machine, HARNESS, source_key, utf8(record_key), name),
         name=name,
         observed_at=at,
         machine=machine,
@@ -518,7 +442,7 @@ def _event(
 def _record_event(
     source: Source,
     fact: _Fact,
-    record: _Record,
+    record: Record,
     *,
     machine: str,
     start: int,
@@ -539,19 +463,6 @@ def _record_event(
     )
 
 
-def _mark(handle: IO[bytes], offset: int) -> int:
-    start = max(0, offset - _MARK_BYTES)
-    handle.seek(start)
-    return zlib.crc32(handle.read(offset - start))
-
-
-def read_mark(path: Path, offset: int) -> int:
-    """A checksum of what ends at byte `offset` of `path`. It tells whether a file read up to there
-    still holds what was read, or was replaced."""
-    with path.open("rb") as handle:
-        return _mark(handle, offset)
-
-
 class _Touching:
     """Finds the touches in the records of one read. A call and its result are two records, often
     in two reads, as the collector reads twice a second. The call is then looked for in the file
@@ -565,7 +476,7 @@ class _Touching:
         self._results: dict[str, tuple[bool, object, object]] = {}
         """Of each call that ended, whether it failed, and its result in both forms."""
 
-    def see(self, record: _Record, at: datetime) -> None:
+    def see(self, record: Record, at: datetime) -> None:
         """Take what `record`, written at `at`, holds of a call or a result."""
         message = record.get("message")
         if at < self._since or not isinstance(message, dict):
@@ -578,16 +489,20 @@ class _Touching:
             # With more than one, nothing says which of them it is of.
             result = record.get("toolUseResult") if len(blocks) == 1 else None
             for block in blocks:
-                if (call_id := _id(block.get("tool_use_id"))) is not None:
+                if (call_id := identifier(block.get("tool_use_id"))) is not None:
                     failed = denied or block.get("is_error") is True
                     self._results[call_id] = failed, block.get("content"), result
 
     def _calls_in(
-        self, record: _Record, message: _Record, at: datetime
+        self, record: Record, message: Record, at: datetime
     ) -> Iterator[tuple[str, touches.Call | None]]:
         is_copy = _is_copy(self._source, record)
         for block in _blocks(message, "tool_use"):
-            call_id, tool, given = _id(block.get("id")), block.get("name"), block.get("input")
+            call_id, tool, given = (
+                identifier(block.get("id")),
+                block.get("name"),
+                block.get("input"),
+            )
             if call_id is None:
                 continue
             if is_copy or not isinstance(tool, str) or not isinstance(given, dict):
@@ -613,7 +528,7 @@ class _Touching:
                     continue
                 if not isinstance(record, dict) or record.get("type") != "assistant":
                     continue
-                message, at = record.get("message"), _time(record.get("timestamp"))
+                message, at = record.get("message"), utc_time(record.get("timestamp"))
                 if isinstance(message, dict) and at is not None:
                     for call_id, call in self._calls_in(record, message, at):
                         if call_id in self._results:
@@ -691,12 +606,12 @@ def parse_source(
         opening: _Opening | None = None
         agent_started = True
         if source.kind != "main":
-            agent_started = offset > 0 and _held_record(handle, offset)
+            agent_started = offset > 0 and held_record(handle, offset)
         elif offset == 0:
             opening = _opening(handle, source.session)
             if opening is None:
                 return Parsed([], 0, drift)
-        for start, line_end, record in _lines(handle, offset):
+        for start, line_end, record in read_lines(handle, offset):
             if (
                 limit is not None
                 and end > offset
@@ -714,8 +629,8 @@ def parse_source(
             found: Counter[str] = Counter()
             kind = record.get("type")
             if not isinstance(kind, str) or kind not in _KNOWN_TYPES:
-                found[f"unknown_record:{_drift_name(kind)}"] += 1
-            at = _time(record.get("timestamp"))
+                found[f"unknown_record:{drift_name(kind)}"] += 1
+            at = utc_time(record.get("timestamp"))
             last = at or last
             facts: list[_Fact] = []
             if not agent_started:
@@ -743,7 +658,7 @@ def parse_source(
             if touching is not None:
                 touching.see(record, at or last or modified)
         if more:
-            mark = _mark(handle, end)
+            mark = mark_at(handle, end)
         found_touches = [] if touching is None else touching.found(handle, offset)
     # What came before the first record that says a version is taken to be of that one.
     first = next((key for key, _ in versioned if key is not None), None)

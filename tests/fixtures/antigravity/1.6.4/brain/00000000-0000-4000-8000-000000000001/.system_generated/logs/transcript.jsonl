@@ -1,0 +1,5 @@
+{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-01-01T00:00:00Z","content":"<USER_REQUEST>x</USER_REQUEST>x<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>x<USER_SETTINGS_CHANGE>x</USER_SETTINGS_CHANGE>"}
+{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","created_at":"2026-01-01T00:00:01Z","model":"gemini-4-neon-high","input_tokens":12759,"cache_read_tokens":0,"output_tokens":528,"thinking":"x","tool_calls":[{"name":"read_file","args":{"Path":"\"x\""}},{"name":"run_command","args":{"CommandLine":"\"x\"","WaitMsBeforeAsync":"\"x\"","toolSummary":"\"x\""}},{"name":"run_command","args":{"CommandLine":"\"x\"","WaitMsBeforeAsync":"\"x\"","toolSummary":"\"x\""}}]}
+{"step_index":2,"source":"MODEL","type":"GENERIC","status":"DONE","created_at":"2026-01-01T00:00:07Z","content":"x"}
+{"step_index":3,"source":"MODEL","type":"GENERIC","status":"CANCELED","created_at":"2026-01-01T00:00:07Z","content":"x"}
+{"step_index":4,"source":"MODEL","type":"GENERIC","status":"ERROR","error":"x","created_at":"2026-01-01T00:00:08Z","content":"x"}

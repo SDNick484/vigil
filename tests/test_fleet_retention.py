@@ -8,7 +8,8 @@ import json
 import random
 import sqlite3
 import threading
-from collections.abc import Callable
+from collections import deque
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -27,10 +28,12 @@ from tests.conftest import (
     pusher_answering,
     state_event,
 )
+from tests.test_fleet_collector import write_registry
 from vigil.config import load_config
-from vigil.fleet import retention, store
+from vigil.fleet import retention, service, store
 from vigil.fleet.events import Event
-from vigil.fleet.lanes import layout
+from vigil.fleet.feed import FleetFeed
+from vigil.fleet.lanes import Layout, layout
 from vigil.fleet.outbox import BACKOFF_START, HUB, HUB_FULL, EventSender
 from vigil.fleet.retention import BATCH, COLLECTOR, sweep
 from vigil.fleet.retention import HUB as ON_HUB
@@ -47,6 +50,8 @@ from vigil.fleet.store import (
     open_store,
     set_cursor,
 )
+from vigil.harness.adapters import antigravity, claude_code
+from vigil.harness.claude import live
 from vigil.index import db
 from vigil.web.app import create_app
 
@@ -141,6 +146,7 @@ def test_a_run_gets_a_rollup_when_it_ends(fleet_db: sqlite3.Connection) -> None:
         "cache_write_tokens": 0,
         "handoff": "taken",
         "states": {"running": 180.0, "requires_action": 120.0},
+        "guessed": 0,
     }
 
 
@@ -165,7 +171,7 @@ def test_the_first_pass_writes_the_rollups_of_runs_that_ended_before(
     fleet_db: sqlite3.Connection,
 ) -> None:
     append(fleet_db, [tool(ago(40)), ended(ago(39)), tool(ago(2), "s2"), ended(ago(1), "s2")])
-    append(fleet_db, [tool(ago(40), "open")])
+    append(fleet_db, [tool(ago(40), "open"), tool(ago(2), "open")])
     before = rolled(fleet_db)
     with fleet_db:
         fleet_db.execute("DELETE FROM rollups")
@@ -189,7 +195,7 @@ def test_a_hub_deletes_detail_after_30_days_and_only_with_a_rollup(
     for run in ("s1", "open"):
         old = [state_event(run, ago(31.2), "running"), tool(ago(31.1), run), tool(ago(31), run)]
         append(fleet_db, [*old, usage(ago(29), 3, run)])
-    append(fleet_db, [ended(ago(28.9))])
+    append(fleet_db, [ended(ago(28.9)), tool(ago(1), "open")])
     before = rolled(fleet_db)
     assert sweep_hub(fleet_db) == 1
     # The run went on past the cutoff: its state there, and its last event before it, stay.
@@ -199,7 +205,7 @@ def test_a_hub_deletes_detail_after_30_days_and_only_with_a_rollup(
         ("usage.recorded", ago(29)),
         ("session.ended", ago(28.9)),
     ]
-    assert len(left(fleet_db, "open")) == 4
+    assert len(left(fleet_db, "open")) == 5
     assert sweep_hub(fleet_db) == 0
     assert sweep_hub(fleet_db, NOW + 2 * DAY) == 3
     assert left(fleet_db) == [("session.ended", ago(28.9))]
@@ -323,17 +329,6 @@ def random_history(rng: random.Random, days: int) -> list[Event]:
 
 @pytest.mark.parametrize("seed", range(8))
 def test_daily_retention_changes_no_total_and_no_recent_lane(tmp_path: Path, seed: int) -> None:
-    def drawn(conn: sqlite3.Connection, start: datetime, end: datetime) -> object:
-        runs = store.runs_between(conn, start, end)
-        return layout(
-            runs,
-            store.state_changes(conn, runs, start, end),
-            store.gaps(conn, runs, start, end),
-            folded_rollups(conn, [(run.machine, run.run) for run in runs]),
-            start=start,
-            end=end,
-        )
-
     history = random_history(random.Random(seed), 120)
     with (
         contextlib.closing(open_store(tmp_path / "swept.db")) as swept,
@@ -426,6 +421,350 @@ def test_a_session_whose_states_expired_can_still_end(fleet_db: sqlite3.Connecti
     assert [run.run for run in idle_sessions(fleet_db, "desk", "claude-code")] == ["s1"]
 
 
+# Runs that never got an end.
+
+
+def guessed_idle(at: datetime, run: str = "s1") -> Event:
+    """What the collector says of a session it never saw running, once all its files are read."""
+    return state_event(run, at, "idle", source="inferred")
+
+
+def agent(at: datetime, run: str = "a1", session: str = "s1") -> Event:
+    attrs = {"gen_ai.tool.name": "Read", "vigil.tool.kind": "edit"}
+    record = at.isoformat()
+    return make_event(
+        attrs=attrs, at=at, record=record, run=run, session=session, parent_run=session
+    )
+
+
+def quiet_session(conn: sqlite3.Connection, **more: Any) -> None:
+    """A session that vigil never saw running, and one agent of it, both last heard from 60 days
+    ago, as a collector stores them."""
+    events = [
+        tool(ago(61)),
+        usage(ago(60.5), 5),
+        agent(ago(60.4)),
+        agent(ago(60.3)),
+        usage(ago(60), 7),
+    ]
+    append(conn, [*events, guessed_idle(ago(60))], **more)
+
+
+NONE_RUNNING: retention.Listed = {"claude-code": set()}
+
+
+def sweep_listed(
+    conn: sqlite3.Connection, listed: retention.Listed | None = NONE_RUNNING, now: datetime = NOW
+) -> int:
+    return sum(sweep(conn, COLLECTOR, now, listed=listed))
+
+
+def stored(conn: sqlite3.Connection) -> list[tuple[Any, ...]]:
+    return [tuple(row) for row in conn.execute("SELECT * FROM events ORDER BY seq")]
+
+
+def drawn(conn: sqlite3.Connection, start: datetime, end: datetime) -> Layout:
+    runs = store.runs_between(conn, start, end)
+    return layout(
+        runs,
+        store.state_changes(conn, runs, start, end),
+        store.gaps(conn, runs, start, end),
+        folded_rollups(conn, [(run.machine, run.run) for run in runs]),
+        start=start,
+        end=end,
+    )
+
+
+@pytest.mark.parametrize("policy", [ON_HUB, COLLECTOR])
+def test_a_run_with_no_end_expires_with_a_guessed_rollup(
+    fleet_db: sqlite3.Connection, policy: retention.Policy
+) -> None:
+    quiet_session(fleet_db, received_at=ago(50) if policy is ON_HUB else None)
+    rows = [tuple(row) for row in fleet_db.execute("SELECT * FROM runs")]
+    seq = last_seq(fleet_db)
+    assert sum(sweep(fleet_db, policy, NOW, listed=NONE_RUNNING)) == 3
+    # What is as new as the guess stays: something else of that very time could still come.
+    assert left(fleet_db) == [("usage.recorded", ago(60)), ("session.state_changed", ago(60))]
+    assert left(fleet_db, "a1") == [("tool.started", ago(60.3))]
+    main, child = rolled(fleet_db), rolled(fleet_db, "a1")
+    assert (main["guessed"], main["ended_at"]) == (1, db.to_db(ago(60)))
+    assert (main["tools"], main["input_tokens"]) == ({"read": 1}, 12)
+    assert main["states"] == {"running": 86400.0}
+    assert (child["guessed"], child["ended_at"]) == (1, db.to_db(ago(60.3)))
+    assert child["tools"] == {"edit": 2}
+    # No end is recorded, and the runs are as they were.
+    assert [tuple(row) for row in fleet_db.execute("SELECT * FROM runs")] == rows
+    assert last_seq(fleet_db) == seq
+    # The next pass has nothing to do, and writes nothing.
+    assert list(sweep(fleet_db, policy, NOW + DAY, listed=NONE_RUNNING)) == [0]
+
+
+REFUSED: list[tuple[str, retention.Listed | None, list[Event]]] = [
+    ("listed now", {"claude-code": {"s1"}}, []),
+    ("the registry could not be read", None, []),
+    ("another harness's registry was read", {"other": set()}, []),
+    ("once listed: the collector ends it", NONE_RUNNING, [state_event("s1", ago(60.2), "idle")]),
+    ("last seen running", NONE_RUNNING, [state_event("s1", ago(59), "running")]),
+    ("the session has a recent event", NONE_RUNNING, [tool(ago(44))]),
+    ("its agent has a recent event", NONE_RUNNING, [agent(ago(44))]),
+    ("another agent has a recent event", NONE_RUNNING, [agent(ago(44), "a2")]),
+]
+
+
+@pytest.mark.parametrize(
+    ("listed", "more"), [case[1:] for case in REFUSED], ids=[c[0] for c in REFUSED]
+)
+def test_a_session_that_may_go_on_keeps_everything(
+    fleet_db: sqlite3.Connection, listed: retention.Listed | None, more: list[Event]
+) -> None:
+    """So do its agents, however long they have been quiet."""
+    quiet_session(fleet_db)
+    append(fleet_db, more)
+    before = stored(fleet_db)
+    assert sweep_listed(fleet_db, listed) == 0
+    assert stored(fleet_db) == before
+    assert rollup(fleet_db) is None and rollup(fleet_db, "a1") is None
+
+
+def test_a_collector_that_has_not_read_every_file_deletes_nothing(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    """It says that a session is idle only then. The first pass comes while it still reads."""
+    append(fleet_db, [tool(ago(61)), tool(ago(60)), agent(ago(60))])
+    assert sweep_listed(fleet_db) == 0 and rollup(fleet_db) is None
+    append(fleet_db, [tool(ago(59)), guessed_idle(ago(59))])
+    assert sweep_listed(fleet_db) == 2
+    assert rolled(fleet_db)["tools"] == {"read": 3}
+
+
+def test_an_agent_whose_session_is_not_stored_expires(fleet_db: sqlite3.Connection) -> None:
+    append(fleet_db, [agent(ago(60)), agent(ago(59))])
+    assert sweep_listed(fleet_db, {"claude-code": {"s1"}}) == 0
+    assert sweep_listed(fleet_db) == 1
+
+
+def test_a_guess_deletes_no_event_the_hub_has_not_acknowledged(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    quiet_session(fleet_db)
+
+    def pass_of_a_sender() -> int:
+        return sum(sweep(fleet_db, COLLECTOR, NOW, sends=True, listed=NONE_RUNNING))
+
+    assert pass_of_a_sender() == 0
+    set_cursor(fleet_db, HUB, epoch(fleet_db), 1)
+    assert pass_of_a_sender() == 1
+    before = rolled(fleet_db)
+    set_cursor(fleet_db, HUB, epoch(fleet_db), 0)  # the hub was put back
+    assert pass_of_a_sender() == 0
+    set_cursor(fleet_db, HUB, epoch(fleet_db), 6)
+    assert pass_of_a_sender() == 2
+    assert get_cursor(fleet_db, HUB, epoch(fleet_db)) == 6
+    assert rolled(fleet_db) == before
+
+
+def test_a_hub_waits_until_a_run_is_no_longer_being_sent(fleet_db: sqlite3.Connection) -> None:
+    """A machine sends its old events again in many batches, and a pass can come between two."""
+    append(fleet_db, [tool(ago(61)), tool(ago(60))], received_at=NOW - MINUTE)
+    assert sweep_hub(fleet_db) == 0 and rollup(fleet_db) is None
+    append(fleet_db, [usage(ago(60), 5), tool(ago(59))], received_at=NOW)
+    assert sweep_hub(fleet_db, NOW + DAY) == 0
+    assert sweep_hub(fleet_db, NOW + DAY + MINUTE) == 3
+    assert rolled(fleet_db)["tools"] == {"read": 3} and rolled(fleet_db)["input_tokens"] == 5
+
+
+def test_the_runs_of_a_silent_machine_are_drawn_as_before(fleet_db: sqlite3.Connection) -> None:
+    """Its silence does not end them: one that waits for a person still does."""
+    waits = state_event("s1", ago(40), "requires_action", waiting_on="question")
+    events = [state_event("s1", ago(42), "running"), tool(ago(41)), waits, tool(ago(39))]
+    append(fleet_db, [*events, agent(ago(39.5)), agent(ago(39.4))], received_at=ago(39))
+    window = (NOW - DAY, NOW)
+    before = drawn(fleet_db, *window)
+    assert before.lanes[0].segments[0].state == "requires_action"
+    assert sweep_hub(fleet_db) == 3
+    assert drawn(fleet_db, *window) == before
+    assert [name for name, _ in left(fleet_db)] == ["session.state_changed", "tool.started"]
+
+
+def test_a_later_event_goes_on_with_a_run_whose_end_was_guessed(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    quiet_session(fleet_db)
+    assert sweep_listed(fleet_db) == 3
+    guess = rolled(fleet_db)
+    append(fleet_db, [tool(ago(60), kind="edit"), usage(ago(50), 1)])
+    assert rolled(fleet_db) == guess  # it has no newer end to tell of
+    # Quiet again: a new guess. Nothing is counted twice, nor left out: not the event that arrived
+    # late with the very time of the first guess.
+    assert sweep_listed(fleet_db) == 2
+    again = rolled(fleet_db)
+    assert (again["guessed"], again["ended_at"]) == (1, db.to_db(ago(50)))
+    assert again["input_tokens"] == 13 and again["tools"] == {"read": 1, "edit": 1}
+    assert again["states"] == {"running": 86400.0, "idle": 10 * 86400.0}
+    # It is seen running, and then ends.
+    append(fleet_db, [state_event("s1", ago(2), "running"), tool(ago(1.5)), ended(ago(1))])
+    final = rolled(fleet_db)
+    assert (final["guessed"], final["ended_at"]) == (0, db.to_db(ago(1)))
+    assert final["input_tokens"] == 13 and final["tools"] == {"read": 2, "edit": 1}
+    assert final["states"] == {"running": 2 * 86400.0, "idle": 58 * 86400.0}
+    assert sweep_listed(fleet_db) == 0  # what the last guess left is drawn at the cutoff
+    assert sweep_listed(fleet_db, now=NOW + 60 * DAY) == 4
+    assert left(fleet_db) == [("session.ended", ago(1))] and rolled(fleet_db) == final
+
+
+def test_a_run_that_goes_on_during_a_pass_keeps_the_rest(fleet_db: sqlite3.Connection) -> None:
+    append(fleet_db, [tool(ago(60) + n * MINUTE) for n in range(2 * BATCH)])
+    append(fleet_db, [guessed_idle(ago(60) + 2 * BATCH * MINUTE)])
+    deleted = 0
+    for count in sweep(fleet_db, COLLECTOR, NOW, listed=NONE_RUNNING):
+        if count:
+            append(fleet_db, [tool(ago(1))])
+        deleted += count
+    assert deleted == BATCH and len(left(fleet_db)) == BATCH + 2
+    append(fleet_db, [ended(ago(0.5))])
+    assert rolled(fleet_db)["tools"] == {"read": 2 * BATCH + 1}
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_a_wrong_guess_changes_no_total_and_no_recent_lane(tmp_path: Path, seed: int) -> None:
+    """Runs of which most ends are never told, and that go on after weeks or months."""
+    rng = random.Random(seed)
+    events: list[Event] = []
+    for run in (f"s{number}" for number in range(8)):
+        at = T0 + rng.random() * 60 * DAY
+        # The time before a first state is "unknown", which no guess from before it can know.
+        events.append(state_event(run, at, "running"))
+        for _ in range(4):
+            for _ in range(rng.randrange(1, 12)):
+                at += rng.random() ** 4 * 3 * DAY
+                state = state_event(run, at, rng.choice(["running", "idle", "requires_action"]))
+                same = usage(at, rng.randrange(99), run)
+                events += rng.choice([[tool(at, run)], [same, tool(at, run)], [state]])
+            is_told = rng.random() < 0.3
+            if is_told:
+                events.append(ended(at + MINUTE, run))
+            at += rng.random() * 80 * DAY + 2 * MINUTE
+            if is_told:  # a session that comes back is seen in the registry
+                events.append(state_event(run, at, "running"))
+        events += [tool(at, run), ended(at + DAY, run)]
+    guesses = 0
+    with (
+        contextlib.closing(open_store(tmp_path / "swept.db")) as swept,
+        contextlib.closing(open_store(tmp_path / "whole.db")) as whole,
+    ):
+        for day in range(0, 450, 3):
+            now = T0 + (day + 3) * DAY
+            new = [event for event in events if now - 3 * DAY < event.observed_at <= now]
+            append(swept, new)
+            append(whole, new)
+            sweep_hub(swept, now)
+            guesses += swept.execute("SELECT total(guessed) FROM rollups").fetchone()[0] > 0
+            for age in (0, 14, 29):
+                window = (now - (age + 1) * DAY, now - age * DAY)
+                assert drawn(swept, *window) == drawn(whole, *window)
+        assert guesses > 20
+        assert swept.execute("SELECT count(*) FROM events").fetchone()[0] < len(events) / 2
+        for number in range(8):
+            ours, theirs = rolled(swept, f"s{number}"), rolled(whole, f"s{number}")
+            assert ours.pop("states") == pytest.approx(theirs.pop("states"), abs=0.1)
+            assert ours == theirs and ours["guessed"] == 0
+
+
+def test_a_guess_that_an_older_vigil_left_on_an_ended_run_goes(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    """It writes the rollup of the end, and does not know the column."""
+    append(fleet_db, [tool(ago(2)), ended(ago(1))])
+    with fleet_db:
+        fleet_db.execute("UPDATE rollups SET guessed = 1")
+    sweep_hub(fleet_db)
+    assert rolled(fleet_db)["guessed"] == 0
+
+
+def test_a_collector_asks_the_registry(
+    tmp_path: Path, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`service.start` hands it the harness, and a registry that cannot be read is not an empty
+    one."""
+    path = tmp_path / "expiry.db"
+    harness = claude_code(claude_home)
+    (claude_home / "projects").mkdir(exist_ok=True)
+
+    def one_pass() -> int:
+        """How many events are left of six."""
+        with contextlib.closing(open_store(path)) as conn:
+            retention._pass(
+                lambda: open_store(path),
+                COLLECTOR,
+                NOW,
+                threading.Event(),
+                sends=False,
+                harnesses=[harness],
+            )
+            return len(stored(conn))
+
+    with contextlib.closing(open_store(path)) as conn:
+        quiet_session(conn)
+    registry = write_registry(claude_home, "s1", "idle", ago(60))
+    assert one_pass() == 6
+    registry.unlink()
+
+    def fails(*_: object, **__: object) -> None:
+        raise PermissionError("placeholder")
+
+    for answer in (lambda *_, **__: None, fails):
+        with monkeypatch.context() as patched:
+            patched.setattr(live, "read_registry", answer)
+            assert one_pass() == 6
+    (claude_home / "projects").rename(claude_home / "elsewhere")  # as a drive that is not there
+    assert one_pass() == 6
+    (claude_home / "elsewhere").rename(claude_home / "projects")
+    assert one_pass() == 3
+
+
+@pytest.mark.parametrize("tells", ["no", "unknown"])
+def test_a_harness_that_does_not_tell_what_runs_has_no_registry(
+    claude_home: Path, monkeypatch: pytest.MonkeyPatch, tells: Any
+) -> None:
+    """Its empty answer would say that nothing runs."""
+    harness = claude_code(claude_home)
+    (claude_home / "projects").mkdir(exist_ok=True)
+    assert retention._listed([harness]).keys() == {"claude-code"}
+    capabilities = dataclasses.replace(harness.capabilities, live=tells)
+    monkeypatch.setattr(type(harness), "capabilities", capabilities)
+    assert retention._listed([harness]) == {}
+
+
+def test_the_service_gives_retention_every_harness(
+    tmp_path: Path, claude_home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The runs of one that is left out, and that never got an end, would keep their events."""
+    given: list[object] = []
+
+    async def record(*_: object, harnesses: Sequence[object] = (), **__: object) -> None:
+        given.extend(harnesses)
+
+    async def main() -> None:
+        feed = FleetFeed()
+        tasks = service.start(
+            lambda: open_store(tmp_path / "f"),
+            harness,
+            "desk",
+            feed,
+            asyncio.Event(),
+            None,
+            others=[service.Observed(other, asyncio.Event(), deque())],
+        )
+        await tasks.retaining
+        await service.stop(feed, tasks)
+
+    harness = claude_code(claude_home)
+    other = antigravity(tmp_path / "not-there")
+    monkeypatch.setattr(retention, "run", record)
+    asyncio.run(main())
+    assert given == [harness, other]
+
+
 # The outbox after retention.
 
 
@@ -447,7 +786,11 @@ def test_a_hub_put_back_after_retention_is_sent_the_rest_once(
     sender_to_hub: EventSender,
     hub_env: HubEnv,
     hub_transport: HubRelay,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The app starts a pass of its own when it is put back. It would delete the event of "s1", as it
+    # should, before or after the count below. Here the passes are made by hand, at `NOW`.
+    monkeypatch.setattr(retention, "_pass", lambda *_, **__: None)
     append(fleet_db, [tool(ago(70)), ended(ago(69))])
     send_all(sender_to_hub, fleet_db)
     copy = hub_env.data_dir / "copy.db"
@@ -479,6 +822,8 @@ def test_a_hub_put_back_after_retention_is_sent_the_rest_once(
         assert get_cursor(hub, "desk", epoch(fleet_db)) == 8
         assert rolled(hub, "s3") == kept
         assert rolled(hub)["tools"] == {"read": 1}
+        assert sweep_hub(hub) == 1  # that event, and nothing that was just sent
+        assert rolled(hub, "s3") == kept and rolled(hub)["tools"] == {"read": 1}
 
 
 def test_a_new_hub_is_sent_what_is_left(
@@ -736,12 +1081,28 @@ def test_a_window_older_than_the_detail_is_told_from_rollups(
             "start": start.isoformat(),
             "end": end.isoformat(),
             "states": {"running": 3600.0, "requires_action": 7200.0},
+            "guessed": False,
         },
     }
     # Its start and end are its own, also when the window holds only a part of it.
     (part,) = lanes(client, start + 90 * MINUTE, 30)
     assert part["summary"] == lane["summary"] and part["end"] != lane["end"]
     assert lanes(client, start - MINUTE) == []
+
+
+def test_the_api_says_that_an_end_is_a_guess(hub_env: HubEnv, hub_client_for: ClientFor) -> None:
+    client = hub_client_for(READ)
+    with contextlib.closing(open_store(hub_db(hub_env))) as conn:
+        quiet_session(conn, received_at=ago(50))
+        sweep_hub(conn)
+    lane = lanes(client, ago(60) + MINUTE)[0]
+    assert lane["end"] is None  # the run still has none
+    assert lane["summary"] == {
+        "start": ago(61).isoformat(),
+        "end": ago(60).isoformat(),
+        "states": {"running": 86400.0},
+        "guessed": True,
+    }
 
 
 def test_a_run_across_the_cutoff_keeps_the_segments_after_it(
@@ -840,16 +1201,18 @@ def busy_day(rng: random.Random, day: int) -> list[Event]:
     return events
 
 
+@pytest.mark.parametrize("ends", [True, False])
 def test_a_busy_month_stays_under_the_design_figure(
-    tmp_path: Path, record_property: Callable[[str, object], None]
+    tmp_path: Path, record_property: Callable[[str, object], None], ends: bool
 ) -> None:
-    """Forty days at the busiest rate, with a pass a day, so that the first ten have expired."""
+    """Forty days at the busiest rate, with a pass a day, so that the first ten have expired: also
+    when no run ever `ends`."""
     path = tmp_path / "fleet.db"
     rng = random.Random(1)
     sent = 0
     with contextlib.closing(open_store(path)) as conn:
         for day in range(40):
-            events = busy_day(rng, day)
+            events = [event for event in busy_day(rng, day) if ends or event.name not in store.ENDS]
             sent += len(events)
             now = T0 + (day + 1) * DAY
             for first in range(0, len(events), 500):
@@ -867,6 +1230,6 @@ def test_a_busy_month_stays_under_the_design_figure(
         f"{sent} events sent, {stored} stored, {megabytes:.1f} MB, "
         f"{(pages - free) * size / 1e6:.1f} MB used, estimate {estimate / 1e6:.1f} MB"
     )
-    assert stored >= 30 * BUSY_PER_DAY
+    assert 30 * BUSY_PER_DAY * 0.98 <= stored < sent * 0.8
     assert estimate / 1_000_000 == pytest.approx(megabytes, rel=0.1)
     assert megabytes < BUSY_MONTH_MB

@@ -3,8 +3,9 @@ that you have never tried.
 
 Three sources, all already in the index:
 
-- `session_features` (from transcripts): tools, slash commands, skills, subagents, MCP servers and
-  tools, plan mode and models, with a count and the last activity of a session that used them.
+- `session_features` (from Claude Code's transcripts): tools, slash commands, skills, subagents,
+  MCP servers and tools, plan mode and models, with a count and the last activity of a session that
+  used them.
 - `launches` (from vigil's resumes and, when enabled, shell history): subcommands and flag names.
   History stores flags as typed, so short flags are normalized here to their long names with the
   catalog (`-n` counts as `--name`).
@@ -24,6 +25,7 @@ from datetime import datetime
 from typing import Any
 
 from vigil.config import Config
+from vigil.harness import CLAUDE_CODE
 from vigil.harness.claude.catalog import (
     CatalogEntry,
     current_catalog,
@@ -73,9 +75,10 @@ def _features(
         "SELECT f.kind, f.name, SUM(f.count) AS total, MAX(s.last_activity_at) AS last "
         "FROM session_features f JOIN sessions s "
         "ON s.harness = f.harness AND s.session_id = f.session_id "
-        "WHERE (?1 IS NULL OR s.project_key = ?1) AND (?2 IS NULL OR s.last_activity_at >= ?2) "
+        "WHERE s.harness = ?3 AND (?1 IS NULL OR s.project_key = ?1) "
+        "AND (?2 IS NULL OR s.last_activity_at >= ?2) "
         "GROUP BY f.kind, f.name ORDER BY total DESC, f.kind, f.name",
-        (project_key, to_db(since)),
+        (project_key, to_db(since), CLAUDE_CODE),
     )
     return [FeatureUse(r["kind"], r["name"], r["total"], from_db(r["last"])) for r in rows]
 

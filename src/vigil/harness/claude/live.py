@@ -169,3 +169,50 @@ def read_registry(
         if run is not None and (run.session not in runs or run.at > runs[run.session].at):
             runs[run.session] = run
     return runs
+
+
+def session_entries(
+    claude_home: Path,
+    session_id: str,
+    *,
+    alive: Callable[[int, int | None], bool] = process_alive,
+    sleep: Callable[[float], None] = time.sleep,
+) -> list[dict[str, Any]] | None:
+    """The registry objects of the running processes that name `session_id`, for deciding whether
+    to launch it: [] when the registry was read and no running process names it, None when it
+    cannot say.
+
+    Unlike `read_registry`, nothing is passed over quietly. None when there is no registry folder
+    or it cannot be listed, and when no file read names the session but the file of a running
+    process cannot be read (unreadable, torn twice, or not a registry object)."""
+    folder = claude_home / "sessions"
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return None
+    found: list[dict[str, Any]] = []
+    whole = True
+    for name in names:
+        match = _FILE.fullmatch(name)
+        if match is None:
+            continue
+        pid = int(match[1])
+        if not alive(pid, None):
+            continue
+        loaded = _load(folder / name)
+        if loaded is None:
+            sleep(_RETRY_AFTER)
+            loaded = _load(folder / name)
+        if loaded is None:
+            # The process may have ended, and taken its file with it, while we looked.
+            if os.path.lexists(folder / name) and alive(pid, None):
+                whole = False
+            continue
+        data = loaded[0]
+        if not alive(pid, _proc_start(data.get("procStart"))):
+            continue
+        if not isinstance(data["sessionId"], str):
+            whole = False
+        elif data["sessionId"] == session_id:
+            found.append(data)
+    return found if found or whole else None

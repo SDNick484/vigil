@@ -500,7 +500,10 @@ _ACTION_RESPONSES: dict[int | str, dict[str, Any]] = {
     responses=_ACTION_RESPONSES,
 )
 def resume_with_suggestion(
-    request: Request, review_id: int, index: int
+    request: Request,
+    review_id: int,
+    index: int,
+    confirm_unknown: Annotated[str | None, Form()] = None,
 ) -> dict[str, object] | JSONResponse:
     """Resume the reviewed session with the flag of suggestion `index` added for this launch
     only. Otherwise exactly a resume (`POST /sessions/{id}/resume`): a live session is joined,
@@ -519,11 +522,15 @@ def resume_with_suggestion(
             ):
                 tokens = _suggested_flags(conn, suggestion)
                 caps, live = web.live.get(fresh=True)
-                started = start_resume(web, conn, row, caps, live, action, tokens)
+                confirmed = confirm_unknown == "yes"
+                started = start_resume(
+                    web, conn, row, caps, live, action, tokens, confirmed=confirmed
+                )
         except FlagRefused as refused:
             return _refusal(409, refused.reason)
         except ResumeRefused as refused:
-            return _refusal(409, refused.reason, restartable=refused.restartable)
+            extra = {"unknown": True} if refused.unknown else {}
+            return _refusal(409, refused.reason, restartable=refused.restartable, **extra)
     return resume_answer(web, started)
 
 
@@ -850,10 +857,15 @@ def reviews_on_peer(
 
 
 def _launch_on_peer(
-    request: Request, peer: str, review_id: int, index: int, action: str
+    request: Request,
+    peer: str,
+    review_id: int,
+    index: int,
+    action: str,
+    form: dict[str, str] | None = None,
 ) -> dict[str, object] | JSONResponse:
     path = _suggestion_path(review_id, index, action)
-    status, answer = _forward(request, peer, "POST", path, timeout=RESUME_TIMEOUT)
+    status, answer = _forward(request, peer, "POST", path, form, timeout=RESUME_TIMEOUT)
     if not 200 <= status < 300:
         return JSONResponse(answer, status_code=status)  # the peer's refusal, as `forward` made it
     try:
@@ -869,12 +881,17 @@ def _launch_on_peer(
     responses=_PEER_RESPONSES,
 )
 def resume_with_suggestion_on_peer(
-    request: Request, peer: str, review_id: int, index: int
+    request: Request,
+    peer: str,
+    review_id: int,
+    index: int,
+    confirm_unknown: Annotated[str | None, Form()] = None,
 ) -> dict[str, object] | JSONResponse:
     """Resume with a flag suggestion of a review of the peer called `peer`: forwarded to the
     peer, which checks the flag against its own claude and resumes there. Answers as a forwarded
     resume does (`POST /peers/{peer}/sessions/{id}/resume`)."""
-    return _launch_on_peer(request, peer, review_id, index, "resume")
+    form = {"confirm_unknown": "yes"} if confirm_unknown == "yes" else None
+    return _launch_on_peer(request, peer, review_id, index, "resume", form)
 
 
 @router.post(

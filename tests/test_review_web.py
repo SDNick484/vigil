@@ -386,6 +386,7 @@ def test_suggestion_resume_uses_stored_flag(
     folder = tmp_path / "work"
     folder.mkdir()
     set_cwd(vigil_env, folder)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     review_id = flag_review(
         vigil_env, flag_card("--permission-mode", "plan"), flag_card("--model", "opus")
@@ -580,6 +581,7 @@ def test_always_use_reloads_config(
     folder = tmp_path / "work"
     folder.mkdir()
     set_cwd(vigil_env, folder)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     config = Path(os.environ["XDG_CONFIG_HOME"]) / "vigil" / "config.toml"
     review_id = flag_review(vigil_env, flag_card("--model", "opus"))
@@ -624,6 +626,7 @@ def test_acting_on_suggestions_never_writes_under_the_claude_home(
     folder = tmp_path / "work"
     folder.mkdir()
     set_cwd(vigil_env, folder)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     review_id = flag_review(vigil_env, flag_card("--model", "opus"))
     freeze_tree(vigil_env.claude_home)

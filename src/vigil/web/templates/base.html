@@ -35,6 +35,9 @@
       try { data = JSON.parse(xhr.responseText); } catch (err) { /* shown as a failure below */ }
       var target = event.detail.target;
       target.replaceChildren();
+      // A second question from an earlier answer here no longer applies.
+      var asked = target.parentElement ? target.parentElement.querySelector(".unknown-confirm[data-for='" + target.id + "']") : null;
+      if (asked) asked.remove();
       // The row (or detail section) that holds the target also holds the restart confirm step.
       var scope = target.closest("li.session, section");
       var confirmStep = scope ? scope.querySelector(".restart-confirm") : null;
@@ -98,6 +101,7 @@
       } else {
         target.className = "result refused";
         target.append(data.reason || data.detail || "Request failed (" + xhr.status + ")");
+        if (data.unknown === true) askUnknown(target, new URL(xhr.responseURL).pathname);
         if (data.restartable === true && confirmStep) {
           // The button opens the confirm step; nothing is stopped until that is confirmed.
           var restart = document.createElement("button");
@@ -114,6 +118,32 @@
         if (job) target.append(" Started as a copy (" + job + "): this background session keeps its own options.");
       }
     });
+  </script>
+  <script>
+    // vigil could not tell whether the session is running: nothing was started. Going on is a
+    // second POST to the same action with `confirm_unknown=yes`, only on this button. A restart
+    // was confirmed already to get this far, and says so again.
+    function askUnknown(target, path) {
+      var restarting = /\/restart-remote$/.test(path);
+      var step = document.createElement("span");
+      step.className = "unknown-confirm";
+      step.dataset.for = target.id;
+      var go = document.createElement("button");
+      go.type = "button";
+      go.textContent = restarting ? "Restart anyway" : "Resume anyway";
+      var cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = "Cancel";
+      go.addEventListener("click", function () {
+        step.remove();
+        var values = {confirm_unknown: "yes"};
+        if (restarting) values.confirm = "yes";
+        htmx.ajax("POST", path, {target: target, swap: "innerHTML", values: values});
+      });
+      cancel.addEventListener("click", function () { step.remove(); target.replaceChildren(); });
+      step.append(" ", go, " ", cancel);
+      target.after(step);
+    }
   </script>
   <script>
     // Restart with Remote Control: the button in a refusal opens the confirm step; Cancel closes

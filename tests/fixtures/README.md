@@ -86,6 +86,27 @@ organization id; none remain.
 
 The module docstring of `src/vigil/transcript.py` lists the exact field and feature mapping.
 
+## `antigravity/1.6.4/`: Antigravity CLI conversations, without their content
+
+Made on 2026-12-25 with `scripts/make_antigravity_fixture.py --version 1.6.4` from conversations that
+the spikes had left with **`agy` 1.6.4** (`agy --version`), Linux. Every prompt, reply, thought, tool
+argument, result, and error is replaced by `x`, every id by a numbered one, and the first time by
+2026-01-01. Types, statuses, tool names, token counts, exit codes, and the distances between the
+times are as recorded.
+
+| Conversation (last digit) | What it holds |
+| --- | --- |
+| 1 | Three tool calls in one response: one done, one canceled, one failed |
+| 2 and its subagent 3 | Three prompts, a question to the person, and a subagent cut off at its first call |
+| 4 | A failed MCP call |
+| 5 | A command sent to the background, and the message that it ended |
+| 6 and its subagent 7 | A subagent that finished and sent its answer |
+| 8 | A canceled response |
+
+`fleet/antigravity/1.6.4/events.json` holds the events they give. After a change that is meant, write
+it again with `python -m tests.test_harness_antigravity`. No database, lock file, or status line
+data is here: the tests make lock files and hold them.
+
 ## `transcripts/handmade/`: a deliberately broken file
 
 `11111111-1111-4111-8111-111111111111.jsonl` is written by hand (record shapes copied from the real

@@ -16,7 +16,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse
 
-from vigil.analysis import load_report, project_report
+from vigil.analysis import NotAnalysed, load_report, project_report
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.render import NOT_RECORDED, count, duration
 from vigil.harness.claude.catalog import current_catalog
@@ -103,10 +103,12 @@ def _render(request: Request, context: dict[str, Any], status_code: int = 200) -
 def session_analysis_page(request: Request, session_id: str) -> Any:
     """A session's analysis report in full (`detail=full`, from the index's cache), then its
     newest review with the button that starts one (the verdict). 404 when there is no such
-    session, and, with the page's own message, when its transcript cannot be read."""
+    session, and, with the page's own message, when its transcript cannot be read; 409 when
+    it is not a Claude Code session."""
     web = state(request)
     report: dict[str, Any] | None = None
     error: str | None = None
+    status = 404
     with connection(request) as conn:
         row = get_session(conn, session_id)
         if row is None:
@@ -115,6 +117,8 @@ def session_analysis_page(request: Request, session_id: str) -> Any:
             report = load_report(conn, row)
         except OSError:
             error = CANNOT_BE_READ
+        except NotAnalysed as refused:
+            error, status = str(refused), 409
         reviews = list_reviews(conn, row.session_id, row.harness)
         catalog = current_catalog(conn)
     context = {
@@ -129,7 +133,7 @@ def session_analysis_page(request: Request, session_id: str) -> Any:
         "error": error,
         "session_last_activity": row.last_activity_at,
     }
-    return _render(request, context, 404 if error else 200)
+    return _render(request, context, status if error else 200)
 
 
 @router.get(
