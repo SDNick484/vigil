@@ -38,8 +38,10 @@ from vigil.harness.claude.cli import (
     Capabilities,
     LiveSession,
     background_job,
+    registry_session,
     started_session,
 )
+from vigil.harness.claude.live import session_entries
 from vigil.harness.claude.transcript import find_remote_url
 from vigil.index.queries import SessionRow, record_launch
 from vigil.terminal import terminal_argv
@@ -79,11 +81,14 @@ machine's screen is of no use to that user, so they get the attach command inste
 class ResumeRefused(Exception):
     """Resume cannot (or will not) go ahead; `reason` is user-facing text."""
 
-    def __init__(self, reason: str, *, restartable: bool = False) -> None:
+    def __init__(self, reason: str, *, restartable: bool = False, unknown: bool = False) -> None:
         super().__init__(reason)
         self.reason = reason
         self.restartable = restartable
         """Stopping the session and starting it again with Remote Control would get past this."""
+        self.unknown = unknown
+        """vigil could not tell whether the session is running: the author's say would get past
+        this (`plan_known_resume`)."""
 
 
 @dataclass(frozen=True)
@@ -258,6 +263,50 @@ def check_harness(session: SessionRow, action: str) -> None:
             f"cannot {action}: {short_id(session.session_id)} is a session of {session.harness}, "
             f"and vigil can {action} only Claude Code sessions"
         )
+
+
+LIVE_UNKNOWN = (
+    "vigil could not tell whether this session is running: `claude agents --json` and Claude "
+    "Code's session registry gave no answer. If it is running, going on starts a second process "
+    "on it"
+)
+
+
+def launch_live(
+    session_id: str, probed: dict[str, LiveSession] | None, claude_home: Path
+) -> dict[str, LiveSession] | None:
+    """The live sessions to launch `session_id` against: `probed` when `claude agents --json`
+    answered, else what Claude Code's registry says about this one session, and None when neither
+    can tell (never to be taken for "not live")."""
+    if probed is not None:
+        return probed
+    entries = session_entries(claude_home, session_id)
+    if entries is None:
+        return None
+    running = registry_session(entries)
+    return {session_id: running} if running is not None else {}
+
+
+def plan_known_resume(
+    session: SessionRow,
+    caps: Capabilities,
+    probed: dict[str, LiveSession] | None,
+    claude_home: Path,
+    cfg: ResumeConfig,
+    env: Mapping[str, str],
+    extra_flags: Sequence[str] = (),
+    *,
+    confirmed: bool = False,
+) -> tuple[ResumePlan, dict[str, LiveSession]]:
+    """`plan_resume` against `launch_live`, with the live sessions it used. When whether the
+    session is running cannot be told, raises ResumeRefused with `unknown` set, unless the author
+    `confirmed` going on; then it is planned for as not live. Anything else that refuses a resume
+    refuses first, so the author is only asked when the answer matters."""
+    live = launch_live(session.session_id, probed, claude_home)
+    plan = plan_resume(session, caps, live or {}, cfg, env, extra_flags)
+    if live is None and not confirmed:
+        raise ResumeRefused(LIVE_UNKNOWN, unknown=True)
+    return plan, live or {}
 
 
 def plan_resume(

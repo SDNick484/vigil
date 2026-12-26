@@ -25,6 +25,7 @@ All notable changes to this project are recorded here, in the style of
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
 
 ### Changed
+- Resume and Restart with Remote Control, from the web, a peer, and `vigil resume`, no longer treat a session that could not be listed as not running: they ask Claude Code's session registry, and when that cannot tell either, they start nothing until you choose to go on (#138).
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
 - The index can hold sessions of more than one harness: it is rebuilt on first start (migration 0009), every row is kept, and what you typed (labels, notes, pins, and archived marks) is also kept as it was in the table `session_meta_before_0009`. Restart `vigil serve` after the upgrade; an older vigil cannot write to the new index (#110).
 - Sessions in the JSON API, in `--json` output, and in what a machine pushes have a `harness` (`claude-code` when a machine does not send it). Resume, restart, and review refuse a session of another harness, and pages name the harness only when there is more than one (#110).

@@ -8,8 +8,18 @@ import sys
 from vigil.commands import audited, find_session, open_index
 from vigil.config import Config
 from vigil.fleet.audit import AuditError
-from vigil.harness.claude.cli import capabilities, live_sessions
-from vigil.resume import ResumePlan, ResumeRefused, copy_note, execute, plan_resume
+from vigil.harness.claude.cli import Capabilities, capabilities, live_sessions_or_none
+from vigil.index.queries import SessionRow
+from vigil.resume import (
+    LIVE_UNKNOWN,
+    ResumePlan,
+    ResumeRefused,
+    copy_note,
+    execute,
+    launch_live,
+    plan_known_resume,
+    plan_resume,
+)
 
 
 def describe(plan: ResumePlan) -> str:
@@ -22,6 +32,40 @@ def describe(plan: ResumePlan) -> str:
     if plan.terminal is not None:
         lines.append(f"Open:   {shlex.join(plan.terminal)}")
     return "\n".join(lines)
+
+
+def said_to_go_on() -> bool:
+    """Ask at the terminal whether to resume a session vigil could not tell is not running. Only
+    a typed `y` or `yes` is a yes, and without a terminal there is no one to ask."""
+    if not sys.stdin.isatty():
+        return False
+    print(f"vigil: {LIVE_UNKNOWN}.", file=sys.stderr)
+    print("Resume anyway? [y/N] ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() in ("y", "yes")
+
+
+def decide(row: SessionRow, caps: Capabilities, config: Config) -> ResumePlan:
+    """The plan for `vigil resume`, asking when whether the session is running cannot be told,
+    and looking again once answered. Raises ResumeRefused."""
+
+    def plan(*, confirmed: bool) -> ResumePlan:
+        probed = live_sessions_or_none(caps)
+        return plan_known_resume(
+            row,
+            caps,
+            probed,
+            config.claude_home,
+            config.resume,
+            os.environ,
+            confirmed=confirmed,
+        )[0]
+
+    try:
+        return plan(confirmed=False)
+    except ResumeRefused as refused:
+        if not refused.unknown or not said_to_go_on():
+            raise
+    return plan(confirmed=True)
 
 
 class ResumeCommand:
@@ -46,11 +90,15 @@ class ResumeCommand:
             caps = capabilities()
             try:
                 if args.print_only:
-                    live = live_sessions(caps)
-                    print(describe(plan_resume(row, caps, live, config.resume, os.environ)))
+                    probed = live_sessions_or_none(caps)
+                    live = launch_live(row.session_id, probed, config.claude_home)
+                    plan = plan_resume(row, caps, live or {}, config.resume, os.environ)
+                    if live is None:
+                        print(f"vigil: {LIVE_UNKNOWN}.", file=sys.stderr)
+                    print(describe(plan))
                     return 0
                 with audited(config, "resume", row) as action:
-                    plan = plan_resume(row, caps, live_sessions(caps), config.resume, os.environ)
+                    plan = decide(row, caps, config)
                     action.allow()
                     launched = execute(plan, conn=conn)
             except ResumeRefused as refused:

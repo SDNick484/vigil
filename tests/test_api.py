@@ -271,6 +271,7 @@ def test_resume_ok_returns_attach(
     folder = tmp_path / "work"
     folder.mkdir()
     sql(vigil_env, "UPDATE sessions SET cwd = ? WHERE session_id = ?", str(folder), NAMED)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
 
     response = web_client.post(f"/sessions/{NAMED}/resume")
@@ -298,6 +299,7 @@ def test_resume_opens_terminal_when_there_is_one(
     vigil_env: VigilEnv, web_client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     sql(vigil_env, "UPDATE sessions SET cwd = ? WHERE session_id = ?", str(tmp_path), NAMED)
+    (vigil_env.claude_home / "sessions").mkdir()  # Claude Code's registry: nothing runs
     vigil_env.bin.install("claude", stdout=CLAUDE_BG)
     vigil_env.bin.install("xterm")
     monkeypatch.setenv("DISPLAY", ":99")
