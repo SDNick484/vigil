@@ -47,6 +47,9 @@ All notable changes to this project are recorded here, in the style of
 - The live view's collector opens its store once and keeps the connection, not one open at every pass: where the data folder is on a Windows drive under WSL2, an open cost 6 ms of CPU, twice a second, and each pass read its pages again. A pass that fails, or a store that was deleted or replaced, still leads to a new open at the next pass.
 - The live view no longer reads the events of every run that never ended to find the sessions that did: a run records that it was listed as running, so a pass costs the same however many such runs collect (fleet migration 0005).
 
+### Fixed
+- CI's rehearsal of a release no longer fails now and then with `fatal: hardlink different from source`: a push left git's maintenance running in the repository that the next step cloned.
+
 ## [0.2.0] - 2026-12-21
 
 ### Added
