@@ -2,6 +2,7 @@
 
 import contextlib
 import dataclasses
+import os
 import re
 import shutil
 from collections.abc import Callable
@@ -231,6 +232,22 @@ def test_the_lines_of_a_file_are_counted_and_nothing_else_is_opened(
         agents.did("read", repo / name, (1, 1))
         totals[name] = agents.file(name)["total"]
     assert totals == {"open.txt": 2, "link": None, "large": None}
+
+
+def test_a_folder_that_is_a_file_in_another_worktree_has_no_lines(
+    agents: Agents, desk: Desk, repo: Path, tmp_path: Path
+) -> None:
+    tree = tmp_path / "tree"
+    desk.git("worktree", "add", "-q", "-b", "fix", str(tree), cwd=repo)
+    (tree / "notes").write_text("x\n")
+    (repo / "notes").mkdir()
+    agents.did("search", repo / "notes")
+    agents.did("read", tree / "src/a.py")
+    opened = len(os.listdir("/proc/self/fd"))
+    files = {file["path"]: file for file in agents.map()["files"]}
+    assert files["notes"]["total"] is None
+    assert files["src/a.py"]["total"] == 100
+    assert len(os.listdir("/proc/self/fd")) == opened
 
 
 def test_lines_past_the_end_do_not_leave_the_tile(agents: Agents, repo: Path) -> None:

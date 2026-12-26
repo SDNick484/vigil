@@ -24,7 +24,7 @@ All notable changes to this project are recorded here, in the style of
 - A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. The collector fills it from Claude Code's transcripts, subagents included (#147).
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
 - The map is drawn by `vigil.maps` from plain data, and `vigil.touches` only gathers it, so that a hub can draw one too. No answer changes. Decision: ADR 0019 (#158).
-- A hub takes map data, `POST /ingest/{name}/map`, with the machine's `push` credential. It keeps it in a file of its own, `maps.db`, for 24 hours, and refuses a message that holds anything but relative paths, sizes, line numbers, times, and ids. No machine sends any yet (#158).
+- A hub takes map data, `POST /ingest/{name}/map`, with the machine's `push` credential. It keeps it in a file of its own, `maps.db`, for 24 hours and out of the deploy snapshots, and refuses a message that holds anything but relative paths, sizes, line numbers, times, and ids. No machine sends any yet (#158).
 - `/map` and `GET /api/v1/map` exist on a hub too, for the repositories that machines share, with the projects grouped by machine, and with the time of the last data and whether the machine is still in contact (#158).
 
 ### Changed
@@ -119,6 +119,7 @@ All notable changes to this project are recorded here, in the style of
 - A mistyped command or choice now gets a suggestion (`vigil ugprade`: "maybe you meant 'upgrade'?").
 
 ### Fixed
+- The map answers when an agent searched a folder whose path is a file in another worktree of the repository; it failed with an error (#158).
 - A session started with a local command such as `/model` (or a `!` bash-mode command) is named after the first typed prompt, and command output is no longer taken for a prompt.
 - Resume, Restart with Remote Control and the attach command shown pass `claude attach` and `claude stop` the 8-character job id they require, not the full session id they refuse (Resume's attach command had been wrong since v1).
 - After `claude --bg`, vigil follows the session that actually started (its job id from the output, its full id from `claude agents --json`): a copy of a background session resumed with flags (the answer says so with `copy_of`), or a new session's own id, since `--bg` ignores `--session-id`.
