@@ -55,6 +55,19 @@ def test_ebuild_is_live_without_keywords() -> None:
     assert "inherit distutils-r1 git-r3" in lines
 
 
+def test_a_release_ebuild_is_keyworded_and_builds_from_its_tag() -> None:
+    releases = [path for path in EBUILD.parent.glob("vigil-*.ebuild") if path != EBUILD]
+    assert releases
+    for path in releases:
+        lines = path.read_text().splitlines()
+        assert re.fullmatch(r"vigil-\d+\.\d+\.\d+(-r\d+)?\.ebuild", path.name)
+        assert 'KEYWORDS="~amd64"' in lines
+        assert "inherit distutils-r1" in lines
+        assert not [line for line in lines if "EGIT_" in line]
+        archive = "https://github.com/SDNick484/vigil/archive/refs/tags/v${PV}.tar.gz"
+        assert f'SRC_URI="{archive} -> ${{P}}.gh.tar.gz"' in lines
+
+
 def test_ebuild_installs_contrib_without_enabling_anything() -> None:
     text = _ebuild_text()
     assert "insinto /usr/share/vigil" in text
