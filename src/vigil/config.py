@@ -1,6 +1,7 @@
 """Configuration: a TOML file validated by hand, with every key optional."""
 
 import ipaddress
+import os
 import re
 import tomllib
 from dataclasses import dataclass, field
@@ -180,6 +181,8 @@ class HubClientConfig:
     """Seconds, 60 to 3600, between the push loop's own probes of live state."""
     share: Share = "snippets"
     """How much session text is pushed."""
+    maps: tuple[Path, ...] = ()
+    """The repositories, by their top folders, whose map is sent to the hub (ADR 0019)."""
 
 
 @dataclass(frozen=True)
@@ -189,7 +192,7 @@ class FleetConfig:
     enabled: bool = False
     """Whether this machine collects content-free events from its Claude Code sessions."""
     touches: bool = True
-    """Whether it also keeps, for a day and never sent, which files they used (`vigil.touches`)."""
+    """Whether it also keeps, for a day, which files they used (`vigil.touches`)."""
 
     @property
     def keeps_touches(self) -> bool:
@@ -772,7 +775,15 @@ def _parse_hub_client(raw: dict[str, Any], machine: str | None) -> HubClientConf
     table = _table(raw, "hub")
     _check_keys(
         table,
-        {"url", "token_file", "access_client_id", "access_secret_file", "live_interval", "share"},
+        {
+            "url",
+            "token_file",
+            "access_client_id",
+            "access_secret_file",
+            "live_interval",
+            "share",
+            "maps",
+        },
         "hub",
     )
     if "url" not in table:
@@ -819,7 +830,30 @@ def _parse_hub_client(raw: dict[str, Any], machine: str | None) -> HubClientConf
         access_secret_file=secret_file,
         live_interval=live_interval,
         share=share,
+        maps=_parse_maps(table.get("maps", [])),
     )
+
+
+MAX_MAPS = 20
+"""Most repositories that `hub.maps` may list: what a hub takes from one machine."""
+
+
+def _parse_maps(value: Any) -> tuple[Path, ...]:
+    """`hub.maps`: folders, each named in full. A pattern is refused and not taken for a name, or
+    somebody would think that it works."""
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ConfigError("`hub.maps` must be a list of folders")
+    if len(value) > MAX_MAPS:
+        raise ConfigError(f"`hub.maps` may list at most {MAX_MAPS} folders")
+    folders: list[Path] = []
+    for item in value:
+        if any(char in item for char in "*?["):
+            raise ConfigError("`hub.maps` takes no wildcards: list each repository's folder")
+        folder = Path(os.path.normpath(_token_path(item, "hub.maps")))
+        if folder in folders:
+            raise ConfigError(f"`hub.maps`: {item!r} is given twice")
+        folders.append(folder)
+    return tuple(folders)
 
 
 def _check_mode(raw: dict[str, Any], mode: Mode) -> None:

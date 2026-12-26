@@ -505,3 +505,38 @@ def test_the_watcher_line_says_the_mode_and_why(
     check = healthy.checks()["watcher"]
     assert check.status == "ok"
     assert says in check.message and fstype in check.message
+
+
+def hub_maps(*folders: Path, fleet: str = "enabled = true") -> str:
+    return (
+        'machine = "desk"\n[hub]\nurl = "https://hub.example.com"\n'
+        f'token_file = "/srv/placeholder/token"\nmaps = {[str(one) for one in folders]}\n'
+        f"[fleet]\n{fleet}\n"
+    )
+
+
+def test_what_the_hub_gets_of_the_map_is_said(healthy: Doctor) -> None:
+    assert "hub_maps" not in healthy.checks()
+    repo = healthy.tmp_path / "app"
+    (repo / ".git").mkdir(parents=True)
+    healthy.config(hub_maps(repo))
+    check = healthy.checks()["hub_maps"]
+    assert check.status == "ok" and str(repo) in check.message
+
+
+def test_a_map_folder_that_is_no_repository_is_a_warning(healthy: Doctor) -> None:
+    folder = healthy.tmp_path / "loose"
+    folder.mkdir()
+    healthy.config(hub_maps(folder, healthy.tmp_path / "missing"))
+    check = healthy.checks()["hub_maps"]
+    assert check.status == "warning"
+    assert "loose" in check.message and "missing" in check.message and check.fix
+
+
+@pytest.mark.parametrize("fleet", ["enabled = false", "enabled = true\ntouches = false"])
+def test_a_map_without_touches_is_a_warning(healthy: Doctor, fleet: str) -> None:
+    repo = healthy.tmp_path / "app"
+    (repo / ".git").mkdir(parents=True)
+    healthy.config(hub_maps(repo, fleet=fleet))
+    check = healthy.checks()["hub_maps"]
+    assert check.status == "warning" and "[fleet]" in (check.fix or "")

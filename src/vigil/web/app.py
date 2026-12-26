@@ -31,6 +31,7 @@ from vigil.peers import CACHE_DIR, PeerHub, local_machine
 from vigil.push import HubPusher, build_snapshot, run_push_loop
 from vigil.review.runner import STOPPED
 from vigil.review.store import fail_if_running, fail_running
+from vigil.touches import share
 from vigil.touches import store as touches
 from vigil.touches.view import Maps
 from vigil.web import (
@@ -112,7 +113,8 @@ def create_app(
 
     With `config.hub`, this machine's sessions are pushed to that hub while the service runs
     (`vigil.push.run_push_loop`, started after the watcher, whose scans it follows; stopped on
-    shutdown); `hub_transport` replaces the network for those requests (tests).
+    shutdown); `hub_transport` replaces the network for those requests (tests). The map of the
+    repositories in `config.hub.maps` is sent there too (`vigil.touches.share`).
 
     With `config.fleet.enabled`, a vigil that is not a hub keeps a fleet store of its own, made by
     the first pass, and collects this machine's events into it while it runs; with `config.hub`
@@ -153,13 +155,21 @@ def create_app(
             local_machine(config),
             emit=config.fleet.enabled,
         )
+    tells = {one.id: one.capabilities.touches for one in (harness, *observed)}
     if not is_hub and config.fleet.keeps_touches:
-        web.maps = Maps(
-            touches_path(), {one.id: one.capabilities.touches for one in (harness, *observed)}
-        )
+        web.maps = Maps(touches_path(), tells)
     hub_config = config.hub if not is_hub else None
+    map_sender: share.MapSender | None = None
     if hub_config is not None:
         web.pusher = HubPusher(hub_config, local_machine(config), transport=hub_transport)
+        # Also with nothing to share: the hub may have something from before.
+        map_sender = share.MapSender(
+            hub_config.maps,
+            touches_path() if config.fleet.keeps_touches else None,
+            tells,
+            web.pusher,
+        )
+        web.map_sender = map_sender if hub_config.maps else None
     changed: asyncio.Event | None = None
     """Set after each scan while the push loop runs: the snapshot is built again."""
     fleet_scanned: asyncio.Event | None = None
@@ -271,13 +281,16 @@ def create_app(
                 keeper if config.fleet.keeps_touches else None,
                 sources,
             )
+        sharing: asyncio.Task[None] | None = None
+        if map_sender is not None:
+            sharing = asyncio.create_task(share.run(map_sender, web.feed), name="vigil-maps")
         # In the background: nothing waits for a store that somebody else holds.
         keep_or_discard = touches.run if config.fleet.keeps_touches else touches.discard
         expiring = asyncio.create_task(keep_or_discard(touches_path()), name="vigil-touches")
         try:
             yield
         finally:
-            await fleet_service.end(expiring)
+            await fleet_service.end(expiring, sharing)
             if web.fleet_tasks is not None:
                 await fleet_service.stop(web.feed, web.fleet_tasks)
                 web.fleet_tasks = None

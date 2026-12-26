@@ -334,6 +334,7 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.access_secret_file` | unset | File holding that service token's secret, sent as `CF-Access-Client-Secret`. Same rules as `server.token_file`. |
 | `hub.live_interval` | `900` | Seconds, 60 to 3600, between the push loop's own checks of which sessions are live (`claude agents --json`); a check made for a page in between is used too. |
 | `hub.share` | `"snippets"` | How much session text is pushed: `"snippets"` (titles, prompt and reply snippets, and notes), `"titles"`, or `"none"`. See [What the hub holds](#what-the-hub-holds). |
+| `hub.maps` | `[]` | The repositories whose [map](#map) is sent to the hub, with their file names: at most 20 folders, each the top folder of one repository, such as `["~/src/example-app"]`. No wildcards. See [The map on the hub](#the-map-on-the-hub). |
 | `harness.antigravity.home` | `~/.gemini/antigravity-cli` | The folder of [Antigravity CLI](#antigravity-cli), which vigil only observes. Nothing happens while it holds no sessions. |
 | `harness.antigravity.read_summaries` | `false` | Read a copy, in memory, of Antigravity's summaries database, for the flag that says that a session [waits for you](#antigravity-cli). The database also holds titles and message text, which vigil does not ask for. |
 | `delegate.enabled` | `false` | Reserved for handing tasks to other agents, which vigil cannot do yet. `true` needs `server.loopback_actions = "login"`, or vigil does not start. Not allowed with `mode = "hub"`. |
@@ -373,7 +374,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/sessions` | Sessions, newest activity first, one per resume chain (its newest session). |
 | `GET /api/v1/sessions/{id}` | One session plus `chain` (every session of its resume chain, oldest first) and `resume_command`. `{id}` may also be a unique id prefix or the session's exact title. 404 if nothing matches. |
 | `GET /api/v1/projects` | Projects: `project_key`, `label`, `session_count`, `last_activity_at`. |
-| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked). `fleet` (null on a hub, and when `fleet.enabled` is off): `collector_running`, `sender_running` (null without `[hub]`), `last_error` (why the last batch of events failed, or how many of it the hub dropped; null when it went well), `dropped_total` (events the hub has dropped since the service started). |
+| `GET /api/v1/health` | `status` (`"ok"`), `mode` (`"local"`, or `"hub"` for a vigil in hub mode), `version` (vigil's), `commit` (the commit it runs, 40 hex characters, looked up when the service started; null when it is not known), `claude_version` (null when `claude` is not found), `indexed_sessions`, `last_scan_at` (null until the service has scanned). `hub` (null without `[hub]`): `url`, `last_push_at` (when the hub last accepted this machine's sessions; null until it has since the service started), `last_error` (why the last request to the hub failed; null when it worked), `maps` (null when `hub.maps` lists nothing): `shared` (the names of the repositories whose map the hub has), `not_shared` (`name` and `reason` for each other one), `last_error`. `fleet` (null on a hub, and when `fleet.enabled` is off): `collector_running`, `sender_running` (null without `[hub]`), `last_error` (why the last batch of events failed, or how many of it the hub dropped; null when it went well), `dropped_total` (events the hub has dropped since the service started). |
 | `GET /api/v1/sessions/{id}/reviews` | The session's [reviews](#session-reviews), newest first: `id`, `status` (`running`, `done` or `failed`), `created_at`, `finished_at`, `cost_usd` (as Claude Code reported it), `model`, `claude_version`, `numbers` (the token numbers the review was given), `suggestions`, `advice` (token advice), `error` (why it failed, or a note such as going over the budget) and `verdict` (`efficient` and `summary`, or null for a review without one). |
 | `GET /api/v1/sessions/{id}/numbers` | Where the session's tokens went, read from its transcript now: `turns` (per turn: `turn`, `input`, `output`, `cache_write`, `cache_read`), `totals`, `cache_hit_share`, `largest_tool_outputs` (`tool`, `size` in characters), `compactions`, `models`, `started_at`, `ended_at` and `launch_flags` (from launches vigil made only). 404 when the transcript cannot be read or holds no usage. |
 | `GET /api/v1/sessions/{id}/analysis` | What the session's transcripts record, without their content ([session analysis](#session-analysis)): the summary (`format`, `session_id`, `claude_versions`, `source`, `span`, `time`, `prompts`, `turns`, `tokens`, `tools`, `mcp`, `skills`, `subagents`, `hooks`, `permissions`, `interrupts`, `errors`, `compactions`, `outcomes`, `reported`, `exchanges`); `detail=full` adds `exchange_list`, `turn_list`, `call_list`, `agent_list` and `event_list`. Cached in the index. 404 when there is no such session or its transcript cannot be read, and on a hub. |
@@ -918,9 +919,9 @@ only its `M`.
 
 **On a hub**, `/map` draws the repositories that machines share with it, and **Project** lists them by
 machine. A repository on two machines is two projects. The page says when the machine last sent
-something, and while a machine is not in contact no call of it is shown as running. No machine
-shares any yet: the file paths stay on the machine. A `read` token cannot ask for a map, on a
-machine or on a hub.
+something, and while a machine is not in contact no call of it is shown as running. A machine
+shares none until you list it ([The map on the hub](#the-map-on-the-hub)). A `read` token cannot ask
+for a map, on a machine or on a hub.
 
 ### Format drift
 
@@ -966,12 +967,13 @@ each run that is over. Old events are deleted when vigil starts and then once a 
 | Starts and ends of runs, hand-offs, and the audit log | Kept | Kept |
 | A summary of each run that is over: start, end, model, tool calls per kind, tokens, hand-off outcome, and time per state | Kept | Kept |
 
-Which files the agents used is kept apart from the events, in `touches.db` beside `fleet.db`:
-paths and line numbers only, for 24 hours, readable by you alone, and never sent to a hub. It
-starts with what agents do after vigil starts, and the [map](#map) shows it. A line number is kept only
-when it is certain: `cat` or `tail` on a file says that it was read, and not which lines. A shell
-command that vigil does not fully understand is left out. To keep none, and delete the file when vigil starts, add `touches = false` under
-`[fleet]`; turning the live view off deletes it too.
+Which files the agents used is kept apart from the events, in `touches.db` beside `fleet.db`: paths
+and line numbers only, for 24 hours, and readable by you alone. Nothing of it is sent to a hub but
+for the repositories you list in [`hub.maps`](#the-map-on-the-hub). It starts with what agents do
+after vigil starts, and the [map](#map) shows it. A line number is kept only when it is certain:
+`cat` or `tail` on a file says that it was read, and not which lines. A shell command that vigil
+does not fully understand is left out. To keep none, and delete the file when vigil starts, add
+`touches = false` under `[fleet]`; turning the live view off deletes it too.
 
 An event is never deleted while its run may go on, before the run's summary is written, or, on a
 machine with `[hub]`, before the hub has it.
@@ -1506,6 +1508,41 @@ under `/mnt/c/Users` in WSL, say) all pass. It can also redact something harmles
 digest. If that matters, use `"titles"` or `"none"`, and remember that titles, folder names, and
 branch names are free text too. This is why the [live view](#live-view-experimental)'s events
 carry no free text at all, and `hub.share` does not change them.
+
+### The map on the hub
+
+By default no file name leaves the machine this way. To see a repository's [map](#map) at `/map` on
+the hub, also from a phone or while the machine is off, list its top folder in the machine's config
+file and restart `vigil serve`:
+
+    [hub]
+    maps = ["~/src/example-app"]
+
+    [fleet]
+    enabled = true
+
+| Sent, for a listed repository only | Never sent |
+| --- | --- |
+| The folder's name | Its path, or anything about a repository that is not listed |
+| The names of the files that git lists, from the top folder, with their sizes, and which are not committed | An ignored file such as `.env`, a file outside the repository, and a name that looks like a credential: not even that an agent used it |
+| For each use of such a file: when, which agent and call, whether it was read, searched, edited, created, or deleted, the lines, the file's number of lines, and whether it succeeded | File contents, search patterns, and commands |
+
+**Git also lists a file that is neither tracked nor ignored, so its name is sent.** Add what should
+stay private to `.gitignore`. `hub.share` has no part in this. All worktrees of a repository count
+as the one you list; a submodule is a repository of its own.
+
+- The hub deletes what it has after 24 hours, and keeps it out of the deploy snapshots. Whoever runs
+  the hub, and a proxy in front of it that reads the traffic, can read it until then. A page or a
+  program needs `observe` or `full`.
+- Take a folder off the list and restart, and the hub deletes it with the machine's next message.
+  Turning touches or the live view off does the same. A machine that is off sends no message: its
+  data goes with the 24 hours.
+- A file made since the last look at the repository, which is at most once a minute, shows up with
+  the next one.
+- A repository of more than 20,000 files is not sent. `vigil doctor` warns about a folder that is no
+  repository, and `hub.maps` in `GET /api/v1/health` says why one is not sent.
+- **Upgrade the hub before the machines.** An older hub does not take maps, and the machine tries
+  again every 5 minutes.
 
 ### Cloudflare Access setup
 
