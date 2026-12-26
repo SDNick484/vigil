@@ -193,6 +193,14 @@ class FleetConfig:
 
 
 @dataclass(frozen=True)
+class AntigravityConfig:
+    """`[harness.antigravity]`: Antigravity CLI, which vigil only observes. Nothing is read, and
+    nothing runs, while `home` holds no conversations."""
+
+    home: Path = field(default_factory=lambda: Path.home() / ".gemini" / "antigravity-cli")
+
+
+@dataclass(frozen=True)
 class Config:
     claude_home: Path = field(default_factory=lambda: Path.home() / ".claude")
     port: int = 7787
@@ -211,6 +219,7 @@ class Config:
     hub: HubClientConfig | None = None
     """The hub to push this machine's sessions to (`[hub]`); never set with `mode = "hub"`."""
     fleet: FleetConfig = field(default_factory=FleetConfig)
+    antigravity: AntigravityConfig = field(default_factory=AntigravityConfig)
 
 
 def _table(raw: dict[str, Any], key: str) -> dict[str, Any]:
@@ -547,6 +556,21 @@ def _parse_fleet(raw: dict[str, Any]) -> FleetConfig:
     return FleetConfig(enabled=enabled, touches=touches)
 
 
+def _parse_antigravity(raw: dict[str, Any]) -> AntigravityConfig:
+    harnesses = _table(raw, "harness")
+    _check_keys(harnesses, {"antigravity"}, "harness")
+    table = harnesses.get("antigravity", {})
+    if not isinstance(table, dict):
+        raise ConfigError("`harness.antigravity` must be a table")
+    _check_keys(table, {"home"}, "harness.antigravity")
+    home = AntigravityConfig().home
+    if "home" in table:
+        if not isinstance(table["home"], str) or not table["home"]:
+            raise ConfigError("`harness.antigravity.home` must be a path")
+        home = Path(table["home"]).expanduser()
+    return AntigravityConfig(home=home)
+
+
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
 """A machine name as peers and push tokens use it: 1 to 63 letters, digits, `-` and `_`,
 starting with a letter or digit."""
@@ -806,6 +830,7 @@ def load_config(path: Path | None = None) -> Config:
             "machines",
             "hub",
             "fleet",
+            "harness",
         },
         "",
     )
@@ -837,4 +862,5 @@ def load_config(path: Path | None = None) -> Config:
         machines=_parse_machines(raw),
         hub=_parse_hub_client(raw, machine),
         fleet=_parse_fleet(raw),
+        antigravity=_parse_antigravity(raw),
     )

@@ -2,13 +2,29 @@
 
 from pathlib import Path
 
-from vigil.harness import CLAUDE_CODE, Harness, VersionRange
+from vigil.config import Config
+from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, VersionRange
+from vigil.harness.antigravity import adapter as antigravity_cli
 from vigil.harness.claude.adapter import VERIFIED, ClaudeCode
 
-VERIFIED_VERSIONS: dict[str, VersionRange] = {CLAUDE_CODE: VERIFIED}
+VERIFIED_VERSIONS: dict[str, VersionRange] = {
+    CLAUDE_CODE: VERIFIED,
+    ANTIGRAVITY: antigravity_cli.VERIFIED,
+}
 """`Harness.verified` by harness id. A hub shows runs of harnesses that it has no home of."""
 
 
 def claude_code(home: Path) -> Harness:
     """Claude Code, whose home folder is `home`."""
     return ClaudeCode(home)
+
+
+def antigravity(home: Path) -> Harness:
+    """Antigravity CLI, whose home folder is `home`."""
+    return antigravity_cli.Antigravity(home)
+
+
+def others(config: Config) -> list[Harness]:
+    """The harnesses besides Claude Code, whether or not this machine has them
+    (`vigil.harness.here`). vigil only observes these."""
+    return [antigravity(config.antigravity.home)]

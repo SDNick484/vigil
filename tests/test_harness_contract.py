@@ -13,10 +13,14 @@ from pathlib import Path
 import pytest
 
 import vigil
-from tests.conftest import freeze_tree, install_fixture_transcripts
+from tests.conftest import (
+    freeze_tree,
+    install_antigravity_fixtures,
+    install_fixture_transcripts,
+)
 from vigil.fleet.events import EVENT_NAMES, STATES
-from vigil.harness import CLAUDE_CODE, Harness, Source
-from vigil.harness.adapters import VERIFIED_VERSIONS, claude_code
+from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, Source
+from vigil.harness.adapters import VERIFIED_VERSIONS, antigravity, claude_code
 
 SESSION = "11111111-2222-4333-8444-555555555555"
 
@@ -32,6 +36,8 @@ class Subject:
     """Write a session's transcript with these bytes into the home folder given."""
     tool_call: Callable[[str, str, str], bytes]
     """A whole line that holds one tool call, from its call id, its time, and some more text."""
+    call_id: Callable[[str], str]
+    """What events call the tool call that `tool_call` was given this id for."""
     unknown: bytes
     """A whole line of a type that the adapter does not know, named `new-kind`."""
 
@@ -60,14 +66,51 @@ def _claude_tool_call(call_id: str, at: str, text: str) -> bytes:
     return json.dumps(record).encode() + b"\n"
 
 
+def _antigravity_transcript(home: Path, content: bytes) -> Path:
+    path = home.joinpath("brain", SESSION, ".system_generated", "logs", "transcript.jsonl")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
+    return path
+
+
+def _antigravity_step(call_id: str) -> int:
+    return int(call_id.removeprefix("t")) * 10
+
+
+def _antigravity_tool_call(call_id: str, at: str, text: str) -> bytes:
+    row = {
+        "step_index": _antigravity_step(call_id),
+        "source": "MODEL",
+        "type": "PLANNER_RESPONSE",
+        "status": "DONE",
+        "created_at": at,
+        "model": "gemini-model",
+        "input_tokens": 1,
+        "cache_read_tokens": 1,
+        "output_tokens": 1,
+        "tool_calls": [{"name": "read_file", "args": {"Path": json.dumps(text)}}],
+    }
+    return json.dumps(row).encode() + b"\n"
+
+
 SUBJECTS = {
     CLAUDE_CODE: Subject(
         claude_code,
         install_fixture_transcripts,
         _claude_transcript,
         _claude_tool_call,
+        lambda call_id: call_id,
         b'{"type":"new-kind"}\n',
-    )
+    ),
+    ANTIGRAVITY: Subject(
+        antigravity,
+        install_antigravity_fixtures,
+        _antigravity_transcript,
+        _antigravity_tool_call,
+        # No row holds an id of the call: it is told by the step that will hold its result.
+        lambda call_id: f"{SESSION}:{_antigravity_step(call_id) + 1}",
+        b'{"type":"new-kind"}\n',
+    ),
 }
 
 T1, T2, T3 = (f"2026-11-15T10:00:0{second}.000Z" for second in range(1, 4))
@@ -96,7 +139,8 @@ def calls(harness: Harness, offset: int = 0, limit: int | None = None) -> tuple[
     """The ids of the tool calls in the one source from `offset`, and where that read stopped."""
     parsed = harness.parse(only(harness), offset, machine="desk", limit=limit)
     found = [event for event in parsed.events if event.name == "tool.started"]
-    return [str(event.attrs["gen_ai.tool.call.id"]) for event in found], parsed.offset
+    given = {SUBJECTS[harness.id].call_id(call_id): call_id for call_id in ("t1", "t2", "t3")}
+    return [given[str(event.attrs["gen_ai.tool.call.id"])] for event in found], parsed.offset
 
 
 def test_it_says_what_it_is(subject: Subject, home: Path) -> None:
@@ -281,6 +325,10 @@ def importers(package: str) -> set[str]:
 
 def test_only_these_modules_name_the_claude_code_adapter() -> None:
     assert importers("vigil.harness.claude") == KEPT_PATHS | CLAUDE_ONLY | {"harness.adapters"}
+
+
+def test_only_the_list_of_adapters_names_the_antigravity_adapter() -> None:
+    assert importers("vigil.harness.antigravity") == {"harness.adapters"}
 
 
 @pytest.mark.parametrize("name", sorted(KEPT_PATHS))

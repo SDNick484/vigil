@@ -23,9 +23,12 @@ All notable changes to this project are recorded here, in the style of
 - A parser that tells which files, and which of their lines, a shell command read, searched, or removed, and gives up on what it is not sure of (`vigil.touches.shell`) (#147).
 - A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. The collector fills it from Claude Code's transcripts, subagents included (#147).
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
+- Antigravity CLI is a second harness, which vigil only observes: its sessions are in the list and on the live page, with subagents, tool calls, and tokens, and are open while a process holds their lock. It cannot say that a session waits for you, and the page says so. `harness.antigravity.home` sets its folder (#119).
+- `scripts/make_antigravity_fixture.py` turns Antigravity conversations into fixtures with no content (#119).
 
 ### Changed
 - Resume and Restart with Remote Control, from the web, a peer, and `vigil resume`, no longer treat a session that could not be listed as not running: they ask Claude Code's session registry, and when that cannot tell either, they start nothing until you choose to go on (#138).
+- Analysis refuses a session of another harness than Claude Code (409 from the API), and `vigil analyze --last`, project reports, and the usage page count Claude Code's sessions only (#119).
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
 - The index can hold sessions of more than one harness: it is rebuilt on first start (migration 0009), every row is kept, and what you typed (labels, notes, pins, and archived marks) is also kept as it was in the table `session_meta_before_0009`. Restart `vigil serve` after the upgrade; an older vigil cannot write to the new index (#110).
 - Sessions in the JSON API, in `--json` output, and in what a machine pushes have a `harness` (`claude-code` when a machine does not send it). Resume, restart, and review refuse a session of another harness, and pages name the harness only when there is more than one (#110).

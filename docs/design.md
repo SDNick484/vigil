@@ -263,10 +263,10 @@ harness cannot report waiting" instead of showing nothing. Each entry is `yes`, 
 | Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. A signal exists in the summaries database, which also holds message text. Reading it is an open owner decision (section 17) |
 | Waiting, for a worker vigil started | Not applicable in v1 | Reported, over ACP (confirmed, spike D) |
 | Subagents | Meta files, with parent and depth; workflow agents included. A subagent whose session was killed never gets `finished`, so its run ends with its session | Link files under the parent's folder, with type and parent. Their `state` does not show completion |
-| Usage | Per message, deduplicated | Per step |
+| Usage | Per message, deduplicated | Per step. Input excludes cached tokens, as for Claude Code; cache writes are not reported |
 | Launch | Existing resume and start only | `agy acp` (confirmed, spike D) |
 | Answer a permission request | No | Yes, for a worker vigil started (confirmed, spike D) |
-| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | To be found out with its adapter |
+| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | None yet. A call's arguments name the file and no lines |
 
 Adapter rules:
 
@@ -274,6 +274,9 @@ Adapter rules:
   read-only still created sidecar files during research. The adapter reads the JSONL
   transcripts, the subagent link files, and the presence locks, and never opens a database in
   place.
+- A harness besides Claude Code is found by one `stat` a minute, and only then gets a watcher and a
+  collector of its own. A machine without it does nothing else. Resume, start, restart, review, and
+  analysis refuse its sessions.
 - **Adapters poll.** File watching delivered no events for a harness home on a Windows drive under
   WSL2, silently (spikes A and B). The collector reads the registry and the files of live
   sessions about twice a second and sweeps the whole tree every few minutes. Measured for Claude
@@ -1034,8 +1037,8 @@ Still UNVERIFIED:
 10. Claude Code's `sandbox request` and `worker request` waiting reasons, background sessions,
     auto permission mode, and workflow agents observed live.
 11. File watching for a harness home on a native Linux filesystem, which is the laptop's case.
-12. Antigravity transcripts at a second chunk, after compaction, with several tool calls in one
-    response, and with nested subagents.
+12. Antigravity transcripts at a second chunk, after compaction, and with nested subagents. Several
+    tool calls in one response were seen since: their results follow in the order of the calls.
 13. The result envelope resists a planted instruction. Two trials are an anecdote.
 14. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
 15. How the collector, the sender, and the live page behave across a real sleep and wake.

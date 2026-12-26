@@ -65,7 +65,7 @@ function read(raw) {
       const contact = Object.hasOwn(raw.contact ?? {}, name) ? raw.contact[name] : {};
       const heard = Date.parse(contact.at ?? "");
       const unverified = Object.hasOwn(raw.unverified ?? {}, name) ? raw.unverified[name].map(clean) : [];
-      return { key: name, name: clean(name), lanes: [], unverified, silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
+      return { key: name, name: clean(name), lanes: [], unverified, blind: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
     }),
   };
   if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
@@ -87,6 +87,8 @@ function read(raw) {
       start, end, more: Number(lane.hidden_children) || 0, ...known,
     };
     lanes.set(entry.key, entry);
+    const harness = clean(lane.harness);
+    if ((raw.no_waiting ?? []).includes(lane.harness) && !machine.blind.includes(harness)) machine.blind.push(harness);
     machine.lanes.push(entry);
   }
   for (const link of raw.links) {
@@ -180,11 +182,20 @@ const RECENT = 30 * MIN;
 // When each branch was first seen, so that it is drawn in only once.
 let branches = null;
 
-// Small text, with no color, for a harness in a version that vigil was not verified with. Returns
-// the width it takes.
-function markUnverified(art, { unverified }, x, y, room) {
-  if (!unverified.length || room <= 0) return 0;
-  return fit(art, { class: "t11 quiet over", x, y }, `${unverified.join(", ")}: unverified version`, room);
+// What a reader should know of a machine's harnesses: a version that vigil was not verified with,
+// and that one cannot say that it waits for you, so that its silence is no sign that it does not.
+function caveats({ unverified, blind }) {
+  return [
+    unverified.length ? `${unverified.join(", ")}: unverified version` : "",
+    blind.length ? `${blind.join(", ")}: cannot report waiting` : "",
+  ].filter(Boolean);
+}
+
+// They are small text with no color. Returns the width it takes.
+function markCaveats(art, machine, x, y, room) {
+  const text = caveats(machine).join("; ");
+  if (!text || room <= 0) return 0;
+  return fit(art, { class: "t11 quiet over", x, y }, text, room);
 }
 
 function draw(data) {
@@ -267,7 +278,7 @@ function draw(data) {
     const took = fit(art, { class: "t16 over", x: size.left, y: line }, machine.name, (plot - size.left) * (machine.silent ? 0.4 : 1));
     const gap = phone ? 8 : 14;
     let x = size.left + took + gap;
-    const marked = markUnverified(art, machine, x, line, plot - 4 - x);
+    const marked = markCaveats(art, machine, x, line, plot - 4 - x);
     if (marked) x += marked + gap;
     if (!machine.silent) return;
     const last = machine.heard === null ? "not heard from" : `last heard ${when(machine.heard, data.now)}`;
@@ -404,7 +415,8 @@ function write(data) {
   const silent = new Map(data.machines.filter((machine) => machine.silent)
     .map((machine) => [machine, machine.heard === null ? ", not heard from" : `, last heard ${when(machine.heard, data.now)}`]));
   const cells = data.lanes.map((lane) => [
-    aside(lane.machine.name) + (silent.get(lane.machine) ?? "") + (lane.machine.unverified.length ? ", unverified version" : ""),
+    aside(lane.machine.name) + (silent.get(lane.machine) ?? "") + (lane.machine.unverified.length ? ", unverified version" : "")
+      + (lane.machine.blind.length ? `, ${lane.machine.blind.join(", ")} cannot report waiting` : ""),
     `${aside(lane.label)} ${lane.id}`,
     lane.parent ? `${aside(lane.parent.label)} ${lane.parent.id}` : "",
     lane.state.words[0] + (lane.more ? `, ${lane.more} more finished` : ""),

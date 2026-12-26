@@ -159,6 +159,8 @@ class WebState:
     """Tells who waits for it that the fleet store has new events."""
     fleet_tasks: FleetTasks | None = None
     """The collector and the sender while they run; None on a hub, and with fleet off."""
+    no_waiting: tuple[str, ...] = ()
+    """The harnesses on this machine that cannot say that a session waits for a person."""
     audit: AuditLog | None = None
     """Records the control actions, with fleet on or off; None on a hub, which has none."""
 

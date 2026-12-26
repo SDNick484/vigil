@@ -63,8 +63,8 @@ from pathlib import Path
 from typing import Any
 
 from vigil.harness import ParseResult, SessionFacts
-
-TRUNCATE = 500
+from vigil.harness.records import TRUNCATE as TRUNCATE
+from vigil.harness.records import clip
 
 COMMAND_NAME = re.compile(r"<command-name>\s*([^<]+?)\s*</command-name>")
 _COMMAND_ARGS = re.compile(r"<command-args>(.*?)</command-args>", re.DOTALL)
@@ -129,7 +129,7 @@ def _apply(facts: SessionFacts, record: dict[str, Any], stem: str) -> None:
     if kind == "custom-title":
         title = _str(record.get("customTitle"))
         if title:
-            facts.title = _clip(title)
+            facts.title = clip(title)
         return
     if kind == "system":
         if record.get("subtype") == "bridge_status":
@@ -205,7 +205,7 @@ def _apply_user(facts: SessionFacts, record: dict[str, Any], content: Any) -> No
         text = f"! {bash.group(1).strip()}"
     if record.get("permissionMode") == "plan":
         facts.features["plan_mode", "plan"] += 1
-    text = _clip(text)
+    text = clip(text)
     typed = command is None and bash is None
     if facts.first_prompt is None or (typed and _is_command_prompt(facts, facts.first_prompt)):
         facts.first_prompt = text
@@ -235,7 +235,7 @@ def _apply_assistant(facts: SessionFacts, model: str | None, content: Any) -> No
         if block.get("type") == "text":
             text = _str(block.get("text"))
             if text and text.strip():
-                facts.last_assistant = _clip(text)
+                facts.last_assistant = clip(text)
         elif block.get("type") == "tool_use":
             name = _str(block.get("name"))
             if name:
@@ -293,8 +293,3 @@ def parse_timestamp(value: Any) -> datetime | None:
 
 def _str(value: Any) -> str | None:
     return value if isinstance(value, str) else None
-
-
-def _clip(text: str) -> str:
-    text = text.strip()
-    return text if len(text) <= TRUNCATE else text[: TRUNCATE - 1] + "…"

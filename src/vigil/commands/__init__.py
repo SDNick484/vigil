@@ -13,7 +13,8 @@ from vigil.config import Config
 from vigil.fleet.audit import Action, ActionName, AuditLog, policy_hash
 from vigil.fleet.store import open_store
 from vigil.harness import CLAUDE_CODE
-from vigil.harness.adapters import claude_code
+from vigil.harness.adapters import claude_code, others
+from vigil.harness.here import is_here
 from vigil.index.db import connect
 from vigil.index.queries import SessionRow, get_session
 from vigil.index.scanner import ScanStats
@@ -31,9 +32,19 @@ def open_index(config: Config) -> sqlite3.Connection:
 
 
 def scan_index(config: Config) -> tuple[sqlite3.Connection, ScanStats]:
-    """Open the index and scan; return the connection and what the scan did."""
+    """Open the index and scan the transcripts of every harness this machine has; return the
+    connection and what the scan did."""
     conn = connect(index_path())
-    return conn, scan_transcripts(conn, claude_code(config.claude_home))
+    stats = scan_transcripts(conn, claude_code(config.claude_home))
+    for harness in filter(is_here, others(config)):
+        more = scan_transcripts(conn, harness)
+        stats = ScanStats(
+            files_seen=stats.files_seen + more.files_seen,
+            files_parsed=stats.files_parsed + more.files_parsed,
+            sessions_updated=stats.sessions_updated + more.sessions_updated,
+            errors=stats.errors + more.errors,
+        )
+    return conn, stats
 
 
 def find_session(conn: sqlite3.Connection, ident: str) -> SessionRow | None:

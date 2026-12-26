@@ -8,6 +8,7 @@ import json
 import random
 import sqlite3
 import threading
+from collections import deque
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -49,7 +50,7 @@ from vigil.fleet.store import (
     open_store,
     set_cursor,
 )
-from vigil.harness.adapters import claude_code
+from vigil.harness.adapters import antigravity, claude_code
 from vigil.harness.claude import live
 from vigil.index import db
 from vigil.web.app import create_app
@@ -734,9 +735,10 @@ def test_a_harness_that_does_not_tell_what_runs_has_no_registry(
     assert retention._listed([harness]) == {}
 
 
-def test_the_service_gives_retention_its_harness(
+def test_the_service_gives_retention_every_harness(
     tmp_path: Path, claude_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """The runs of one that is left out, and that never got an end, would keep their events."""
     given: list[object] = []
 
     async def record(*_: object, harnesses: Sequence[object] = (), **__: object) -> None:
@@ -745,15 +747,22 @@ def test_the_service_gives_retention_its_harness(
     async def main() -> None:
         feed = FleetFeed()
         tasks = service.start(
-            lambda: open_store(tmp_path / "f"), harness, "desk", feed, asyncio.Event(), None
+            lambda: open_store(tmp_path / "f"),
+            harness,
+            "desk",
+            feed,
+            asyncio.Event(),
+            None,
+            others=[service.Observed(other, asyncio.Event(), deque())],
         )
         await tasks.retaining
         await service.stop(feed, tasks)
 
     harness = claude_code(claude_home)
+    other = antigravity(tmp_path / "not-there")
     monkeypatch.setattr(retention, "run", record)
     asyncio.run(main())
-    assert given == [harness]
+    assert given == [harness, other]
 
 
 # The outbox after retention.

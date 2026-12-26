@@ -6,7 +6,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from tests.antigravity import AgyHome, prompt, response, row
 from vigil.harness import Source
+from vigil.harness.adapters import antigravity
 from vigil.harness.claude.events import parse_source
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "make_fixture.py"
@@ -109,3 +111,57 @@ def test_a_fixture_is_never_replaced(tmp_path: Path) -> None:
 def test_no_version_writes_nothing(tmp_path: Path) -> None:
     done = run(tmp_path, [{"type": "user"}])
     assert done.returncode == 1 and not (tmp_path / "out").exists()
+
+
+# scripts/make_antigravity_fixture.py.
+
+AGY_SCRIPT = SCRIPT.with_name("make_antigravity_fixture.py")
+
+
+def run_antigravity(home: AgyHome, out: Path, **env: str) -> subprocess.CompletedProcess[str]:
+    call = {"name": "read_file", "args": {"Path": json.dumps(MARK), f"a {MARK}": MARK}}
+    own = {"name": f"{MARK}_tool", "args": {MARK: MARK}}
+    rows = [
+        prompt(0, 0, MARK) | {"account_email": MARK, f"{MARK} key": 1, "nested": {MARK: MARK}},
+        response(1, 1, tool_calls=[call, own, MARK], content=MARK, thinking=MARK, model=MARK),
+        row(2, "GENERIC", 2, "ERROR", content=MARK, error=MARK, truncated_fields=[MARK]),
+        row(3, f"new {MARK}", 3, f"{MARK} x"),
+    ]
+    home.transcript(f"{MARK}-root", *rows)
+    home.transcript(f"{MARK}-child", row(0, "SYSTEM_MESSAGE", 1, content=MARK))
+    home.started(f"{MARK}-root", f"{MARK}-child", MARK)
+    folder = home.path / "brain" / f"{MARK}-root"
+    return subprocess.run(
+        [sys.executable, str(AGY_SCRIPT), "--version", "1.6.4", str(folder), "--out", str(out)],
+        capture_output=True,
+        text=True,
+        env={"PATH": "", "HOME": str(out), **env},
+    )
+
+
+def test_an_antigravity_fixture_holds_no_content(agy: AgyHome, tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    done = run_antigravity(agy, out)
+    assert done.returncode == 0, done.stderr
+    written = [path for path in out.rglob("*") if path.is_file()]
+    for path in written:
+        assert MARK not in str(path.relative_to(out)) + path.read_text()
+        assert "2026-12" not in path.read_text()
+    harness = antigravity(out / "1.6.4")
+    root, child = harness.sources()
+    assert child.parent_run == root.run and len(written) == 3
+    parsed = harness.parse(root, 0, machine="desk")
+    assert [event.name for event in parsed.events] == [
+        "session.started",
+        "usage.recorded",
+        *["tool.started"] * 3,
+        "tool.finished",
+    ]
+    again = run_antigravity(agy, out)
+    assert again.returncode == 1 and "exists" in again.stderr
+
+
+def test_a_privacy_finding_writes_no_antigravity_fixture(agy: AgyHome, tmp_path: Path) -> None:
+    done = run_antigravity(agy, tmp_path / "out", PRIVACY_LIST="planner_response")
+    assert done.returncode == 1 and "privacy check failed" in done.stderr
+    assert not (tmp_path / "out").exists()
