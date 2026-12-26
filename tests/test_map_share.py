@@ -183,11 +183,11 @@ def test_nothing_is_said_of_a_repository_that_is_not_listed(
             return real(top)
 
         monkeypatch.setattr(repository, name, noted)
-    for top in (other, inside, repo):
-        machine.did("edit", next(top.rglob("*.py")), (1, 1))
+    for path in (other / f"{MARK}.py", inside / f"{MARK}.py", repo / "src/a.py"):
+        machine.did("edit", path, (1, 1))
     machine.did("read", other / f"{MARK}.py")
     machine.start(repo).step()
-    assert machine.files() == ["src/a.py"] or machine.files() == ["src/b.py"]
+    assert machine.files() == ["src/a.py"]
     assert not [body for body in machine.bodies if MARK.encode() in body]
     assert MARK not in json.dumps(machine.sender.status())
     assert asked and set(asked) == {repo}  # git was not even run there
