@@ -144,9 +144,9 @@ which needs a version that asks: an older one goes on as if the session were not
 
 ### Gentoo
 
-On Gentoo, install vigil with `emerge` instead of the steps above. A live ebuild
-(`dev-util/vigil-9999`) lives in [`packaging/gentoo`](packaging/gentoo/README.md), which also says
-how to add the overlay that carries it. Then run `vigil setup` as your own user.
+On Gentoo, install vigil with `emerge` instead of the steps above. An ebuild for the latest release
+and a live one (`dev-util/vigil-9999`) are in [`packaging/gentoo`](packaging/gentoo/README.md),
+which also says how to add the overlay that carries them. Then run `vigil setup` as your own user.
 
 ## Run
 

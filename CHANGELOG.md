@@ -6,6 +6,9 @@ All notable changes to this project are recorded here, in the style of
 
 ## [Unreleased]
 
+### Added
+- A Gentoo ebuild for the release, `dev-util/vigil-0.3.0` (`~amd64`), beside the live one.
+
 ## [0.3.0] - 2026-12-25
 
 ### Added
