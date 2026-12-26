@@ -41,6 +41,8 @@ class Summary:
     """The end that `states` counts to: a run that was reopened since has gone on after it."""
     states: Mapping[str, float]
     """Seconds per state, over the whole run."""
+    guessed: bool = False
+    """Whether `end` is a guess, the time of the newest event of a run that never got an end."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +152,7 @@ def layout(
                     hidden_children=hidden,
                     summary=None
                     if rollup is None
-                    else Summary(rollup.started_at, rollup.ended_at, rollup.states),
+                    else Summary(rollup.started_at, rollup.ended_at, rollup.states, rollup.guessed),
                 )
             )
 

@@ -8,7 +8,7 @@ from vigil.config import Config
 
 class ScanCommand:
     name = "scan"
-    help = "Scan Claude Code transcripts into the index."
+    help = "Scan the sessions' transcripts into the index."
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
         pass

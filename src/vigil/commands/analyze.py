@@ -24,12 +24,13 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from importlib import resources
 
-from vigil.analysis import load_report, project_report, summary_of
+from vigil.analysis import NotAnalysed, load_report, project_report, summary_of
 from vigil.analysis.project import DEFAULT_SINCE, parse_when
 from vigil.analysis.records import clean_name
 from vigil.analysis.render import render_project, render_session
 from vigil.commands import find_session, open_index
 from vigil.config import Config
+from vigil.harness import CLAUDE_CODE
 from vigil.index.queries import SessionRow, list_projects, list_sessions
 from vigil.projects import project_for
 
@@ -68,15 +69,15 @@ def _excluded(rows: Sequence[SessionRow], exclude: Sequence[str]) -> set[str]:
 def pick_last(
     conn: sqlite3.Connection, cwd: str | None, exclude: Sequence[str]
 ) -> tuple[SessionRow | None, bool]:
-    """The newest session, and whether the project fallback was used.
+    """The newest Claude Code session, and whether the project fallback was used.
 
-    Every indexed session counts, archived ones and each session of a resume chain included,
+    Every such indexed session counts, archived ones and each session of a resume chain included,
     except those `exclude` names (`_excluded`). With `cwd`, only sessions whose working folder is
     exactly `cwd`; when there is none, the newest session of the project `cwd` belongs to
     (`vigil.projects.project_for`), and the flag is True. It is False when nothing matched."""
     rows = list_sessions(conn, include_archived=True, collapse_chains=False, limit=_ALL_ROWS)
     left = _excluded(rows, exclude)
-    rows = [row for row in rows if row.session_id not in left]
+    rows = [row for row in rows if row.harness == CLAUDE_CODE and row.session_id not in left]
     if cwd is None:
         return (rows[0] if rows else None), False
     exact = [row for row in rows if row.cwd == cwd]
@@ -193,6 +194,9 @@ class AnalyzeCommand:
                     return 1
             try:
                 report = load_report(conn, row)
+            except NotAnalysed as refused:
+                print(f"vigil: {refused}", file=sys.stderr)
+                return 1
             except OSError as error:
                 print(
                     f"vigil: the transcript of {row.session_id} cannot be read: "

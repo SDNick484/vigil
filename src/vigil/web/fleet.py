@@ -68,13 +68,16 @@ def lanes(
     service's clock, and the end of the window when `end` is not given or is later.
 
     A run whose events in the window have expired (`vigil.fleet.retention`) is summarized: its lane
-    has a `summary`, with its `start`, its `end`, and its seconds per state in `states`, and
-    segments only for what is still known in detail.
+    has a `summary`, with its `start`, its `end`, its seconds per state in `states`, and `guessed`,
+    which says that the run never got an end and `end` is its newest event, and segments only for
+    what is still known in detail.
 
     On a hub, `contact` says of each machine when it was last heard from, and whether it has been
     silent for too long to say that its runs still are as drawn. Elsewhere it is empty: the machine
     is this one. `unverified` names, for each machine, the harnesses that wrote events in the window
-    with a version their adapter was not verified with."""
+    with a version their adapter was not verified with. `no_waiting` names the harnesses on this
+    machine that cannot say that a session waits for a person; a hub does not know, and names
+    none."""
     now = datetime.now(UTC)
     end = now if end is None else min(end.astimezone(UTC), now)
     start = end - timedelta(minutes=minutes)
@@ -92,7 +95,12 @@ def lanes(
         )
         unverified = _unverified(conn, result.machines, start, end)
     contact = _contact(request, result.machines)
-    extra = {"now": now.isoformat(), "contact": contact, "unverified": unverified}
+    extra = {
+        "now": now.isoformat(),
+        "contact": contact,
+        "unverified": unverified,
+        "no_waiting": list(state(request).no_waiting),
+    }
     return to_json(result, cursor=cursor) | extra
 
 

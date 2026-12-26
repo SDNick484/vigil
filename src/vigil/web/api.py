@@ -39,6 +39,7 @@ from vigil.index.queries import (
 )
 from vigil.peers import ResumeForwardError, filter_sessions
 from vigil.resume import (
+    LIVE_UNKNOWN,
     TERMINAL_ALLOWED,
     Launched,
     ResumePlan,
@@ -47,6 +48,8 @@ from vigil.resume import (
     check_harness,
     execute,
     joinable_link,
+    launch_live,
+    plan_known_resume,
     plan_resume,
     session_lock,
     stop_session,
@@ -182,11 +185,14 @@ class ResumeOut(BaseModel):
 
 class RefusalOut(BaseModel):
     """`restartable` (resume refusals only): stopping the session and starting it again with
-    Remote Control would get past the refusal."""
+    Remote Control would get past the refusal. `unknown` (resume and restart refusals only):
+    vigil could not tell whether the session is running, and the same request with the form field
+    `confirm_unknown=yes` goes on."""
 
     ok: Literal[False]
     reason: str
     restartable: bool = False
+    unknown: bool = False
 
 
 class ForwardedResumeOut(ResumeOut):
@@ -430,10 +436,14 @@ def health(request: Request) -> dict[str, object]:
     }
 
 
-def refusal_response(status: int, reason: str, *, restartable: bool | None = None) -> JSONResponse:
+def refusal_response(
+    status: int, reason: str, *, restartable: bool | None = None, unknown: bool = False
+) -> JSONResponse:
     body: dict[str, object] = {"ok": False, "reason": reason}
     if restartable is not None:
         body["restartable"] = restartable
+    if unknown:
+        body["unknown"] = True
     return JSONResponse(body, status_code=status)
 
 
@@ -443,12 +453,16 @@ def refusal_response(status: int, reason: str, *, restartable: bool | None = Non
     response_model_exclude_unset=True,
     responses={404: {"model": RefusalOut}, 409: {"model": RefusalOut}},
 )
-def resume(request: Request, session_id: str) -> dict[str, object] | JSONResponse:
+def resume(
+    request: Request, session_id: str, confirm_unknown: Annotated[str | None, Form()] = None
+) -> dict[str, object] | JSONResponse:
     """Resume an indexed session in its folder and open a terminal on it when one is available.
 
     The command is built from the indexed id and folder only. 409 when resume is refused (open in
     a terminal, folder gone, nothing to launch with); the reason says why, and `restartable`
-    whether restarting the session with Remote Control would help.
+    whether restarting the session with Remote Control would help, and `unknown` that whether it
+    is running could not be told (neither by `claude agents --json` nor by Claude Code's
+    registry): `confirm_unknown=yes` then goes on as for a session that is not running.
 
     A request from another machine gets no terminal. It gets the session's Remote Control link
     instead: the one a live session already has (looked for in the index, then in the transcript),
@@ -466,9 +480,16 @@ def resume(request: Request, session_id: str) -> dict[str, object] | JSONRespons
             caps, live = web.live.get(fresh=True)
             try:
                 with audited(request, "resume", session=row.session_id) as action:
-                    started = start_resume(web, conn, row, caps, live, action)
+                    started = start_resume(
+                        web, conn, row, caps, live, action, confirmed=confirm_unknown == "yes"
+                    )
             except ResumeRefused as refused:
-                return refusal_response(409, refused.reason, restartable=refused.restartable)
+                return refusal_response(
+                    409,
+                    refused.reason,
+                    restartable=refused.restartable,
+                    unknown=refused.unknown,
+                )
     return resume_answer(web, started)
 
 
@@ -488,12 +509,24 @@ def start_resume(
     live: dict[str, LiveSession] | None,
     action: Action,
     extra_flags: Sequence[str] = (),
+    *,
+    confirmed: bool = False,
 ) -> _Started:
     """Plan the resume of `row` against `live` (with `extra_flags` if it is started) and carry it
-    out, once `action` is recorded. Sessions that could not be listed (`live` is None) are planned
-    for as not live. Raises ResumeRefused, or AuditError."""
-    live = live or {}
-    plan = plan_resume(row, caps, live, web.config.resume, os.environ, extra_flags)
+    out, once `action` is recorded. When the sessions could not be listed (`live` is None),
+    Claude Code's registry is asked, and when it cannot tell either, the resume is refused unless
+    the author `confirmed` going on (`vigil.resume.plan_known_resume`). Raises ResumeRefused, or
+    AuditError."""
+    plan, live = plan_known_resume(
+        row,
+        caps,
+        live,
+        web.config.claude_home,
+        web.config.resume,
+        os.environ,
+        extra_flags,
+        confirmed=confirmed,
+    )
     if not TERMINAL_ALLOWED.get() and plan.start is None:
         # Live with a link (plan_resume refuses it without one): start nothing.
         action.allow("joined")
@@ -548,7 +581,10 @@ def resume_answer(web: WebState, started: _Started) -> dict[str, object]:
     },
 )
 def restart_remote(
-    request: Request, session_id: str, confirm: Annotated[str | None, Form()] = None
+    request: Request,
+    session_id: str,
+    confirm: Annotated[str | None, Form()] = None,
+    confirm_unknown: Annotated[str | None, Form()] = None,
 ) -> dict[str, object] | JSONResponse:
     """Stop a session running in the background and start it again with Remote Control, for a
     session that has no link to join by. Interrupts whatever it is doing, so the form must say
@@ -562,7 +598,11 @@ def restart_remote(
     terminal is opened, and the answer is that of a resume (the link, or `pending`). A session
     that was itself started in the background keeps its own options, so it comes back as a copy
     under a new id (`copy_of`, `session_id`). A session that can already be joined (restarted
-    from another tab, say) is not stopped: the answer is the resume answer with its link."""
+    from another tab, say) is not stopped: the answer is the resume answer with its link.
+
+    Whether it is running is told as for a resume. When neither way can tell, 409 with `unknown`,
+    and nothing is stopped. With `confirm_unknown=yes` as well, `claude stop` is run, and the
+    session is started again only if that succeeds."""
     if confirm != "yes":
         return refusal_response(400, "restarting needs confirm=yes")
     web = state(request)
@@ -573,36 +613,57 @@ def restart_remote(
         with session_lock(row.session_id):
             try:
                 with audited(request, "restart-remote", session=row.session_id) as action:
-                    started = _restart(web, conn, row, action)
+                    started = _restart(web, conn, row, action, confirm_unknown == "yes")
             except ResumeRefused as refused:
-                return refusal_response(409, refused.reason, restartable=False)
+                return refusal_response(
+                    409, refused.reason, restartable=False, unknown=refused.unknown
+                )
     return resume_answer(web, started)
 
 
-def _restart(web: WebState, conn: sqlite3.Connection, row: SessionRow, action: Action) -> _Started:
+def _restart(
+    web: WebState, conn: sqlite3.Connection, row: SessionRow, action: Action, confirmed: bool
+) -> _Started:
     """Stop `row` and start it again, once `action` is recorded, unless it can already be joined.
-    Raises ResumeRefused, or AuditError with nothing stopped."""
+    Raises ResumeRefused, or AuditError with nothing stopped. `confirmed` is the author's say to
+    go on when whether it is running cannot be told."""
     check_harness(row, "restart")
+
+    def look(probed: dict[str, LiveSession] | None) -> dict[str, LiveSession] | None:
+        return launch_live(row.session_id, probed, web.config.claude_home)
+
     caps, listed = web.live.get(fresh=True)
-    live = listed or {}
-    running = live.get(row.session_id)
-    link = joinable_link(row, live) if running is not None else None
-    if link is not None:
-        action.allow("joined")
-        attach = shlex.join(attach_argv(row.session_id))
-        return _Started(Launched(attach, None, row.session_id), None, link)
-    if running is None or running.kind != "background":
-        raise ResumeRefused("only a session running in the background can be restarted")
-    # Everything that can refuse a start is checked before anything is stopped.
-    plan_resume(row, caps, _without(live, row), web.config.resume, os.environ)
+    live = look(listed)
+    if live is None:
+        # Everything that can refuse a start is checked first, so the question is worth asking.
+        plan_resume(row, caps, {}, web.config.resume, os.environ)
+        if not confirmed:
+            raise ResumeRefused(LIVE_UNKNOWN, unknown=True)
+    else:
+        running = live.get(row.session_id)
+        link = joinable_link(row, live) if running is not None else None
+        if link is not None:
+            action.allow("joined")
+            attach = shlex.join(attach_argv(row.session_id))
+            return _Started(Launched(attach, None, row.session_id), None, link)
+        if running is None or running.kind != "background":
+            raise ResumeRefused("only a session running in the background can be restarted")
+        # Everything that can refuse a start is checked before anything is stopped.
+        plan_resume(row, caps, _without(live, row), web.config.resume, os.environ)
     action.allow()
-    stop_session(row.session_id, web.live.probe)
+
+    def still_listed() -> dict[str, LiveSession] | None:
+        found = look(web.live.probe())
+        # The author accepted not knowing: a `claude stop` that succeeded is then enough.
+        return {} if found is None and confirmed else found
+
+    stop_session(row.session_id, still_listed)
     caps, listed = web.live.get(fresh=True)
     try:
-        return start_resume(web, conn, row, caps, listed, action)
+        return start_resume(web, conn, row, caps, listed, action, confirmed=confirmed)
     except ResumeRefused as refused:
         reason = f"stopped, but could not start it again: {refused.reason}"
-        raise ResumeRefused(reason) from refused
+        raise ResumeRefused(reason, unknown=refused.unknown) from refused
 
 
 def _resumed(launched: Launched, link: str | None, *, pending: bool = False) -> dict[str, object]:
@@ -636,7 +697,10 @@ def at_desk(answer: dict[str, object]) -> dict[str, object]:
     responses={404: {"model": RefusalOut}, 409: {"model": RefusalOut}, 502: {"model": RefusalOut}},
 )
 def resume_on_peer(
-    request: Request, peer: str, session_id: str
+    request: Request,
+    peer: str,
+    session_id: str,
+    confirm_unknown: Annotated[str | None, Form()] = None,
 ) -> dict[str, object] | JSONResponse:
     """Resume a session of the peer called `peer`: forwarded to that peer's own resume action
     with its token (`vigil.peers.forward_resume`). The peer starts it and, since the request
@@ -644,12 +708,16 @@ def resume_on_peer(
     and 409 refusals come back as they are; 502 when it cannot be reached or refuses the
     request."""
     try:
-        return at_desk(state(request).peers.resume(peer, session_id))
+        found = state(request).peers.resume(
+            peer, session_id, confirm_unknown=confirm_unknown == "yes"
+        )
+        return at_desk(found)
     except ResumeForwardError as refused:
         return refusal_response(
             refused.status,
             refused.reason,
             restartable=refused.restartable if refused.status == 409 else None,
+            unknown=refused.unknown,
         )
 
 
@@ -665,7 +733,11 @@ def resume_on_peer(
     },
 )
 def restart_on_peer(
-    request: Request, peer: str, session_id: str, confirm: Annotated[str | None, Form()] = None
+    request: Request,
+    peer: str,
+    session_id: str,
+    confirm: Annotated[str | None, Form()] = None,
+    confirm_unknown: Annotated[str | None, Form()] = None,
 ) -> dict[str, object] | JSONResponse:
     """Restart a session of the peer called `peer` with Remote Control: forwarded, with
     `confirm=yes`, to that peer's own restart action (`vigil.peers.forward_restart`); asked for
@@ -674,12 +746,16 @@ def restart_on_peer(
     if confirm != "yes":
         return refusal_response(400, "restarting needs confirm=yes")
     try:
-        return at_desk(state(request).peers.restart(peer, session_id))
+        found = state(request).peers.restart(
+            peer, session_id, confirm_unknown=confirm_unknown == "yes"
+        )
+        return at_desk(found)
     except ResumeForwardError as refused:
         return refusal_response(
             refused.status,
             refused.reason,
             restartable=refused.restartable if refused.status == 409 else None,
+            unknown=refused.unknown,
         )
 
 

@@ -261,20 +261,28 @@ harness cannot report waiting" instead of showing nothing. Each entry is `yes`, 
 | --- | --- | --- |
 | History | Transcript files | Transcript files |
 | Live state | Registry files, polled. `claude agents --json` is the fallback, and cannot tell a background shell from a busy turn | Presence locks, read from `/proc/locks`: open or not. The lock file alone means nothing |
-| Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. A signal exists in the summaries database, which also holds message text. Reading it is an open owner decision (section 17) |
+| Waiting, for a session in a terminal | Reported (`waitingFor`), within 90 ms in a real terminal | **Unknown** from transcripts and presence. With `harness.antigravity.read_summaries`, off by default, reported from the summaries database, without what it waits for (section 17) |
 | Waiting, for a worker vigil started | Not applicable in v1 | Reported, over ACP (confirmed, spike D) |
 | Subagents | Meta files, with parent and depth; workflow agents included. A subagent whose session was killed never gets `finished`, so its run ends with its session | Link files under the parent's folder, with type and parent. Their `state` does not show completion |
-| Usage | Per message, deduplicated | Per step |
+| Usage | Per message, deduplicated | Per step. Input excludes cached tokens, as for Claude Code; cache writes are not reported |
 | Launch | Existing resume and start only | `agy acp` (confirmed, spike D) |
 | Answer a permission request | No | Yes, for a worker vigil started (confirmed, spike D) |
-| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | To be found out with its adapter |
+| Touches (`lines`, `paths`, or `none`) | Lines, for Read, Edit, Write, and most shell reads | None yet. A call's arguments name the file and no lines |
 
 Adapter rules:
 
 - An adapter reads and never writes. Antigravity's SQLite files are in WAL mode, and opening them
   read-only still created sidecar files during research. The adapter reads the JSONL
   transcripts, the subagent link files, and the presence locks, and never opens a database in
-  place.
+  place. With `harness.antigravity.read_summaries` it reads the bytes of the summaries database
+  and of its write-ahead log into memory, lays the committed pages over the copy when their
+  checksums are right, and asks that copy for two columns, the conversation's id and its waiting
+  flag. A flag counts only while the session's lock is held, and only when the conversation was
+  written to since the process that holds it started, because a killed process leaves its flag set.
+  Anything uncertain is `unknown`, and `Capabilities` says "unknown" or "yes" by the setting.
+- A harness besides Claude Code is found by one `stat` a minute, and only then gets a watcher and a
+  collector of its own. A machine without it does nothing else. Resume, start, restart, review, and
+  analysis refuse its sessions.
 - **Adapters poll.** File watching delivered no events for a harness home on a Windows drive under
   WSL2, silently (spikes A and B). The collector reads the registry and the files of live
   sessions about twice a second and sweeps the whole tree every few minutes. Measured for Claude
@@ -352,7 +360,28 @@ Decision: ADR 0006. Size figures come from one machine's real history (`07-sessi
   Two machines stay under about 120 MB. Rollups add a few hundred bytes per run. A synthetic month
   at the most events a week of real history gave, about 63,000, measures 42 MB with its indexes.
 - A run that is reopened keeps its rollup until it ends again, and the rollup is then replaced. A
-  run that has not ended has no rollup, and keeps its events.
+  run that may still go on has no rollup, or that of an earlier end, and keeps its events.
+- **A run that never got an end expires too, with a guessed rollup** (decided by the owner on
+  2026-12-25, #139). A session that vigil never saw running has no end, nor do its agents: that was
+  11,087 of the 26,788 events of one first backfill. Its rollup ends at its newest event and is
+  marked `guessed`, which the lanes API passes on. No end event is recorded and the run's row is not
+  changed, so nothing that the live page draws changes. A later event goes on with the run, and the
+  next end, or the next guess, replaces the rollup. The other choices were to also record an end
+  event marked as guessed, which would have changed what the live view shows of old sessions, and to
+  leave such runs untrimmed.
+  - The session is the unit. No run of it is over while any run of it has an event as new as the
+    retention time: a quiet agent of a session that goes on keeps its events, and so does a quiet
+    session whose agent goes on.
+  - A collector reads the session registry at the start of a pass. A session listed there is not
+    over, whatever its files say, and nothing is guessed of a harness whose registry cannot be read
+    or that has none. Nor is anything guessed of a session that was ever listed, which the collector
+    ends itself, or of one it does not yet call idle, as before it has read every file.
+  - A hub has no registry. A silent machine is no proof that its runs ended, so a hub guesses from
+    the age of the events alone, says that it is a guess, and keeps the last state, which is drawn
+    as stale as before. It waits until nothing of the run was received for a day, or a pass between
+    two batches of a resend could take half a run for all of it.
+  - Events of the very time of the guess stay, and the state before them, because one more of that
+    time can still arrive: two or three events for each such run.
 - One machine's events may take 100 MB (`hub_mode.max_events_mb`). Beyond that the hub answers 507
   and stores nothing, and the machine keeps its outbox and backs off. The hub keeps the newest 8
   cursors of each machine.
@@ -968,6 +997,8 @@ Antigravity adapter. Each blocks the issue named.
    was right in five of five waits. It also holds message text, and its schema is unpublished.
    Recommended: allow it as an optional source, off by default, read into memory with nothing
    written anywhere, combined with the presence lock, and falling back to `unknown`.
+   **Decided by the owner on 2026-12-25: yes, off by default.** The setting is
+   `harness.antigravity.read_summaries`, and section 7 says how it reads.
 4. **The look of the live view** (spike C). Three prototypes exist. Recommended: the signal
    panel, with the strip board's "needs you" card at phone width.
 
@@ -1024,8 +1055,8 @@ Still UNVERIFIED:
 10. Claude Code's `sandbox request` and `worker request` waiting reasons, background sessions,
     auto permission mode, and workflow agents observed live.
 11. File watching for a harness home on a native Linux filesystem, which is the laptop's case.
-12. Antigravity transcripts at a second chunk, after compaction, with several tool calls in one
-    response, and with nested subagents.
+12. Antigravity transcripts at a second chunk, after compaction, and with nested subagents. Several
+    tool calls in one response were seen since: their results follow in the order of the calls.
 13. The result envelope resists a planted instruction. Two trials are an anecdote.
 14. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
 15. How the collector, the sender, and the live page behave across a real sleep and wake.

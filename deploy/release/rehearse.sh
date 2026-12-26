@@ -132,6 +132,9 @@ P=$(git -c safe.directory=/src -C /src rev-parse --verify 'HEAD^1') ||
     fail "/src does not hold the commit before HEAD (a shallow clone?)"
 install -d -o deploy -g deploy /srv/origin
 git -c safe.directory='*' clone -q --bare file:///src "$ORIGIN"
+# Without this a push leaves `git maintenance` running in the background, and the clone below, which
+# links the origin's files, fails when one of them changes meanwhile.
+git -C "$ORIGIN" config receive.autogc false
 chown -R deploy:deploy "$ORIGIN"
 git_deploy "clone -q $ORIGIN $WORK"
 git_deploy "-C $WORK checkout -q -B main $A"

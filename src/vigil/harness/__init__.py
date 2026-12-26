@@ -15,6 +15,8 @@ from vigil.fleet.events import Event
 
 CLAUDE_CODE = "claude-code"
 """The `Harness.id` of Claude Code, the only harness that vigil can resume, start, and review."""
+ANTIGRAVITY = "antigravity"
+"""The `Harness.id` of Antigravity CLI, which vigil only observes."""
 
 type Support = Literal["yes", "no", "unknown"]
 """Whether an adapter can tell or do something. `unknown`: it cannot tell, so a page must not say
@@ -246,14 +248,17 @@ class Harness(Protocol):
     def transcript(self, folder: Path, session: str) -> Path:
         """Where the transcript of `session` is if it is in `folder`, one of `folders()`."""
 
+    def folder_of(self, source: Source) -> Path:
+        """The one of `folders()` that holds the main transcript `source`."""
+
     # For the index.
 
     def transcripts(self) -> list[Path]:
         """Every session's transcript, sorted."""
 
     def is_transcript(self, path: Path) -> bool:
-        """Whether `path`, under `root()`, is where a session's transcript is. It is not looked
-        at."""
+        """Whether `path`, under `root()`, is where a session's transcript is. The file is not
+        opened."""
 
     def is_source(self, path: str) -> bool:
         """Whether a change to `path`, under `root()`, may be one to a transcript or an agent's
@@ -276,7 +281,7 @@ class Harness(Protocol):
 
     def source_of(self, path: Path, *, skip: Collection[str] = ()) -> Source | None:
         """The source that the file `path` is, or None when it is none, or is of a session in
-        `skip`. It lists no folder."""
+        `skip`. It lists no more than it takes to tell what started the run."""
 
     def parse(
         self,
