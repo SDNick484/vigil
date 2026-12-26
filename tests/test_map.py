@@ -27,6 +27,7 @@ from vigil.config import FleetConfig, load_config
 from vigil.fleet.store import append, runs_named
 from vigil.fleet.store import open_store as open_fleet
 from vigil.harness import Touch
+from vigil.maps import draw
 from vigil.paths import fleet_path, touches_path
 from vigil.touches import repository, view
 from vigil.touches.store import open_store, record
@@ -321,7 +322,7 @@ def test_a_call_that_runs_is_shown_only_while_its_run_does(
     assert len(agents.map(runs=lambda _: earlier)["files"]) == 1
     # With nothing known of the run, only for a while.
     assert len(agents.map()["files"]) == 1
-    agents.later(view.STUCK.total_seconds() + 1)
+    agents.later(draw.STUCK.total_seconds() + 1)
     assert agents.map()["files"] == []
 
 

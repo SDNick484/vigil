@@ -23,6 +23,7 @@ All notable changes to this project are recorded here, in the style of
 - A parser that tells which files, and which of their lines, a shell command read, searched, or removed, and gives up on what it is not sure of (`vigil.touches.shell`) (#147).
 - A store for which files, and which of their lines, agents read and edit (`touches.db`, `vigil.touches`), kept on the machine for 24 hours, never sent to a hub, and turned off with `fleet.touches = false`. The collector fills it from Claude Code's transcripts, subagents included (#147).
 - The map (experimental): `/map` and `GET /api/v1/map` draw a repository as a treemap and light the files, and the lines in them, that agents read, search, and edit, with a mark on a failed edit, a file that is not committed, and a file that more than one agent used. It exists on the dev machine only: a hub answers 404, and a `read` token gets 403 (#147).
+- The map is drawn by `vigil.maps` from plain data, and `vigil.touches` only gathers it, so that a hub can draw one too. No answer changes. Decision: ADR 0019 (#158).
 
 ### Changed
 - The test suite never opens your own vigil data: one test did, and would have given your index the migrations of the code under test (#110).
