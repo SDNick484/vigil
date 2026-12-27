@@ -157,6 +157,15 @@ class SetupCommand:
             if existing != text:
                 _say()
                 _say(text.rstrip())
+            if method != "autostart" and not args.no_start:
+                if setup.probe_health(config.port).state == "vigil":
+                    _say()
+                    _say(f"would run: {' '.join(setup.service_stop_step(method).argv)}")
+                    _say(setup.deciding_note(config.port))
+                    for step in setup.start_steps(
+                        method, vigil_bin, replaced=False, running=False, enable_only=False
+                    ):
+                        _say(f"would run: {' '.join(step.argv)}")
             _say()
             _say("Dry run: nothing was written and nothing was started.")
             return 0
@@ -185,10 +194,23 @@ class SetupCommand:
                 "was not started; stop it or set `port` in the vigil config",
                 file=sys.stderr,
             )
+        if health.state == "vigil" and method != "autostart" and not args.no_start:
+            refusal = setup.stop_service(method, config.port, _say)
+            if refusal is not None:
+                # So that the start command below finds the unit as it is now written.
+                if method == "systemd":
+                    _run_steps([setup.reload_units_step()])
+                print(
+                    f"vigil: {refusal}\nThen run `vigil setup` again, so that it also starts at "
+                    "login.",
+                    file=sys.stderr,
+                )
+                return 1
+        # A service's vigil was stopped above, so nothing is left to restart.
         steps = setup.start_steps(
             method,
             vigil_bin,
-            replaced=changed and health.state == "vigil",
+            replaced=False,
             running=health.state == "vigil",
             enable_only=args.no_start or blocked,
         )

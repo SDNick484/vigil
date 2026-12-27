@@ -15,6 +15,7 @@ SOURCE = "git+https://github.com/SDNick484/vigil@"
 NEW = "vigil-sessions 9.9.9"
 UP = Health("vigil", "9.9.9")
 FREE = Health("free")
+OLD = Health("vigil", "0.1.0")
 
 
 class Upgrade:
@@ -55,6 +56,21 @@ class Upgrade:
 
         def probe(port: int, timeout: float = 1.0) -> Health:
             return remaining.pop(0) if len(remaining) > 1 else remaining[0]
+
+        self.monkeypatch.setattr(setup, "probe_health", probe)
+
+    def managed(self, method: Method, *, survives: bool = False) -> None:
+        """A health answer that follows the fake service manager: the old vigil answers until the
+        manager's stop runs, and the new one once it starts the service. With `survives`, the
+        vigil that answers is not the service's, and no stop ends it."""
+        name = "rc-service" if method == "openrc" else "systemctl"
+
+        def probe(port: int, timeout: float = 1.0) -> Health:
+            calls = [call.argv for call in self.bin.calls(name)]
+            if survives or not any("stop" in argv for argv in calls):
+                return OLD
+            started = any("start" in argv or "enable" in argv for argv in calls)
+            return UP if started else FREE
 
         self.monkeypatch.setattr(setup, "probe_health", probe)
 
@@ -313,7 +329,9 @@ def test_dry_run_runs_nothing_and_writes_nothing(
     code, out, _ = world.run(capsys, "--dry-run")
     assert code == 0
     assert f"would run: {world.python} -m pip install --upgrade --force-reinstall {SOURCE}v1" in out
-    assert "would run: systemctl --user restart vigil.service" in out
+    assert "would run: systemctl --user stop vigil.service" in out
+    assert "would run: systemctl --user enable --now vigil.service" in out
+    assert "decides" in out
     assert "Dry run" in out
     assert world.python_calls() == []
     assert world.bin.calls("systemctl") == []
@@ -361,6 +379,7 @@ def test_systemd_service_is_restarted_with_setups_steps(
 ) -> None:
     world.install("systemctl")
     world.service("systemd")
+    world.health([FREE, UP])
     code, out, _ = world.run(capsys)
     assert code == 0
     assert [c.argv for c in world.bin.calls("systemctl")] == [
@@ -379,6 +398,7 @@ def test_with_two_service_files_the_recommended_method_is_restarted(
     world.install("setsid")
     world.service("autostart")
     world.service("systemd")
+    world.health([FREE, UP])
     code, _, _ = world.run(capsys)
     assert code == 0
     assert ["--user", "restart", "vigil.service"] in [c.argv for c in world.bin.calls("systemctl")]
@@ -389,6 +409,7 @@ def test_openrc_service_is_restarted(world: Upgrade, capsys: pytest.CaptureFixtu
     world.install("rc-service", stdout="rc-service (OpenRC) 0.62\n")
     world.install("rc-update")
     world.service("openrc")
+    world.health([FREE, UP])
     code, _, _ = world.run(capsys)
     assert code == 0
     calls = [c.argv for c in world.bin.calls("rc-service")]
@@ -471,6 +492,92 @@ def test_a_failing_restart_step_is_an_error(
 ) -> None:
     world.install("systemctl", exit_code=1)
     world.service("systemd")
+    world.health([FREE])
     code, _, err = world.run(capsys)
     assert code == 1
     assert "could not" in err
+
+
+# A vigil that the service did not start ----------------------------------------------------
+
+STOP = {
+    "openrc": ["--user", "vigil", "stop"],
+    "systemd": ["--user", "stop", "vigil.service"],
+}
+START = {
+    "openrc": [["--user", "vigil", "start"]],
+    "systemd": [["--user", "daemon-reload"], ["--user", "enable", "--now", "vigil.service"]],
+}
+MANAGER = {"openrc": "rc-service", "systemd": "systemctl"}
+HINT = {
+    "openrc": "rc-service --user vigil start",
+    "systemd": "systemctl --user start vigil.service",
+}
+SERVICES: list[Method] = ["openrc", "systemd"]
+
+
+def _installed(world: Upgrade, method: Method) -> None:
+    for name in ("rc-service", "rc-update", "systemctl"):
+        world.install(name)
+    world.service(method)
+
+
+@pytest.mark.parametrize("method", SERVICES)
+def test_the_services_own_vigil_is_stopped_then_started(
+    world: Upgrade, capsys: pytest.CaptureFixture[str], method: Method
+) -> None:
+    _installed(world, method)
+    world.managed(method)
+    code, out, err = world.run(capsys)
+    assert (code, err) == (0, "")
+    assert [c.argv for c in world.bin.calls(MANAGER[method])] == [STOP[method], *START[method]]
+    assert "vigil 9.9.9 is running" in out
+
+
+@pytest.mark.parametrize("method", SERVICES)
+def test_a_vigil_the_service_did_not_start_is_left_and_nothing_starts(
+    world: Upgrade,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: Method,
+) -> None:
+    monkeypatch.setattr(setup, "STOP_WAIT", 0.0)
+    _installed(world, method)
+    world.managed(method, survives=True)
+    code, out, err = world.run(capsys)
+    assert code == 1
+    assert [c.argv for c in world.bin.calls(MANAGER[method])] == [STOP[method]]
+    assert world.bin.calls("rc-update") == []
+    assert "did not start" in err and "port 7787" in err
+    assert err.index("pkill -f -- '/vigil serve( |$)'") < err.index(HINT[method])
+    assert "new version is installed" in err
+    assert "is running:" not in out
+
+
+@pytest.mark.parametrize("method", SERVICES)
+def test_a_failed_stop_with_a_vigil_still_answering_says_it_may_be_the_services(
+    world: Upgrade,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    method: Method,
+) -> None:
+    monkeypatch.setattr(setup, "STOP_WAIT", 0.0)
+    _installed(world, method)
+    world.install(MANAGER[method], exit_code=1)
+    code, out, err = world.run(capsys)
+    assert code == 1
+    assert [c.argv for c in world.bin.calls(MANAGER[method])] == [STOP[method]]
+    assert "(note:" in out
+    assert "The stop itself failed" in err
+
+
+@pytest.mark.parametrize("method", SERVICES)
+def test_dry_run_with_a_vigil_answering_names_the_step_that_decides(
+    world: Upgrade, capsys: pytest.CaptureFixture[str], method: Method
+) -> None:
+    _installed(world, method)
+    code, out, _ = world.run(capsys, "--dry-run")
+    assert code == 0
+    assert f"would run: {MANAGER[method]} {' '.join(STOP[method])}" in out
+    assert "decides" in out
+    assert world.bin.calls(MANAGER[method]) == [] and world.bin.calls("rc-update") == []
