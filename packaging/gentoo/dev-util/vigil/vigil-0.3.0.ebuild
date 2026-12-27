@@ -28,9 +28,15 @@ RDEPEND="
 	dev-python/pyjwt[${PYTHON_USEDEP}]
 	dev-python/cryptography[${PYTHON_USEDEP}]
 "
-# The tests need nothing beyond pytest (added by distutils_enable_tests) and
-# httpx, which is already a run-time dependency, so there is no test? BDEPEND.
-# They use no pytest plugins.
+# The tests run git and shellcheck, and fail without them. pytest and the
+# run-time dependencies, httpx among them, come from distutils_enable_tests.
+BDEPEND="
+	test? (
+		dev-vcs/git
+		|| ( dev-util/shellcheck-bin dev-util/shellcheck )
+	)
+"
+# The tests use no pytest plugins.
 EPYTEST_PLUGINS=()
 distutils_enable_tests pytest
 
