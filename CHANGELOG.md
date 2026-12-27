@@ -8,6 +8,7 @@ All notable changes to this project are recorded here, in the style of
 
 ### Added
 - A Gentoo ebuild for the release, `dev-util/vigil-0.3.0` (`~amd64`), beside the live one.
+- `vigil doctor` checks each of vigil's own databases for damage, `vigil doctor --repair` backs up a damaged one and builds its indexes again, and the service's log says that a store is damaged in place of `DatabaseError` (#175).
 
 ### Fixed
 - Two tests of what is sent to a hub no longer fail now and then on a busy machine: they looked for the touches of a call a moment before they were stored.

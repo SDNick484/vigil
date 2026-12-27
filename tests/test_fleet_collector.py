@@ -20,6 +20,7 @@ import pytest
 from tests.conftest import (
     FIXTURE_PROJECT_DIR,
     T0,
+    break_index,
     freeze_tree,
     install_fixture_transcripts,
     state_event,
@@ -1376,6 +1377,54 @@ def test_a_live_source_that_cannot_be_stored_does_not_stop_the_others(
         keys = [row["key"] for row in conn.execute("SELECT key FROM sources ORDER BY key")]
     assert [key.rpartition("/")[2] for key in keys] == [main.name, "agent-open1.jsonl"]
     assert "a live pass failed: OperationalError" in caplog.text
+
+
+def test_a_damaged_store_is_named_once_and_the_others_are_collected(
+    stepped: Stepped, claude_home: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    main = install_one_transcript(claude_home, lines=2)
+    broken, other = install_agents(main, 2, finished=False)
+    write_registry(claude_home, SESSION)
+    stepped.until(1)
+    assert stepped.count("tool.started") == 3 and caplog.records == []
+    stepped.passes.close()
+    with closing(open_store(stepped.db)) as conn:
+        query = "SELECT key FROM sources WHERE key LIKE '%' || ?"
+        key = conn.execute(query, (broken.name,)).fetchone()["key"]
+    break_index(stepped.db, "sources", key)
+    for path in (main, broken, other):
+        append_tool_call(path, f"{path.stem}-more", "Read")
+    stepped.until(50)
+    assert [record.getMessage() for record in caplog.records] == [
+        "fleet: a live pass failed: a store is damaged, run `vigil doctor` to see which one and "
+        "what to do"
+    ]
+    assert stepped.count("tool.started") == 5
+
+
+def test_failure_log_names_damage_whatever_the_code_and_nothing_else(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    now = 0.0
+    failures = collector.FailureLog(clock=lambda: now)
+    for code in (
+        sqlite3.SQLITE_CORRUPT,
+        sqlite3.SQLITE_CORRUPT_INDEX,
+        sqlite3.SQLITE_NOTADB,
+        sqlite3.SQLITE_BUSY,
+    ):
+        error = sqlite3.DatabaseError("placeholder")
+        error.sqlite_errorcode = code
+        failures.report("a live pass failed", error)
+    now = collector.LOG_EVERY
+    error.sqlite_errorcode = sqlite3.SQLITE_CORRUPT
+    failures.report("a live pass failed", error)
+    line = f"fleet: a live pass failed: {collector.DAMAGED}"
+    assert [record.getMessage() for record in caplog.records] == [
+        line,
+        "fleet: a live pass failed: DatabaseError",
+        f"{line} (and 2 more times since the last such line)",
+    ]
 
 
 # What `run` does when a pass fails or is cancelled.
