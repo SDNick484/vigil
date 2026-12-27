@@ -1,8 +1,14 @@
-"""`vigil doctor [--json]`: check that vigil can work here and say how to fix what cannot.
+"""`vigil doctor [--json | --repair [--yes]]`: check that vigil can work here and say how to fix
+what cannot.
 
 Read-only: it looks at files, parses the recently changed transcripts for what the adapter does
-not understand, runs `claude --version` and `--help`, and asks 127.0.0.1 for `/api/v1/health`.
-It changes nothing. Exit status 0 when no check is a problem, else 1.
+not understand, runs `claude --version` and `--help`, asks 127.0.0.1 for `/api/v1/health`, and has
+SQLite check vigil's own databases. It changes nothing. Exit status 0 when no check is a problem,
+else 1.
+
+Only `--repair` writes: for each of vigil's databases that is damaged, a backup beside it and its
+indexes built again (`vigil.index.health.repair`), after asking, and only while no vigil answers.
+It is no control action of the audit log, which is in a file that may be the damaged one.
 """
 
 import argparse
@@ -11,6 +17,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import sqlite3
 import sys
 import time
@@ -29,6 +36,7 @@ from vigil.harness import CLAUDE_CODE, Harness
 from vigil.harness.adapters import claude_code, others
 from vigil.harness.claude import cli as claude_cli
 from vigil.harness.here import is_here
+from vigil.index import health as stores
 from vigil.index.db import to_db
 from vigil.mounts import library_polls, watch_mode
 from vigil.paths import config_home
@@ -433,6 +441,33 @@ def _startup(config_dir: Path) -> list[Check]:
     return checks
 
 
+def _stores() -> list[Check]:
+    """Each of vigil's databases that is there: whether it is damaged."""
+    return [_store(path) for path in stores.databases() if path.is_file()]
+
+
+def _store(path: Path) -> Check:
+    name = f"store_{path.stem}"
+    try:
+        found = stores.check(path)
+    except stores.CannotCheck as error:
+        return Check(
+            name,
+            "problem",
+            f"{path} could not be checked for damage ({error})",
+            "See that you may read it and write to its folder, and that the disk it is on works.",
+        )
+    if not found:
+        return Check(name, "ok", f"{path} is not damaged")
+    return Check(
+        name,
+        "problem",
+        f"{path} is damaged: {found[0]}",
+        "Stop vigil, then run `vigil doctor --repair`, which makes a backup and builds the file's "
+        "indexes again.",
+    )
+
+
 _FLEET_MAX_MB = 250
 """The size of `fleet.db` from which it is reported."""
 _UNSENT_MAX = timedelta(days=14)
@@ -483,9 +518,11 @@ def _fleet(config: Config, now: datetime) -> list[Check]:
         details.append(lambda conn: _fleet_unsent(conn, now))
     if details:
         try:
-            with closing(_read_only(path)) as conn:
+            with closing(stores.read_only(path)) as conn:
                 checks += [detail(conn) for detail in details]
         except sqlite3.Error as error:
+            if stores.is_damage(error):
+                return checks  # `_store` says so
             checks.append(
                 Check(
                     "fleet_events",
@@ -495,14 +532,6 @@ def _fleet(config: Config, now: datetime) -> list[Check]:
                 )
             )
     return checks
-
-
-def _read_only(path: Path) -> sqlite3.Connection:
-    """A connection that writes nothing. While nobody has the file open there is no log beside it,
-    and SQLite would leave one, owned by whoever runs this, unless told that nothing changes."""
-    in_use = path.with_name(path.name + "-wal").exists()
-    how = "mode=ro" if in_use else "immutable=1"
-    return sqlite3.connect(f"{path.as_uri()}?{how}", uri=True, timeout=10)
 
 
 def _fleet_size(path: Path) -> Check:
@@ -577,6 +606,7 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
             checks += [_other_drift(other) for other in others(config) if is_here(other)]
     checks += _watcher(settings, env) if config is not None else []
     checks.append(_index())
+    checks += _stores()
     checks.append(config_check)
     checks += _display_and_terminal(settings, env, note)
     checks.append(_port(settings.port) if config is not None else _not_checked("port"))
@@ -595,6 +625,110 @@ def render(checks: list[Check]) -> str:
     return "\n".join(lines)
 
 
+def _say(text: str) -> None:
+    print(text, flush=True)
+
+
+def _error(text: str) -> None:
+    print(f"vigil: {text}", file=sys.stderr)
+
+
+def _ask(question: str) -> bool:
+    """Ask a yes/no question (default no). No input to read an answer from counts as no."""
+    try:
+        answer = input(f"{question} [y/N] ")
+    except EOFError:
+        print()
+        return False
+    return answer.strip().lower() in ("y", "yes")
+
+
+def _may_be_running(config: Config | None) -> str | None:
+    """Why a repair must wait: a vigil runs, or nothing here can tell that none does."""
+    if config is None:
+        return (
+            "the config does not load, so the port to look for a running vigil on is not known; "
+            "fix it first (`vigil doctor` says what is wrong with it)"
+        )
+    state = setup.probe_health(config.port).state
+    if state == "vigil":
+        return f"vigil is running (port {config.port}); stop it first, then run this again"
+    if state != "free" or not _is_free(config.server.bind, config.port):
+        return (
+            f"something answers on port {config.port} that may be a vigil; stop it first, then "
+            "run this again"
+        )
+    return None
+
+
+def _is_free(address: str, port: int) -> bool:
+    """Whether nothing listens on `port` of `address`, which `setup.probe_health` asks only at
+    127.0.0.1. An address that is not this machine's now cannot be told."""
+    if address == "127.0.0.1":
+        return True
+    with socket.socket(socket.AF_INET6 if ":" in address else socket.AF_INET) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind((address, port))
+        except OSError:
+            return False
+    return True
+
+
+def repair(*, yes: bool) -> int:
+    """`vigil doctor --repair`: 0 when every database is sound at the end, else 1."""
+    damaged: list[Path] = []
+    unknown = False
+    for path in stores.databases():
+        if not path.is_file():
+            continue
+        try:
+            found = stores.check(path)
+        except stores.CannotCheck as error:
+            _error(f"{path} could not be checked, and is left as it is ({error})")
+            unknown = True
+            continue
+        if found:
+            damaged.append(path)
+            _say(f"{path} is damaged:")
+            for line in found:
+                _say(f"  {line}")
+    if not damaged:
+        _say("No database that could be checked is damaged." if unknown else "Nothing to repair.")
+        return 1 if unknown else 0
+    config, _ = _config()
+    if reason := _may_be_running(config):
+        _error(f"nothing was changed: {reason}")
+        return 1
+    _say("For each damaged file, vigil will copy it to a new file beside it, have SQLite build its")
+    _say("indexes again (REINDEX), and check it. No row is deleted, and nothing else is tried.")
+    if not yes and not _ask("Go ahead?"):
+        _say("Nothing was changed.")
+        return 1
+    results = [_repair_one(path, config) for path in damaged]
+    return 0 if all(results) and not unknown else 1
+
+
+def _repair_one(path: Path, config: Config | None) -> bool:
+    if reason := _may_be_running(config):  # one may have started since
+        _error(f"{path} was not changed: {reason}")
+        return False
+    try:
+        done = stores.repair(path)
+    except stores.Refused as error:
+        _error(f"{path} was not changed: {error}")
+        return False
+    if done.left:
+        _error(f"{path} is still damaged: {done.left[0]}")
+        _say(f"  backup: {done.backup}")
+        _say("  Building its indexes again did not help, and vigil tries nothing else.")
+        return False
+    _say(f"{path} is repaired.")
+    _say(f"  backup: {done.backup}")
+    _say("  vigil never deletes the backup: delete it yourself once all is well.")
+    return True
+
+
 class DoctorCommand:
     name = "doctor"
     help = "Check that vigil can work on this machine and say how to fix what cannot."
@@ -603,9 +737,21 @@ class DoctorCommand:
     one of the things it reports."""
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
-        parser.add_argument("--json", action="store_true", help="print the results as JSON")
+        how = parser.add_mutually_exclusive_group()
+        how.add_argument("--json", action="store_true", help="print the results as JSON")
+        how.add_argument(
+            "--repair",
+            action="store_true",
+            help="back up each damaged database of vigil's and build its indexes again; "
+            "vigil must be stopped",
+        )
+        parser.add_argument(
+            "--yes", action="store_true", help="with --repair, do not ask before going ahead"
+        )
 
     def run(self, args: argparse.Namespace, config: Config) -> int:
+        if args.repair:
+            return repair(yes=args.yes)
         checks = run_checks(os.environ)
         ok = all(check.status != "problem" for check in checks)
         if args.json:

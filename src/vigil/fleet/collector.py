@@ -5,7 +5,8 @@ it shows. A sweep reads every source whose size or modification time changed. `r
 by polling, because file watching is silent when the Claude home is on a Windows drive under WSL2.
 
 Files are only ever opened for reading. Nothing logged here holds more than a source's key and the
-type of an exception: an exception's own text can hold a path or a transcript line."""
+type of an exception, or that a store is damaged: an exception's own text can hold a path or a
+transcript line."""
 
 import asyncio
 import contextlib
@@ -41,6 +42,7 @@ from vigil.fleet.store import (
 )
 from vigil.fleet.threads import in_thread
 from vigil.harness import Harness, LiveRun, Source, Touch
+from vigil.index.health import is_damage
 
 log = logging.getLogger(__name__)
 
@@ -74,6 +76,8 @@ LOG_EVERY = 60.0
 """The least time (s) between two log lines about the same failure."""
 LOG_FORGET = 10 * LOG_EVERY
 """Seconds after which a failure that has not come back is forgotten, with its count."""
+DAMAGED = "a store is damaged, run `vigil doctor` to see which one and what to do"
+"""What is logged in place of the exception's type when SQLite says that a file is damaged."""
 SLICE_SECONDS = 0.1
 """How long one slice of a sweep may hold up a live pass; the read it is in is finished."""
 READ_LIMIT = 4 * 2**20
@@ -84,8 +88,8 @@ reads on; the modification time then holds the `read_mark` of what was read."""
 
 
 class FailureLog:
-    """Logs failures by name and exception type only, and the same one at most once in
-    `LOG_EVERY` seconds: a pass that keeps failing does so twice a second."""
+    """Logs failures by name and exception type only (or `DAMAGED`), and the same one at most once
+    in `LOG_EVERY` seconds: a pass that keeps failing does so twice a second."""
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -95,7 +99,7 @@ class FailureLog:
 
     def report(self, what: str, error: Exception) -> None:
         """Log that `what` happened because of `error`, unless it was logged a moment ago."""
-        key = (what, type(error).__name__)
+        key = (what, DAMAGED if is_damage(error) else type(error).__name__)
         now = self._clock()
         last = self._seen.get(key)
         if last is not None and now - last[0] < LOG_EVERY:

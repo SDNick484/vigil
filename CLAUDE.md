@@ -49,6 +49,7 @@ CI runs exactly this; run it before every commit:
 - Every control action (Resume, Restart with Remote Control, Start, Review, Apply, and Always use; on the web and from the command line) writes a row to the hash-chained audit log (`vigil.fleet.audit`, table `audit` in `fleet.db`) before it has any effect, and is refused when the row cannot be written. A row holds ids, a project's name, and the actor (a token's name, `loopback`, `login`, `cli`, or the Access identity): never a credential, and nothing about a prompt, not its hash or its length. A hub writes no row of its own.
 - An `observe` credential may only GET and HEAD, by one rule in `vigil.web.security.authorize` that does not look at the path, and has no ingest route.
 - The live page (`GET /live`) is served under the strict content security policy `vigil.web.fleet.LIVE_CSP`, with no inline script or style.
+- `vigil doctor` only reads. `vigil doctor --repair` (`vigil.index.health.repair`) may write only in vigil's own data folder, and only to a database of `vigil.paths` that `PRAGMA integrity_check` finds damaged: a backup beside it, never over a file that exists, and then its indexes (`REINDEX`), kept only when the check then finds nothing. It does so only after the author confirms (or `--yes`), and only while no vigil answers on the configured port and no other program has the file open. It deletes no row, moves or recreates no file, never opens a database of another harness, and is not a control action of the audit log.
 
 ## Append points
 

@@ -9,13 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from tests.conftest import HANDMADE_PROJECT_DIR, T0, VigilEnv, make_event
+from tests.conftest import HANDMADE_PROJECT_DIR, T0, VigilEnv, break_index, make_event
 from vigil import cli, mounts, setup
 from vigil.commands import doctor
 from vigil.config import load_config
 from vigil.fleet.events import Event
 from vigil.fleet.outbox import HUB
-from vigil.fleet.store import append, epoch, open_store, set_cursor
+from vigil.fleet.store import append, epoch, open_store, set_cursor, set_source
 from vigil.paths import fleet_path
 from vigil.setup import Health
 
@@ -540,3 +540,38 @@ def test_a_map_without_touches_is_a_warning(healthy: Doctor, fleet: str) -> None
     healthy.config(hub_maps(repo, fleet=fleet))
     check = healthy.checks()["hub_maps"]
     assert check.status == "warning" and "[fleet]" in (check.fix or "")
+
+
+# vigil's own databases (more in tests/test_store_health.py).
+
+
+def test_each_database_that_is_there_is_checked(healthy: Doctor) -> None:
+    assert not [name for name in healthy.checks() if name.startswith("store")]
+    fleet_store(make_event())
+    check = healthy.checks()["store_fleet"]
+    assert check.status == "ok" and str(fleet_path()) in check.message
+    with contextlib.closing(open_store(fleet_path())) as conn:
+        set_source(conn, "placeholder", 1, 1, 1)
+    break_index(fleet_path(), "sources", "placeholder")
+    before = fleet_path().read_bytes()
+    checks = healthy.checks()
+    assert checks["store_fleet"].status == "problem"
+    assert fleet_path().read_bytes() == before
+    code, out = healthy.run()
+    assert code == 1 and "vigil doctor --repair" in out
+
+
+def test_a_store_that_is_no_database_is_told_once(healthy: Doctor) -> None:
+    with_hub(healthy)
+    fleet_path().parent.mkdir(parents=True)
+    fleet_path().write_bytes(b"placeholder" * 1000)
+    checks = healthy.checks()
+    assert checks["store_fleet"].status == "problem" and "fleet_events" not in checks
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root can read any file")
+def test_a_store_that_cannot_be_read_is_a_problem_but_not_damage(healthy: Doctor) -> None:
+    fleet_store(make_event())
+    fleet_path().chmod(0)
+    check = healthy.checks()["store_fleet"]
+    assert check.status == "problem" and "could not be checked" in check.message

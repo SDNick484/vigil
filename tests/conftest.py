@@ -1,5 +1,6 @@
 """Shared fixtures. Append new fixtures at the end of this file."""
 
+import contextlib
 import json
 import stat
 import sys
@@ -787,3 +788,41 @@ def agy(tmp_path: Path) -> Iterator[AgyHome]:
     home = AgyHome(tmp_path / "antigravity-cli")
     yield home
     home.check()
+
+
+def break_index(path: Path, table: str, key: str) -> None:
+    """Damage the database at `path` for real, as a crash on a full disk once did: the row of
+    `table` whose `key` is `key` gets another rowid, and the entry of the table's primary-key index
+    still points at the old one, where no row is."""
+    index = f"sqlite_autoindex_{table}_1"
+
+    def edit_schema(*statements: tuple[str, tuple[object, ...]]) -> None:
+        with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+            conn.execute("PRAGMA writable_schema = ON")
+            for sql, values in statements:
+                conn.execute(sql, values)
+            version = conn.execute("PRAGMA schema_version").fetchone()[0]
+            conn.execute(f"PRAGMA schema_version = {version + 1}")
+
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        query = "SELECT type, name, tbl_name, rootpage, sql FROM sqlite_schema WHERE name = ?"
+        entry = conn.execute(query, (index,)).fetchone()
+        sql = conn.execute(query, (table,)).fetchone()[-1]
+    # SQLite forgets the index, so that it does not follow the row, and is then told of it again.
+    set_sql = "UPDATE sqlite_schema SET sql = ? WHERE type = 'table' AND name = ?"
+    plain = sql.replace("PRIMARY KEY", "")
+    edit_schema(("DELETE FROM sqlite_schema WHERE name = ?", (index,)), (set_sql, (plain, table)))
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        moved = conn.execute(
+            f"UPDATE {table} SET rowid = (SELECT max(rowid) + 2 FROM {table}) WHERE key = ?",
+            (key,),
+        )
+        assert moved.rowcount == 1
+    edit_schema(
+        (set_sql, (sql, table)),
+        (
+            "INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql) "
+            "VALUES (?, ?, ?, ?, ?)",
+            entry,
+        ),
+    )

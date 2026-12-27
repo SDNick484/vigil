@@ -262,12 +262,13 @@ Your Claude Code sessions in `~/.claude` are untouched: vigil never writes there
 
 ## Troubleshooting
 
-Start with `vigil doctor`. It checks, without changing anything, your Python version, where
+Start with `vigil doctor`. It checks, without changing anything (only `--repair` does), your Python version, where
 `vigil` and `claude` are and whether their folders are on `PATH`, that vigil can read the Claude
 home and write its index, how the service notices changed transcripts, that the config loads, whether a display and a terminal for Resume are
 available, whether the port is free or already answered by vigil, and whether an autostart entry
 or user service is installed and points at a file that exists. With a fleet store, it also checks
-[its size](#what-is-kept-and-for-how-long) and what waits to be sent. It prints one line per check
+[its size](#what-is-kept-and-for-how-long) and what waits to be sent. It has SQLite check each of
+vigil's own databases for damage, which takes about a second for 100 MB. It prints one line per check
 (`ok`, `warning` or `PROBLEM`), says how to fix each problem, and exits 1 if there is one;
 `vigil doctor --json` prints the same as data. The list below covers the same ground by hand.
 
@@ -281,6 +282,15 @@ or user service is installed and points at a file that exists. With a fleet stor
   terminal yourself, set `resume.terminal_command` (see [Configuration](#configuration)).
 - **`address already in use` from `vigil serve`.** vigil (or something else) is already using port
   7787. Run `pkill -f "vigil serve"` to stop vigil, or set `port` in the config file.
+- **The log says `a store is damaged`, or `vigil doctor` says that a database is.** A crash or a full
+  disk can leave an index that no longer matches its table. Stop vigil, then run
+  `vigil doctor --repair`. It asks first (`--yes` skips the question), copies each damaged file to
+  a new one beside it, named after the file and the time (`fleet.db.20260102T030405Z.bak`, and
+  `...bak-wal` if a crash left a log), has SQLite build the indexes again, and checks the file once
+  more. It changes nothing while a vigil answers on the configured port, while another program has
+  the file open, or when it cannot make the backup. It deletes no row. When that does not help, it
+  says so, exits 1, and leaves the file as it was. vigil never deletes a backup, which holds all
+  that the file held, file names in `touches.db` and `maps.db` included: delete it once all is well.
 - **A session is listed under the wrong name after an upgrade.** Names are worked out when a
   transcript is read, and old entries keep the name they were given. To rebuild the index, stop
   vigil, run `rm ~/.local/share/vigil/index.db` and then `vigil scan`. This also clears labels,
