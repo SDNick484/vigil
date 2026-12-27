@@ -18,7 +18,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -35,6 +35,9 @@ it or (without asking) replaces it."""
 
 HEALTH_WAIT = 10.0
 """Seconds to wait for vigil to answer after starting it."""
+
+STOP_WAIT = 5.0
+"""Seconds to wait for a stopped vigil to let go of its port."""
 
 _STEP_TIMEOUT = 30.0
 _TEMPLATES: dict[Method, tuple[str, str]] = {
@@ -374,7 +377,7 @@ def start_steps(
         return [Step("start vigil", ("setsid", "-f", str(vigil_bin), "serve"), detached=True)]
     if method == "systemd":
         user = ("systemctl", "--user")
-        steps = [Step("reload the user units", (*user, "daemon-reload"))]
+        steps = [reload_units_step()]
         if enable_only:
             return [*steps, Step("enable the service", (*user, "enable", "vigil.service"))]
         steps.append(
@@ -389,6 +392,11 @@ def start_steps(
         steps.append(Step(f"{action} the service", ("rc-service", "--user", "vigil", action)))
     steps.append(Step("start it at login", ("rc-update", "--user", "add", "vigil", "default")))
     return steps
+
+
+def reload_units_step() -> Step:
+    """Make systemd read the user unit files again."""
+    return Step("reload the user units", ("systemctl", "--user", "daemon-reload"))
 
 
 def stop_steps(method: Method, *, running: bool) -> list[Step]:
@@ -457,6 +465,76 @@ def run_step(step: Step) -> str | None:
         return None
     detail = (result.stderr or result.stdout).strip()
     return detail or f"exited with status {result.returncode}"
+
+
+# Whose vigil answers -----------------------------------------------------------------------
+#
+# A vigil on the port does not say that the service runs it: it may have been started by hand. A
+# service started beside one cannot bind the port, exits, and is started again for as long as
+# nobody looks. So before `setup` or `upgrade` start a service while a vigil answers, the service
+# is stopped through its manager, and only a port that falls silent shows the vigil was its own.
+# Nothing here stops a process by name or by pid.
+
+
+def service_stop_step(method: Method) -> Step:
+    """Stop the service `method` installed (systemd or OpenRC), leaving it registered. It may
+    fail, as for a service that is not running: whether vigil still answers is what decides."""
+    argv = (
+        ("systemctl", "--user", "stop", "vigil.service")
+        if method == "systemd"
+        else ("rc-service", "--user", "vigil", "stop")
+    )
+    return Step("stop the service", argv, required=False)
+
+
+def deciding_note(port: int) -> str:
+    """What a dry run says after the stop step."""
+    return (
+        f"  (this decides: if a vigil still answers on port {port} after it, the service did not "
+        "start that one, so nothing that starts the service is run and the exit status is 1)"
+    )
+
+
+def stop_service(method: Method, port: int, say: Callable[[str], None]) -> str | None:
+    """Stop the service to learn whether it runs the vigil on `port`. None when no vigil answers
+    any more: start the service. Else what to tell the user; then start and enable nothing."""
+    step = service_stop_step(method)
+    say(f"  {step.what}: {' '.join(step.argv)}")
+    failure = run_step(step)
+    if failure is not None:
+        say(f"    (note: {failure})")
+    if wait_until_stopped(port):
+        return None
+    name = "systemd" if method == "systemd" else "OpenRC"
+    start = (
+        "systemctl --user start vigil.service"
+        if method == "systemd"
+        else "rc-service --user vigil start"
+    )
+    unsure = (
+        " The stop itself failed (see the note above), so it may be the service's own after all."
+        if failure is not None
+        else ""
+    )
+    return (
+        f"a vigil that the {name} service did not start is running on port {port}, so the "
+        f"service was not started.{unsure}\n"
+        "It keeps what it was started with until it is stopped. Stop it (with the first command, "
+        "or Ctrl-C where it runs), then start the service:\n"
+        "  pkill -f -- '/vigil serve( |$)'\n"
+        f"  {start}"
+    )
+
+
+def wait_until_stopped(port: int) -> bool:
+    """Poll until no vigil answers on `port`; False when one still does after `STOP_WAIT`
+    seconds."""
+    deadline = time.monotonic() + STOP_WAIT
+    while probe_health(port).state == "vigil":
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.25)
+    return True
 
 
 # Health ------------------------------------------------------------------------------------

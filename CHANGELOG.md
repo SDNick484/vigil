@@ -12,6 +12,7 @@ All notable changes to this project are recorded here, in the style of
 ### Fixed
 - Two tests of what is sent to a hub no longer fail now and then on a busy machine: they looked for the touches of a call a moment before they were stored.
 - `vigil serve` binds its port before it starts anything: on a taken port it says who holds it and exits with status 3, without opening a database beside the running service.
+- `vigil upgrade` and `vigil setup` no longer start the systemd or OpenRC service beside a vigil that it did not start, such as one run by hand: they say how to stop that one and start the service, and exit with status 1.
 
 ## [0.3.0] - 2026-12-25
 

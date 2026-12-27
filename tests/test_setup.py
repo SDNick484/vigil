@@ -527,14 +527,18 @@ def test_yes_replaces_a_file_setup_wrote_earlier_and_restarts(
     path = world.path_of("systemd")
     path.parent.mkdir(parents=True)
     path.write_text(setup.render("systemd", Path("/old/vigil"), None, world.home))
-    world.health([UP])  # it is running, from the old file
+    world.health([UP, FREE, UP])  # the service runs it, from the old file
     asked = world.answers()
     code, out, _ = world.run(capsys, "--method", "systemd", "--yes")
     assert code == 0
     assert asked == []
     assert "-ExecStart=/old/vigil serve" in out
     assert f"ExecStart={world.vigil} serve" in path.read_text()
-    assert world.calls("systemctl")[-1] == ["--user", "restart", "vigil.service"]
+    assert world.calls("systemctl") == [
+        ["--user", "stop", "vigil.service"],
+        ["--user", "daemon-reload"],
+        ["--user", "enable", "--now", "vigil.service"],
+    ]
 
 
 def test_an_up_to_date_file_is_left_as_it_is(
@@ -602,6 +606,91 @@ def test_a_vigil_off_path_gets_the_line_to_add_and_no_shell_file_is_touched(
     assert not list(world.home.glob(".*rc")) and not list(world.home.glob(".profile"))
 
 
+# A vigil that the service did not start ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("method", "manager", "stop", "start"),
+    [
+        ("openrc", "rc-service", ["--user", "vigil", "stop"], "rc-service --user vigil start"),
+        (
+            "systemd",
+            "systemctl",
+            ["--user", "stop", "vigil.service"],
+            "systemctl --user start vigil.service",
+        ),
+    ],
+)
+def test_a_hand_started_vigil_gets_no_service_beside_it(
+    world: World,
+    capsys: pytest.CaptureFixture[str],
+    method: Method,
+    manager: str,
+    stop: list[str],
+    start: str,
+) -> None:
+    for name in ("systemctl", "rc-service", "rc-update"):
+        world.bin.install(name)
+    world.monkeypatch.setattr(setup, "STOP_WAIT", 0.0)
+    world.health([UP])
+    code, out, err = world.run(capsys, "--method", method, "--yes")
+    assert code == 1
+    reload = [["--user", "daemon-reload"]] if method == "systemd" else []
+    assert world.calls(manager) == [stop, *reload]
+    assert world.calls("rc-update") == []
+    assert world.path_of(method).is_file()
+    assert "did not start" in err and "port 7787" in err
+    assert err.index("pkill -f -- '/vigil serve( |$)'") < err.index(start)
+    assert "`vigil setup` again" in err
+    assert "is running:" not in out
+
+
+@pytest.mark.parametrize("method", ["openrc", "systemd"])
+def test_the_services_own_vigil_is_stopped_then_started_by_setup(
+    world: World, capsys: pytest.CaptureFixture[str], method: Method
+) -> None:
+    for name in ("systemctl", "rc-service", "rc-update"):
+        world.bin.install(name)
+    world.health([UP, FREE, UP])
+    code, out, err = world.run(capsys, "--method", method, "--yes")
+    assert (code, err) == (0, "")
+    if method == "openrc":
+        assert world.calls("rc-service") == [
+            ["--user", "vigil", "stop"],
+            ["--user", "vigil", "start"],
+        ]
+        assert world.calls("rc-update") == [["--user", "add", "vigil", "default"]]
+    else:
+        assert world.calls("systemctl")[0] == ["--user", "stop", "vigil.service"]
+        assert world.calls("systemctl")[-1] == ["--user", "enable", "--now", "vigil.service"]
+    assert "vigil 0.1.0 is running" in out
+
+
+def test_no_start_leaves_a_running_vigil_alone(
+    world: World, capsys: pytest.CaptureFixture[str]
+) -> None:
+    for name in ("rc-service", "rc-update"):
+        world.bin.install(name)
+    world.health([UP])
+    assert world.run(capsys, "--method", "openrc", "--yes", "--no-start")[0] == 0
+    assert world.calls("rc-service") == []
+
+
+@pytest.mark.parametrize("method", ["openrc", "systemd"])
+def test_dry_run_beside_a_running_vigil_names_the_step_that_decides(
+    world: World, capsys: pytest.CaptureFixture[str], method: Method
+) -> None:
+    for name in ("systemctl", "rc-service", "rc-update"):
+        world.bin.install(name)
+    world.health([UP])
+    code, out, _ = world.run(capsys, "--method", method, "--dry-run")
+    assert code == 0
+    assert "would run: " in out and " stop" in out and "decides" in out
+    for name in ("systemctl", "rc-service", "rc-update"):
+        assert world.calls(name) == []
+    assert world.written() == []
+
+
 # Safety ------------------------------------------------------------------------------------
 
 
@@ -644,8 +733,8 @@ def test_remove_removes_only_what_setup_wrote(
 ) -> None:
     for name in ("systemctl", "rc-service", "rc-update", "pkill"):
         world.bin.install(name)
-    world.health([UP])
     assert world.run(capsys, "--method", "systemd", "--yes")[0] == 0
+    world.health([UP])
     systemd = world.path_of("systemd")
     # A hand-made autostart entry (from contrib/) and OpenRC script, which setup did not write.
     autostart, openrc = world.path_of("autostart"), world.path_of("openrc")
@@ -675,9 +764,9 @@ def test_remove_stops_and_removes_openrc_and_autostart(
 ) -> None:
     for name in ("rc-service", "rc-update", "pkill", "setsid"):
         world.bin.install(name)
-    world.health([UP])
     assert world.run(capsys, "--method", "openrc", "--yes")[0] == 0
     assert world.run(capsys, "--method", "autostart", "--yes")[0] == 0
+    world.health([UP])
     code, _, _ = world.run(capsys, "--remove", "--yes")
     assert code == 0
     assert not world.path_of("openrc").exists() and not world.path_of("autostart").exists()
@@ -692,6 +781,7 @@ def test_remove_with_a_method_leaves_the_others(
     world.bin.install("setsid")
     world.bin.install("systemctl")
     assert world.run(capsys, "--method", "autostart", "--yes")[0] == 0
+    world.health([FREE, UP])  # nothing answers when the unit is installed
     assert world.run(capsys, "--method", "systemd", "--yes")[0] == 0
     assert world.run(capsys, "--remove", "--method", "systemd", "--yes")[0] == 0
     assert world.path_of("autostart").is_file()

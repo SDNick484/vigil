@@ -103,6 +103,8 @@ once vigil answers, usually <http://127.0.0.1:7787/>.
 - `vigil setup --dry-run` only prints what it would do. `--yes` skips the question.
   `--method autostart|systemd|openrc` picks the method yourself. `--no-start` installs without
   starting vigil now.
+- For the services, setup never starts one beside a vigil that the service did not start (see
+  [Upgrade](#upgrade)).
 - If a different file is already there, setup shows the difference and asks before replacing it,
   even with `--yes`. The one exception is a file setup wrote itself (it carries a line saying so),
   which `--yes` replaces after showing the difference.
@@ -221,6 +223,12 @@ installed a service or autostart entry for it. It prints the version before and 
 
 `vigil upgrade --dry-run` shows what it would run and changes nothing; `--no-restart` upgrades
 without restarting. If vigil is not running as a service, there is nothing for it to restart.
+
+With a systemd or OpenRC service and a vigil answering on the port, `vigil upgrade` stops the
+service first and starts it only if the port then falls silent. A vigil that still answers was not
+started by the service (for example a `vigil serve` you ran by hand), so nothing is started beside
+it: the new version is installed, the exit status is 1, and the two commands to run are printed, one
+to stop that vigil and one to start the service. `vigil setup` follows the same rule.
 
 To do it by hand, fetch the latest version the same way you installed it, then restart vigil.
 

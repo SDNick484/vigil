@@ -5,8 +5,6 @@ import argparse
 import os
 import subprocess
 import sys
-import time
-from itertools import chain
 from pathlib import Path
 
 from vigil import __version__, setup, upgrade
@@ -21,8 +19,6 @@ _KINDS = {
     "venv": "installed in a virtual environment",
     "system": "installed by a package manager",
 }
-_STOP_WAIT = 5.0
-"""Seconds to wait for a stopped vigil to let go of its port before starting it again."""
 
 
 def _say(text: str = "") -> None:
@@ -69,16 +65,20 @@ def service_method() -> Method | None:
 def restart_steps(
     method: Method, vigil_bin: Path, *, running: bool
 ) -> tuple[list[Step], list[Step]]:
-    """The steps that restart vigil under `method`, as (stop, start). The service managers
-    restart (or start) the service in one go, so their stop part is empty; autostart has nothing
-    to restart with, so a running vigil is stopped, then started."""
+    """The steps that restart vigil under `method`, as (stop, start). Autostart has nothing to
+    restart with, so a running vigil is stopped, then started. The service managers restart (or
+    start) the service in one go when nothing answers; when a vigil does, the service is stopped
+    first, to learn whether it is the one running it (`setup.stop_service`)."""
     if method == "autostart":
         return (
             setup.stop_steps(method, running=running),
             setup.start_steps(method, vigil_bin, replaced=True, running=False, enable_only=False),
         )
-    steps = setup.start_steps(method, vigil_bin, replaced=True, running=running, enable_only=False)
-    return [], steps
+    stop = [setup.service_stop_step(method)] if running else []
+    start = setup.start_steps(
+        method, vigil_bin, replaced=not running, running=False, enable_only=False
+    )
+    return stop, start
 
 
 def _run_steps(steps: list[Step]) -> bool:
@@ -92,12 +92,6 @@ def _run_steps(steps: list[Step]) -> bool:
             return False
         _say(f"    (note: {failure})")
     return True
-
-
-def _wait_until_stopped(port: int) -> None:
-    deadline = time.monotonic() + _STOP_WAIT
-    while setup.probe_health(port).state == "vigil" and time.monotonic() < deadline:
-        time.sleep(0.25)
 
 
 class UpgradeCommand:
@@ -186,7 +180,12 @@ class UpgradeCommand:
         else:
             running = setup.probe_health(config.port).state == "vigil"
             vigil_bin = setup.vigil_executable() or Path("vigil")
-            for step in chain(*restart_steps(method, vigil_bin, running=running)):
+            stop, start = restart_steps(method, vigil_bin, running=running)
+            for step in stop:
+                _say(f"would run: {' '.join(step.argv)}")
+            if stop and method != "autostart":
+                _say(setup.deciding_note(config.port))
+            for step in start:
                 _say(f"would run: {' '.join(step.argv)}")
         _say()
         _say("Dry run: nothing was run and nothing was changed.")
@@ -210,10 +209,18 @@ class UpgradeCommand:
         except SetupError as error:
             print(f"vigil: {error}", file=sys.stderr)
             return 1
-        if stop:
+        if stop and method != "autostart":
+            refusal = setup.stop_service(method, config.port, _say)
+            if refusal is not None:
+                print(
+                    f"vigil: {refusal}\nThe new version is installed all the same.",
+                    file=sys.stderr,
+                )
+                return 1
+        elif stop:
             if not _run_steps(stop):
                 return 1
-            _wait_until_stopped(config.port)
+            setup.wait_until_stopped(config.port)
         if not _run_steps(start):
             return 1
         url = f"http://127.0.0.1:{config.port}/"
