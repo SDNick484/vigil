@@ -703,11 +703,20 @@ def pusher_answering(
 
 
 # The live page (fleet walking skeleton, Task 8).
+import socket  # noqa: E402
+
 import uvicorn  # noqa: E402
 
 
 @pytest.fixture
-def served(monkeypatch: pytest.MonkeyPatch) -> list[uvicorn.Server]:
+def unbound(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`vigil serve` gets a socket that is bound to nothing: a test of what it hands the server
+    takes no port, so a vigil that runs on this machine does not matter."""
+    monkeypatch.setattr("vigil.commands.serve.listen", lambda host, port: socket.socket())
+
+
+@pytest.fixture
+def served(monkeypatch: pytest.MonkeyPatch, unbound: None) -> list[uvicorn.Server]:
     """The servers `vigil serve` starts, none of which listens: each returns at once, as if it had
     been told to stop."""
     servers: list[uvicorn.Server] = []
