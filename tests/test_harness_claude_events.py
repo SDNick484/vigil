@@ -25,6 +25,7 @@ from vigil.harness.claude.events import (
     source_of,
     tool_kind,
 )
+from vigil.harness.records import asks
 
 GOLDEN = Path(__file__).parent / "fixtures" / "fleet" / "claude-code" / "2.1.312" / "events.json"
 SUBAGENT_SESSION = "7bf4d32d-3526-48a2-9532-46c8ec375e87"
@@ -395,6 +396,92 @@ def test_turns_and_compactions(tmp_path: Path) -> None:
     assert compacted.attrs == {}
     assert compacted.observed_at == datetime(2026, 11, 20, 10, 0, tzinfo=UTC)
     assert (compacted.source, compacted.harness) == ("transcript", "claude-code")
+
+
+SAYS = "Which of the two do you want?"
+
+
+def says(text: str, uuid: str = "a1", **fields: Any) -> dict[str, Any]:
+    message = {"id": uuid, "model": "m", "content": [{"type": "text", "text": text}]}
+    return record("assistant", uuid, message=message, **fields)
+
+
+def turn_end(uuid: str = "y1") -> dict[str, Any]:
+    return record("system", uuid, subtype="turn_duration", durationMs=1)
+
+
+def user_says(text: str, **fields: Any) -> dict[str, Any]:
+    return record("user", "u1", message={"content": text}, **fields)
+
+
+@pytest.mark.parametrize(
+    ("text", "question"),
+    [
+        (SAYS, True),
+        ("Both work.\n\n**Shall I go on?**\n", True),
+        ("All is done (or is it?)", True),
+        ("\u3069\u3061\u3089\uff1f", True),
+        ("Done. Was it hard? No.", False),
+        ("Which one?\n\n1. This\n2. That", False),  # missed, and known to be
+        ('The test is named "does it work?"', False),
+        ("Done.", False),
+        ("", False),
+    ],
+)
+def test_what_looks_like_a_question(text: str, question: bool) -> None:
+    assert asks(text) is question
+
+
+@pytest.mark.parametrize(
+    ("lines", "asking"),
+    [
+        ([says(SAYS)], True),
+        ([says("Done.")], False),
+        ([says(SAYS), says("Done.", "a2")], False),
+        ([record("assistant", "a1", message={"content": SAYS})], True),
+        # A turn that an error, a call, or the person had the last word in asks nothing.
+        ([says(SAYS), user_says("The first.")], False),
+        ([says(SAYS), assistant_record(uuid="a2", tool_use=("t1", "Read"))], False),
+        ([says(SAYS), tool_result_record(uuid="u1", call_id="t1")], False),
+        # These are no word of either.
+        ([says(SAYS), user_says("a reminder", isMeta=True)], True),
+        ([says(SAYS), says("Done.", "a2", isSidechain=True)], True),
+        ([says(SAYS), says("  ", "a2")], True),
+        ([], None),
+    ],
+)
+def test_whether_a_turn_ended_with_a_question(
+    tmp_path: Path, lines: list[dict[str, Any]], asking: bool | None
+) -> None:
+    (turn,) = parse(handmade_source(tmp_path, lines=[*lines, turn_end()]), "turn.finished")
+    assert turn.attrs.get("vigil.turn.asks") is asking
+
+
+@pytest.mark.parametrize("between", [0, 3000])
+def test_a_question_is_found_when_the_end_of_the_turn_is_read_later(
+    tmp_path: Path, between: int
+) -> None:
+    """The message was read in the pass before, and is held nowhere."""
+    fillers = [record("attachment", f"f{number}", text="x" * 100) for number in range(between)]
+    source = handmade_source(tmp_path, lines=[says("Done.", "a0"), says(SAYS), *fillers])
+    offset = parse_source(source, 0, machine="desk").offset
+    assert offset == source.path.stat().st_size
+    with source.path.open("a") as handle:
+        handle.write(json.dumps(turn_end()) + "\n")
+    later = parse_source(source, offset, machine="desk")
+    (turn,) = [event for event in later.events if event.name == "turn.finished"]
+    assert turn.attrs["vigil.turn.asks"] is True
+    # However it is read, the event is the same.
+    whole = parse_source(source, 0, machine="desk")
+    assert turn in whole.events
+
+
+def test_only_that_it_is_a_question_leaves_the_transcript(tmp_path: Path) -> None:
+    source = handmade_source(tmp_path, lines=[says(SAYS), turn_end()])
+    events = parse_source(source, 0, machine="desk").events
+    (turn,) = [event for event in events if event.name == "turn.finished"]
+    assert turn.attrs == {"vigil.duration_ms": 1, "vigil.turn.asks": True}
+    assert "Which" not in json.dumps([to_wire(event) for event in events])
 
 
 def test_a_record_without_a_time_or_uuid(tmp_path: Path) -> None:

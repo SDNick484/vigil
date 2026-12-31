@@ -47,6 +47,9 @@ class RunRow:
     state_source: str
     state_at: datetime
     """When `state` was observed; `started_at` while no state event has arrived."""
+    background: int = 0
+    """How much runs in the background of an idle run, by the same event: at least 1 when something
+    does."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -251,11 +254,12 @@ def _update_run(conn: sqlite3.Connection, event: Event) -> None:
                 conn.execute("UPDATE runs SET listed = 1 WHERE machine = ? AND run = ?", key)
             # `<=`: of two states at one time the last to arrive counts, as in `state_changes`.
             conn.execute(
-                "UPDATE runs SET state = ?, waiting_on = ?, state_source = ?, state_at = ? "
-                "WHERE machine = ? AND run = ? AND state_at <= ?",
+                "UPDATE runs SET state = ?, waiting_on = ?, background = ?, state_source = ?, "
+                "state_at = ? WHERE machine = ? AND run = ? AND state_at <= ?",
                 (
                     attrs.get("vigil.state", "unknown"),
                     attrs.get("vigil.waiting_on"),
+                    attrs.get("vigil.pending_background", 0),
                     event.source,
                     at,
                     *key,
@@ -597,4 +601,5 @@ def _run_row(row: sqlite3.Row) -> RunRow:
         waiting_on=row["waiting_on"],
         state_source=row["state_source"],
         state_at=_time(row["state_at"] or row["started_at"]),
+        background=row["background"],
     )

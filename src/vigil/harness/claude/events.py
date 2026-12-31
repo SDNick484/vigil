@@ -30,6 +30,7 @@ from vigil.harness.claude import touches
 from vigil.harness.records import (
     Record,
     agent_label,
+    asks,
     digest,
     drift_name,
     held_record,
@@ -395,6 +396,51 @@ def _user_facts(record: Record, message: Record, drift: Counter[str]) -> Iterato
         )
 
 
+def _asking(record: Record, before: bool | None) -> bool | None:
+    """Whether the main agent's last message looks like a question once `record` is written, and
+    `before` it. None when no message was seen yet. A message that a person, a tool's result, or
+    another call followed is not the last word."""
+    kind, message = record.get("type"), record.get("message")
+    if kind not in ("user", "assistant") or not isinstance(message, dict):
+        return before
+    if record.get("isSidechain") is True or record.get("isMeta") is True:
+        return before
+    if kind == "user":
+        return False
+    content = message.get("content")
+    if isinstance(content, str):
+        return asks(content)
+    # One message is often several records: its thinking, its text, and each call.
+    for block in content if isinstance(content, list) else ():
+        if not isinstance(block, dict):
+            continue
+        if block.get("type") == "tool_use":
+            before = False
+        elif block.get("type") == "text" and (text := _text(block.get("text"))) and text.strip():
+            before = asks(text)
+    return before
+
+
+def _asked_before(path: Path, offset: int) -> bool | None:
+    """`_asking` as it is at byte `offset` of the transcript `path`: the end of a turn is often read
+    after the message before it, and that message is held nowhere."""
+    found: bool | None = None
+    with path.open("rb") as handle:
+        for size in LOOK_BACK:
+            position = max(0, offset - size)
+            handle.seek(max(0, position - 1))
+            if position:
+                position += len(handle.readline()) - 1  # to the next line, if not at one
+            for start, _, record in read_lines(handle, position):
+                if start >= offset:
+                    break
+                if record is not None:
+                    found = _asking(record, found)
+            if found is not None or offset <= size:
+                break
+    return found
+
+
 def _record_facts(record: Record, counted: set[str], drift: Counter[str]) -> Iterator[_Fact]:
     kind = record.get("type")
     message = record.get("message")
@@ -597,6 +643,7 @@ def parse_source(
     version: str | None = None  # of the last record that says one: state records say none
     counted: set[str] = set()
     touching = None if touches_since is None else _Touching(source, touches_since)
+    asking: bool | None = None
     last: datetime | None = None
     end = offset
     more = False
@@ -638,8 +685,14 @@ def parse_source(
                 agent_started = True
             elif opening is not None and start == opening[0]:
                 facts.append(_session_fact(*opening[1:], home))
+            asking = _asking(record, asking)
             if not _is_copy(source, record):
-                facts += _record_facts(record, counted, found)
+                for name, key, attrs in _record_facts(record, counted, found):
+                    if name == "turn.finished" and source.kind == "main":
+                        if asking is None and offset:
+                            asking = _asked_before(source.path, offset)
+                        attrs = {**attrs, "vigil.turn.asks": asking}
+                    facts.append((name, key, attrs))
                 found.update(f"missing_field:{name}" for name in _missing_fields(record))
             drift.update(found)
             for name, count in found.items():

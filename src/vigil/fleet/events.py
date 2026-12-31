@@ -184,6 +184,7 @@ ATTRS: Mapping[str, AttrKind] = {
     "vigil.state": _choice(*STATES),
     "vigil.waiting_on": _choice("permission", "question", "reply", "other"),
     "vigil.pending_background": Count(),
+    "vigil.turn.asks": Flag(),
     "vigil.end.reason": Name(),
     "gen_ai.agent.name": Ident(),
     "gen_ai.request.model": Model(),

@@ -24,8 +24,14 @@ def _state_event(
     record_key: str,
     at: datetime,
     source: str,
+    background: int = 0,
 ) -> Event:
     name = "session.state_changed"
+    attrs = {
+        "vigil.state": state,
+        "vigil.waiting_on": waiting_on,
+        "vigil.pending_background": background or None,
+    }
     return Event(
         id=event_id(machine, harness, f"registry/{run.session}", record_key, name),
         name=name,
@@ -37,8 +43,13 @@ def _state_event(
         run=run.session,
         parent_run=None,
         source=source,
-        attrs=clean_attrs({"vigil.state": state, "vigil.waiting_on": waiting_on}),
+        attrs=clean_attrs(attrs),
     )
+
+
+def _said(run: LiveRun) -> tuple[str, str | None, int]:
+    """What the harness says of `run`: another answer is a change of its state."""
+    return run.state, run.waiting_on, run.background
 
 
 def _after(old: LiveRun | None, time: datetime) -> datetime:
@@ -86,7 +97,7 @@ def state_events(
     events: list[Event] = []
     for session, run in now.items():
         old = before.get(session)
-        if old is not None and (old.state, old.waiting_on) == (run.state, run.waiting_on):
+        if old is not None and _said(old) == _said(run):
             continue
         own = at if run.at > at or (old is not None and run.at <= old.at) else run.at
         stamp = _after(old, own)
@@ -100,6 +111,7 @@ def state_events(
                 record_key=f"{run.state}|{run.waiting_on or ''}@{stamp.isoformat()}",
                 at=stamp,
                 source="registry",
+                background=run.background,
             )
         )
     events += [
@@ -116,7 +128,7 @@ def after_failure(before: Mapping[str, LiveRun] | None, at: datetime) -> dict[st
     return {
         session: run
         if run.state == "unknown"
-        else replace(run, state="unknown", waiting_on=None, at=_after(run, at))
+        else replace(run, state="unknown", waiting_on=None, background=0, at=_after(run, at))
         for session, run in (before or {}).items()
     }
 
@@ -154,6 +166,7 @@ def advance(
                 run,
                 state="idle",
                 waiting_on=None,
+                background=0,
                 at=stamps[session],
                 pid=0,
                 gone_at=run.gone_at or stamps[session],

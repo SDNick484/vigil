@@ -410,7 +410,14 @@ def _recorded(row: RunRow) -> LiveRun:
     """A stored run as the live map holds it. It has no pid: no registry file was read for it."""
     if row.ended_at is not None:
         return LiveRun(row.session, ENDED, None, at=row.ended_at, version=None)
-    return LiveRun(row.session, row.state, row.waiting_on, at=row.state_at, version=None, pid=0)
+    return LiveRun(
+        row.session,
+        row.state,
+        row.waiting_on,
+        at=row.state_at,
+        version=None,
+        background=row.background,
+    )
 
 
 def _ends(
