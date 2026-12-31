@@ -75,10 +75,39 @@ html { height: 100%; }
   background: var(--stop);
   border: 2px solid var(--ink);
 }
+.live .maybe::before { background: var(--panel); border: 2px dashed var(--stop); }
 .live p { margin: 0; }
 #notice:empty { margin-top: -14px; }
 #notice { max-width: 40em; font-size: 16px; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+/* What needs a person. A guess has a dashed mark, and what is only last known a hatched one. */
+#needs {
+  padding: 10px 16px 12px;
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+}
+#needs h2 { margin: 0 0 6px; font-size: 14px; font-weight: 400; color: var(--quiet); }
+#needs ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+#needs li { position: relative; padding-left: 26px; font-size: 16px; overflow-wrap: anywhere; }
+#needs li::before {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 0;
+  width: 14px;
+  height: 14px;
+  background: var(--stop);
+  border: 2px solid var(--ink);
+}
+#needs .guess::before { background: var(--panel); border: 2px dashed var(--stop); }
+#needs .past::before {
+  background: repeating-linear-gradient(45deg, var(--possession) 0 1.5px, var(--panel) 1.5px 5px);
+  border: 2px solid var(--possession);
+}
+#needs .past .who, #needs .past .why { color: var(--quiet); }
+#needs .quiet { color: var(--quiet); font-size: 13px; }
 
 #panel {
   position: relative;
@@ -171,6 +200,9 @@ html { height: 100%; }
   .live h1 { font-size: 17px; }
   #notice { font-size: 14px; }
   #notice:empty { margin-top: -10px; }
+  #needs { padding: 8px 10px 10px; }
+  #needs li { font-size: 14px; }
+  #needs .quiet { display: block; font-size: 12px; }
   #panel { flex: none; }
   #empty { top: 90px; left: 10px; font-size: 14px; }
 }

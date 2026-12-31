@@ -93,6 +93,21 @@ def test_status_to_state(claude_home: Path, status: object, state: str) -> None:
     assert read(claude_home)["s1"].state == state
 
 
+def test_a_background_shell_is_told_apart_from_idle(claude_home: Path) -> None:
+    write_registry(claude_home, pid=101, sessionId="s1", status="shell", statusUpdatedAt=MS)
+    shell = read(claude_home)
+    assert shell["s1"].background == 1
+    (started,) = state_events({}, shell, machine="desk", at=T0)
+    assert started.attrs == {"vigil.state": "idle", "vigil.pending_background": 1}
+    recorded = advance({}, shell, [started], at=T0)
+    assert state_events(recorded, shell, machine="desk", at=T0) == []
+    # Its end is a change, though the state is the same.
+    write_registry(claude_home, pid=101, sessionId="s1", status="idle", statusUpdatedAt=MS + 5)
+    idle = read(claude_home)
+    (ended,) = state_events(recorded, idle, machine="desk", at=T0)
+    assert ended.attrs == {"vigil.state": "idle"} and ended.id != started.id
+
+
 @pytest.mark.parametrize(
     ("waiting_for", "waiting_on"),
     [

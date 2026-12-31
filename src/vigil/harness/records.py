@@ -45,6 +45,14 @@ def identifier(value: object) -> str | None:
     return value if isinstance(value, str) and _IDENT.accepts(value) else None
 
 
+def asks(text: str) -> bool:
+    """Whether a message of an agent looks like a question to the person who reads it: its last line
+    ends in a question mark, apart from emphasis and a closing parenthesis. It is a guess, and made
+    to miss rather than to be wrong: a question that is followed by anything, such as a list of
+    options, is not found, nor is one that is quoted."""
+    return text.rstrip().rstrip("*_)").rstrip().endswith(("?", "\uff1f", "\u061f"))
+
+
 def drift_name(value: object) -> str:
     """A record type as drift names it: as it is when it is a short identifier, else `OTHER`."""
     return value if isinstance(value, str) and _TYPE_NAME.accepts(value) else OTHER

@@ -1,7 +1,8 @@
 // The live page: which agent runs are running, waiting, or idle, on which machine.
 //
-// The server lays the runs out (vigil.fleet.lanes). Part 1 reads its answer, part 2 draws it,
-// part 3 writes the same as text, and part 4 keeps it up to date.
+// The server lays the runs out (vigil.fleet.lanes) and says which need a person (vigil.fleet.needs).
+// Part 1 reads its answers, part 2 draws the lanes, part 3 writes the list and the lanes as text, and
+// part 4 keeps them up to date.
 
 import { follow } from "./feed.js";
 import { MIN, aside, at, byId, clean, fit, lasted, path, px, svg, when } from "./panel.js";
@@ -12,20 +13,22 @@ const WAITING = {
   permission: ["waiting for permission", "asks permission"],
   question: ["asking a question", "asks a question"],
   reply: ["waiting on a reply", "awaits a reply"],
+  other: ["in a menu", "in a menu"],
 };
-const LIT = { running: "clear", stop: "stop", reply: "caution", unknown: "caution" };
+const LIT = { running: "clear", reply: "caution", unknown: "caution" };
+// Red is for what is on the list, and nothing else: a wait that has only just begun is not on it yet.
+const lit = (kind, needed) => (kind === "stop" ? (needed ? "stop" : "caution") : LIT[kind] ?? "");
 
 const keyOf = (machine, run) => JSON.stringify([machine, run]);
 
 function readSegment(raw) {
   const waits = raw.state === "requires_action";
   const guess = raw.inferred === true;
-  // Red says that a person is needed, so only a reported wait for one gets it.
   // The time between an end of a run and what reopened it.
   if (raw.state === "ended") {
     return { from: Date.parse(raw.start), to: Date.parse(raw.end), kind: "closed", guess: false, words: ["finished", "finished"] };
   }
-  const kind = waits ? (guess || raw.waiting_on === "reply" ? "reply" : "stop")
+  const kind = waits ? (guess || ["reply", "other"].includes(raw.waiting_on) ? "reply" : "stop")
     : raw.state === "running" || raw.state === "idle" ? raw.state : "unknown";
   const words = !waits ? [kind === "unknown" ? "state not known" : kind, kind]
     : Object.hasOwn(WAITING, raw.waiting_on) ? WAITING[raw.waiting_on] : ["waiting on you", "needs you"];
@@ -57,8 +60,34 @@ function lastKnown(segments, heard) {
   return { segments: kept, state: { ...state, words, past: state.lit, lit: Infinity, silent: true } };
 }
 
-function read(raw) {
+// Why a run is on the list, in words that follow its name.
+const REASONS = {
+  permission: "asks for permission",
+  question: "asks a question",
+  waiting: "waits for you",
+  asked: "ended its turn with what looks like a question",
+  failed: "failed",
+  timed_out: "timed out",
+  stalled: "is said to be running, and does nothing",
+};
+
+function readItem(raw) {
+  const since = Date.parse(raw.since);
+  const known = Date.parse(raw.known_at ?? "");
+  return {
+    key: keyOf(raw.machine, raw.run), machine: clean(raw.machine), label: clean(raw.label), id: clean(raw.run).slice(0, 8),
+    parent: raw.parent_label === null ? null : clean(raw.parent_label),
+    words: Object.hasOwn(REASONS, raw.reason) ? REASONS[raw.reason] : "needs you",
+    guess: raw.certainty !== "reported", past: raw.last_known === true,
+    since: Number.isFinite(since) ? since : null, known: Number.isFinite(known) ? known : null,
+  };
+}
+
+function read(raw, needs) {
+  const next = Date.parse(needs.next_at ?? "");
   const data = {
+    items: needs.items.map(readItem),
+    next: Number.isFinite(next) ? next - Date.parse(needs.now) : null,
     cursor: Number(raw.cursor), start: Date.parse(raw.start), now: Date.parse(raw.now),
     machines: raw.machines.map((key) => {
       const name = String(key);
@@ -71,6 +100,7 @@ function read(raw) {
   if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
   const machines = new Map(data.machines.map((machine) => [machine.key, machine]));
   const lanes = new Map();
+  const needed = new Set(data.items.filter((item) => !item.past).map((item) => item.key));
   for (const lane of raw.lanes) {
     const segments = lane.segments.map(readSegment)
       .filter((segment) => Number.isFinite(segment.from) && Number.isFinite(segment.to));
@@ -84,7 +114,7 @@ function read(raw) {
     const entry = {
       key: keyOf(lane.machine, lane.run), machine, label: clean(lane.label),
       id: clean(lane.run).slice(0, 8), child: lane.depth > 0 || lane.parent !== null, parent: null,
-      start, end, more: Number(lane.hidden_children) || 0, ...known,
+      start, end, more: Number(lane.hidden_children) || 0, needed: needed.has(keyOf(lane.machine, lane.run)), ...known,
     };
     lanes.set(entry.key, entry);
     const harness = clean(lane.harness);
@@ -114,13 +144,12 @@ function sinceText(state, data) {
 // Reported and probable states are counted apart, so that a guess is never told as a fact.
 const COUNTED = [
   ["running", false, "running"], ["running", true, "probably running"],
-  ["reply", false, "waiting on a reply"], ["reply", true, "probably waiting"],
+  ["reply", false, "waiting on a reply or in a menu"], ["reply", true, "probably waiting"],
   ["idle", false, "idle"], ["idle", true, "probably idle"], ["unknown", true, "not known"],
 ];
 
 function summary(data) {
   const heard = data.machines.filter((machine) => !machine.silent).flatMap((machine) => machine.lanes);
-  const needed = heard.filter((lane) => lane.state.kind === "stop");
   const counts = COUNTED.map(([kind, guess, words]) => {
     const count = heard.filter(({ state }) => state.kind === kind && (kind === "unknown" || state.guess === guess)).length;
     return count ? `${count} ${words}` : "";
@@ -128,19 +157,29 @@ function summary(data) {
   const silent = data.machines
     .filter((machine) => machine.silent && machine.lanes.some((lane) => lane.end === null))
     .map(({ name, heard: last }) => ({ name, since: last === null ? "" : when(last, data.now) }));
-  return headline(needed.map(({ label, machine }) => ({ label, machine: machine.name })), counts, silent);
+  return headline(data.items.filter((item) => !item.past), counts, silent);
+}
+
+// Who needs a person. A run can have several requests, and is one agent. What is a guess is told as
+// one.
+function whoNeeds(items) {
+  const runs = [...new Map(items.map((item) => [item.key, item])).values()];
+  const sure = runs.filter((item) => !item.guess).length;
+  const maybe = runs.length - sure;
+  const [first] = runs;
+  if (!first) return "";
+  if (runs.length === 1) return `${aside(first.label)} on ${aside(first.machine)} ${sure ? "needs" : "may need"} you`;
+  if (!sure) return `${maybe} agents may need you`;
+  return `${sure} ${sure === 1 ? "agent needs" : "agents need"} you${maybe ? `, and ${maybe} more may` : ""}`;
 }
 
 // The page's first line: who needs a person, then how many are in each state, then the machines
 // that are not heard from.
-function headline(needed, counts, silent) {
-  const who = needed.length === 0 ? "" : needed.length === 1
-    ? `${aside(needed[0].label)} on ${aside(needed[0].machine)} needs you` : `${needed.length} agents need you`;
+function headline(items, counts, silent) {
+  const who = whoNeeds(items);
   const quiet = silent.map(({ name, since }) => `${aside(name)} has not been heard from${since && ` since ${since}`}`);
   return [who, counts, ...quiet].filter(Boolean).join(". ") || "Nothing is running";
 }
-
-const needsYou = (data) => data.machines.some((machine) => !machine.silent && machine.lanes.some((lane) => lane.state.kind === "stop"));
 
 // ---- 2. Drawing
 
@@ -155,12 +194,12 @@ function track(parent, d, kind, guess, color) {
   if (kind === "stop") svg(parent, "path", { ...line, "stroke-width": 11, "stroke-dasharray": "2 6" });
 }
 
-function lamp(parent, { kind, guess, silent }, x, y, r) {
+function lamp(parent, { kind, guess, silent }, needed, x, y, r) {
   const look = silent ? { class: "husk", fill: "url(#hatch)" }
-    : { class: `lamp ${LIT[kind] ?? ""}${guess ? " guess" : ""}` };
+    : { class: `lamp ${lit(kind, needed)}${guess ? " guess" : ""}` };
   if (kind === "stop" || kind === "reply") {
     svg(parent, "rect", { ...look, x: x - r, y: y - r, width: 2 * r, height: 2 * r });
-    if (kind === "stop" && !silent) svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
+    if (kind === "stop" && needed && !silent) svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
   } else if (kind === "unknown") {
     const s = r + 2;
     svg(parent, "path", { ...look, d: path`M${x} ${y - s}l${s} ${s}l${-s} ${s}l${-s} ${-s}z` });
@@ -344,7 +383,7 @@ function draw(data) {
         if (segment.from > data.start) svg(marks, "path", { class: "line closed", d: path`M${x} ${line - 7}V${line + 7}`, "stroke-width": 3 });
         return;
       }
-      const color = dim ? "closed" : index >= state.lit ? LIT[segment.kind] ?? "" : "";
+      const color = dim ? "closed" : index >= state.lit ? lit(segment.kind, lane.needed) : "";
       const from = Math.max(head, X(segment.from));
       const live = !closed && index === lane.segments.length - 1;
       const to = live && lane.until === null ? lampX
@@ -358,7 +397,7 @@ function draw(data) {
       const x = Math.max(X(lane.end), head);
       svg(marks, "path", { class: "line closed", d: path`M${x} ${line - 7}V${line + 7}`, "stroke-width": 3 });
     }
-    lamp(marks, state, lampX, line, lane.child ? 6.5 : 8);
+    lamp(marks, state, lane.needed, lampX, line, lane.child ? 6.5 : 8);
     name(art, lane, data, { x: nameX, y: line, room, phone });
   }
 }
@@ -387,7 +426,7 @@ function name(art, lane, data, { x, y, room, phone }) {
 function drawKey() {
   const entries = [
     ["Running", "running", false], ["Idle", "idle", false], ["Needs you", "stop", false],
-    ["Waiting on a reply", "reply", false], ["Not known", "unknown", true],
+    ["Waiting on a reply, or in a menu", "reply", false], ["Not known", "unknown", true],
     ["Dashed: probably, not reported", "running", true],
     ["Hatched: machine not heard from", null, false],
   ];
@@ -400,14 +439,51 @@ function drawKey() {
       byId("key").append(item);
       continue;
     }
-    track(picture, "M0 9H32", kind, guess, LIT[kind] ?? "");
-    lamp(picture, { kind, guess }, 34, 9, 6.5);
+    track(picture, "M0 9H32", kind, guess, lit(kind, true));
+    lamp(picture, { kind, guess }, true, 34, 9, 6.5);
     item.append(text);
     byId("key").append(item);
   }
 }
 
-// ---- 3. The same as text, for who does not see the drawing
+// ---- 3. The list, and the lanes as text for who does not see the drawing
+
+let listed = "";
+
+// Each item says why it is there, since when, and how certain that is. A guess has a dashed mark, and
+// what is only last known a hatched one.
+function list(data) {
+  const rows = data.items.map((item) => ({
+    look: item.past ? "past" : item.guess ? "guess" : "sure",
+    who: `${aside(item.label)} ${item.id}`,
+    why: item.words,
+    where: `on ${aside(item.machine)}${item.parent === null ? "" : `, started by ${aside(item.parent)}`}`,
+    // Not how long ago for a silent machine: whether it still waits is not known.
+    since: item.since === null ? "" : item.past ? `since ${when(item.since, data.now)}` : `for ${lasted(data.now - item.since)}`,
+    sure: [
+      item.guess ? "a guess" : "",
+      item.past ? `last known${item.known === null ? "" : ` ${when(item.known, data.now)}`}` : "",
+    ].filter(Boolean).join(", "),
+  }));
+  byId("needs").hidden = rows.length === 0;
+  const text = JSON.stringify(rows);
+  if (text === listed) return;
+  listed = text;
+  byId("needs-list").replaceChildren(...rows.map(({ look, who, why, where, since, sure }) => {
+    const line = document.createElement("li");
+    line.className = look;
+    const say = (name, words) => {
+      const node = document.createElement("span");
+      node.className = name;
+      node.textContent = words;
+      line.append(node, " ");
+    };
+    say("who", who);
+    say("why", why);
+    say("quiet", [where, since, sure].filter(Boolean).join(", "));
+    return line;
+  }));
+}
 
 let written = "";
 
@@ -444,14 +520,17 @@ let data = null;
 function tell(title, notice, state) {
   if (byId("summary").textContent !== title) byId("summary").textContent = title;
   if (byId("notice").textContent !== notice) byId("notice").textContent = notice;
-  byId("summary").classList.toggle("needed", state === "live" && needsYou(data));
-  byId("panel").classList.toggle("stale", state === "stale");
+  const current = state === "live" ? data.items.filter((item) => !item.past) : [];
+  byId("summary").classList.toggle("needed", current.length > 0);
+  byId("summary").classList.toggle("maybe", current.length > 0 && current.every((item) => item.guess));
+  for (const part of ["needs", "panel"]) byId(part).classList.toggle("stale", state === "stale");
   byId("panel").hidden = byId("key").hidden = data === null;
 }
 
 function show(title, notice, state) {
   tell(title, notice, state);
   if (data === null) return;
+  list(data);
   write(data);
   draw(data);
 }
@@ -466,17 +545,35 @@ function redraw() {
   try { draw(data); } catch (error) { notDrawn(error); }
 }
 
+// The list, read after the lanes, so that it is never older than what they show.
+async function readNeeds() {
+  const answer = await fetch("/api/v1/needs-you", { cache: "no-store", signal: AbortSignal.timeout(15_000) });
+  if (!answer.ok) throw new Error(`no list: ${answer.status}`);
+  return answer.json();
+}
+
+// Something can get onto the list with no event to tell of it: that it still waits, or still does
+// nothing. The server says when, and the lanes are read again then.
+let soon = 0;
+function lookAgain() {
+  clearTimeout(soon);
+  if (data.next !== null) soon = setTimeout(readAgain, Math.max(100, Math.min(data.next + 50, 60 * MIN)));
+}
+
 drawKey();
-follow({
+const readAgain = follow({
   url: () => "/api/v1/lanes",
-  take: (raw) => { data = read(raw); },
+  take: async (raw) => { data = read(raw, await readNeeds()); },
   cursor: () => data?.cursor ?? null,
-  live: () => show(summary(data), "", "live"),
+  live: () => { lookAgain(); show(summary(data), "", "live"); },
   stale: (say) => show(data ? byId("summary").textContent : "Live",
     say(data ? ` This is what it last said, at ${at(data.now)}.` : ""), "stale"),
   off: () => {
     data = null;
-    written = "";
+    clearTimeout(soon);
+    listed = written = "";
+    byId("needs").hidden = true;
+    byId("needs-list").replaceChildren();
     byId("rows").replaceChildren();
     show("The live view is off", "To turn it on, set enabled = true under [fleet] in vigil's config file (config.toml), then restart vigil.", "off");
   },

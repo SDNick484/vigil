@@ -30,11 +30,12 @@ const triesAgain = (since) => since >= STREAM_AGAIN;
 // Where that try starts: one before the last news, so that a stream that works tells it at once.
 const tryFrom = (cursor) => Math.max(0, cursor - 1);
 
-// `url()` is what to read. `take(raw)` keeps an answer, and `cursor()` is the one in it, or null with
-// none. Then one of these shows it: `live()`; `stale(say)`, when vigil does not answer, with
-// `say(last)` for a sentence that has `last` in it; `off()`, when there is nothing here to follow; or
-// `broken(error)`, when one of the others failed. `gap` is the least time between two reads. `news` is
-// the change stream, and `newest` answers with its cursor. Returns a function that reads again now.
+// `url()` is what to read. `take(raw)` keeps an answer, or returns a promise of having done so, and
+// `cursor()` is the one in it, or null with none. Then one of these shows it: `live()`; `stale(say)`,
+// when vigil does not answer, with `say(last)` for a sentence that has `last` in it; `off()`, when
+// there is nothing here to follow; or `broken(error)`, when one of the others failed. `gap` is the
+// least time between two reads. `news` is the change stream, and `newest` answers with its cursor.
+// Returns a function that reads again now.
 export function follow({
   url, take, cursor, live, stale, off, broken, gap = GAP, news = "/api/v1/stream", newest = "/api/v1/fleet/cursor",
 }) {
@@ -52,7 +53,7 @@ export function follow({
     let answer;
     try {
       answer = await fetch(url(), { cache: "no-store", signal: AbortSignal.timeout(15_000) });
-      if (answer.ok) take(await answer.json());
+      if (answer.ok) await take(await answer.json());
     } catch (error) {
       console.warn("vigil: could not read the answer:", error);
       answer = null;

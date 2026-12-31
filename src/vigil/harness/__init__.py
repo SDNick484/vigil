@@ -214,6 +214,9 @@ class LiveRun:
     gone_at: datetime | None = field(default=None, compare=False)
     """When it was first missing from what is running; None while it is there, and when no pass saw
     it leave."""
+    background: int = 0
+    """How much still runs in the background of a session that is idle: at least 1 when something
+    does, whatever the harness says of how much."""
 
 
 class Launcher(Protocol):

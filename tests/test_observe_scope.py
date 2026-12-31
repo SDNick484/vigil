@@ -115,7 +115,8 @@ def test_a_route_added_later_is_refused_too(app: FastAPI) -> None:
 
 def test_observe_opens_the_pages_the_api_and_the_stream(app: FastAPI) -> None:
     client = observer_of(app)
-    for path in ("/", "/live", "/api/v1/sessions", "/api/v1/lanes", "/api/v1/fleet/cursor"):
+    pages = ("/", "/live", "/api/v1/sessions", "/api/v1/lanes", "/api/v1/fleet/cursor")
+    for path in (*pages, "/api/v1/needs-you"):
         assert client.get(path).status_code == 200, path
     stream = client.get("/api/v1/stream")
     assert stream.status_code == 200

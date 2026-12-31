@@ -346,6 +346,23 @@ def test_a_forgotten_session_that_comes_back_is_stamped_after_its_stored_state(
     assert row is not None and (row.state, row.state_at) == ("running", at)
 
 
+def test_a_background_shell_is_recorded_once_and_so_is_its_end(
+    fleet_db: sqlite3.Connection, claude_home: Path
+) -> None:
+    def pass_over(status: str, at: datetime) -> tuple[int, int]:
+        """What a collector that has just started records, and what is then stored."""
+        write_registry(claude_home, "s1", status, updated_at=at)
+        _, new = collect_live(fleet_db, claude(claude_home), "desk", {}, at=at)
+        row = run_state(fleet_db, "desk", "claude-code", "s1")
+        assert row is not None and row.state == "idle"
+        return new, row.background
+
+    assert pass_over("shell", T0) == (1, 1)
+    assert pass_over("shell", T0) == (0, 1)
+    assert pass_over("idle", T0 + timedelta(minutes=1)) == (1, 0)
+    assert pass_over("idle", T0 + timedelta(minutes=1)) == (0, 0)
+
+
 def store_state(conn: sqlite3.Connection) -> str:
     row = run_state(conn, "desk", "claude-code", "s1")
     assert row is not None
