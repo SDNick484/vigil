@@ -159,7 +159,7 @@ call seen in two files is one event (spike A).
 | `session.ended` | `vigil.end.reason` |
 | `agent.started` | `gen_ai.agent.name`, `gen_ai.request.model`, `vigil.agent.depth` |
 | `agent.finished` | `error.type`, `vigil.duration_ms` |
-| `turn.finished` | `gen_ai.response.model`, `gen_ai.response.finish_reasons` |
+| `turn.finished` | `gen_ai.response.model`, `gen_ai.response.finish_reasons`, `vigil.turn.asks` (whether the last message looks like a question, and never its text) |
 | `usage.recorded` | `gen_ai.usage.input_tokens`, `.output_tokens`, `.cache_read.input_tokens`, `.cache_write.input_tokens`, `gen_ai.provider.name` |
 | `tool.started` | `gen_ai.tool.name`, `gen_ai.tool.call.id`, `vigil.tool.kind` (`read`, `edit`, `execute`, `search`, `fetch`, `agent`, `other`) |
 | `tool.finished` | `gen_ai.tool.call.id`, `vigil.tool.status` (`completed`, `failed`, `cancelled`) |
@@ -561,6 +561,21 @@ the item says which:
   100 ms when a prompt is denied automatically.
 - When a machine goes silent, its items stay and are marked "last known". The hub never turns
   silence into "idle".
+- `vigil.fleet.needs` is the list as a pure function of facts, the time, and the last contact with
+  each machine. `vigil.fleet.needs_facts` reads the facts from the stored events, with no table of
+  its own, and `GET /api/v1/needs-you` serves the result.
+- Only a run whose harness reports it `running` can stall, and it is quiet only when all that it
+  started is too. A subagent has no reported state and is often never marked finished, so its
+  silence says nothing by itself. On a hub, a stall must have been due by the last contact.
+- Suspended time comes from `machine.resumed` events, each of which covers the
+  `vigil.suspended_ms` before its `observed_at`. Two that overlap count once.
+- A failure clears when its run goes on, or when the session at the top began another turn since or
+  ended: whoever leads it has then had the chance to deal with it.
+- A probe that fails changes nothing on the list but marks its items "last known".
+- **Another module puts something on the list** by recording `permission.requested` with a
+  `vigil.permission.id`, and `permission.resolved` with the same id once there is an answer. That
+  works on the hub too. For anything else it appends a rule to `vigil.fleet.needs.RULES`: a function
+  that yields items, each with its reason and certainty.
 - No notification sink in v1. The first one after v1 is a single outbound webhook that sends a
   state, a machine label, and a link, and never text.
 

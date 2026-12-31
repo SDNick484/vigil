@@ -51,7 +51,7 @@ ClientFor = Callable[..., TestClient]
 
 NAMED = "e47d2def-0bb3-4d50-9f9c-8e38e4cdcfba"
 """A main session of the fixture transcripts."""
-API = ("/api/v1/lanes", "/api/v1/fleet/cursor", "/api/v1/stream")
+API = ("/api/v1/lanes", "/api/v1/needs-you", "/api/v1/fleet/cursor", "/api/v1/stream")
 WITHIN = 30.0
 """The most seconds a test waits for the tasks to do something."""
 

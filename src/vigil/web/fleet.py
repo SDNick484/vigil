@@ -2,9 +2,10 @@
 
 - `GET /api/v1/lanes`: the runs of the last `minutes`, or of an earlier window, laid out to be
   drawn (`vigil.fleet.lanes`).
+- `GET /api/v1/needs-you`: the runs that need the owner now, and why (`vigil.fleet.needs`).
 - `GET /api/v1/stream`: server-sent events, one each time the fleet store has something new.
 - `GET /api/v1/fleet/cursor`: the same cursor, for a page the stream does not reach.
-- `GET /live`: the page that draws them (`static/fleet/live.js`).
+- `GET /live`: the page that draws both (`static/fleet/live.js`).
 
 They read the fleet store (`vigil.fleet.store`): every machine's on a hub, and this machine's own
 elsewhere. The API answers 404 where vigil keeps none, and the page then says so."""
@@ -23,6 +24,9 @@ from pydantic import AwareDatetime
 
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.lanes import layout, to_json
+from vigil.fleet.needs import Contact, needs_you
+from vigil.fleet.needs import to_json as needs_to_json
+from vigil.fleet.needs_facts import read as read_facts
 from vigil.fleet.rollups import folded_rollups
 from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
 from vigil.harness.adapters import VERIFIED_VERSIONS
@@ -51,7 +55,7 @@ def _store(request: Request) -> Callable[[], sqlite3.Connection]:
     return fleet
 
 
-# These two are not `async`: FastAPI runs them in a worker thread, where the connection is opened,
+# These are not `async`: FastAPI runs them in a worker thread, where the connection is opened,
 # used, and closed.
 
 
@@ -94,10 +98,12 @@ def lanes(
             end=end,
         )
         unverified = _unverified(conn, result.machines, start, end)
-    contact = _contact(request, result.machines)
     extra = {
         "now": now.isoformat(),
-        "contact": contact,
+        "contact": {
+            name: {"at": contact.at.isoformat() if contact.at else None, "silent": contact.silent}
+            for name, contact in _contacts(request, result.machines).items()
+        },
         "unverified": unverified,
         "no_waiting": list(state(request).no_waiting),
     }
@@ -124,21 +130,56 @@ def _unverified(
     return {machine: sorted(harnesses) for machine, harnesses in found.items()}
 
 
-def _contact(request: Request, machines: Sequence[str]) -> dict[str, dict[str, Any]]:
+@router.get("/api/v1/needs-you")
+def needs_you_now(request: Request) -> dict[str, Any]:
+    """The runs that need you now, in `items`: what is current first, then what a harness reported,
+    then what has waited longest. Each says why in `reason`, and in `certainty` whether a harness
+    `reported` it or vigil `inferred` it:
+
+    - `permission`: a permission prompt is open, or a worker asks for something (`request` is then
+      the id of what it asks);
+    - `question`: a question with answers to pick from is open;
+    - `waiting`: its harness says that it waits for a person, and not what for;
+    - `asked`: its turn ended, nothing runs in the background, and its last message looks like a
+      question;
+    - `failed`, `timed_out`: how it ended, until it goes on, or what started it does;
+    - `stalled`: it is reported running, and neither it nor anything it started did anything for 10
+      minutes, not counting the time its machine slept.
+
+    `since` is when that began. With `last_known`, it may be out of date, as its machine is silent
+    or its harness cannot be asked: `known_at` is when it was last known, if ever. The list is about
+    this moment (`now`), whatever window the page shows. `next_at` is when it changes next if no
+    event comes before, or null. `no_waiting` is as in the lanes."""
+    now = datetime.now(UTC)
+    with contextlib.closing(_store(request)()) as conn:
+        cursor = last_seq(conn)
+        facts = read_facts(conn)
+    machines = sorted({machine for machine, _ in facts.runs})
+    needs = needs_you(facts, now=now, contacts=_contacts(request, machines))
+    return {
+        "items": needs_to_json(needs),
+        "now": now.isoformat(),
+        "next_at": None if needs.next_at is None else needs.next_at.isoformat(),
+        "no_waiting": list(state(request).no_waiting),
+        "cursor": cursor,
+    }
+
+
+def _contacts(request: Request, machines: Sequence[str]) -> dict[str, Contact]:
+    """When a hub last heard from each of `machines`; empty elsewhere."""
     hub = state(request).hub
     if hub is None:
         return {}
     known = {machine.name: machine for machine in hub.machines()}
-    contact = {}
+    contacts = {}
     for name in machines:
         # One that is no longer in the config is not heard from.
         machine = known.get(name)
-        seen = machine.last_seen_at if machine else None
-        contact[name] = {
-            "at": seen.isoformat() if seen else None,
-            "silent": machine is None or machine.stale,
-        }
-    return contact
+        contacts[name] = Contact(
+            at=machine.last_seen_at if machine else None,
+            silent=machine is None or machine.stale,
+        )
+    return contacts
 
 
 @router.get("/api/v1/fleet/cursor")
