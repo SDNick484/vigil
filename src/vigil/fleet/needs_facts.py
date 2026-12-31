@@ -4,13 +4,13 @@
 import json
 import sqlite3
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 from vigil.fleet.needs import Facts, Failure, Key, Quiet, Request, Said, Turn
 from vigil.fleet.rollups import ENDS, IN_TIME
-from vigil.fleet.store import MAX_DEPTH, RunRow, runs_named
-from vigil.index.db import from_db, to_db
+from vigil.fleet.store import MAX_DEPTH, RunRow, runs_named, sleeps
+from vigil.index.db import from_db
 
 # A run whose harness could not be asked last (`vigil.fleet.states.after_failure`) is among them:
 # its state is inferred to be unknown. One that is only guessed to be idle was never seen running.
@@ -55,7 +55,6 @@ _NAMED = (
     f"AND name = ? AND {IN_TIME}"
 )
 _BY_NAME = f"SELECT * {_NAMED}ORDER BY observed_at, seq"
-_SLEPT = f"SELECT observed_at, attrs {_NAMED}AND machine = ? AND observed_at > ?"
 _FAILED = (
     f"SELECT * FROM events INDEXED BY events_failed WHERE name IN {ENDS} "
     f"AND json_extract(attrs, '$.\"error.type\"') IS NOT NULL AND {IN_TIME}"
@@ -145,18 +144,8 @@ def _quiet(conn: sqlite3.Connection, key: Key) -> Quiet:
     return Quiet(
         since=since,
         runs=frozenset(row["run"] for row in below if row["ended_at"] is None),
-        suspended=tuple(
-            _sleep(_time(row["observed_at"]), json.loads(row["attrs"]))
-            for row in conn.execute(_SLEPT, ("machine.resumed", machine, to_db(since)))
-        ),
+        suspended=tuple((slept.start, slept.end) for slept in sleeps(conn, machine, since)),
     )
-
-
-def _sleep(woke: datetime, attrs: dict[str, Any]) -> tuple[datetime, datetime]:
-    try:
-        return woke - timedelta(milliseconds=attrs.get("vigil.suspended_ms", 0)), woke
-    except OverflowError:  # a count that a machine sends can be anything
-        return woke, woke
 
 
 def _requests(conn: sqlite3.Connection) -> list[Request]:

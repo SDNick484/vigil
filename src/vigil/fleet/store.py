@@ -74,6 +74,15 @@ class Gap:
     end: datetime
 
 
+@dataclass(frozen=True, slots=True)
+class Sleep:
+    """The time a machine was suspended, as it told when it woke."""
+
+    machine: str
+    start: datetime
+    end: datetime
+
+
 ENDS = rollups.ENDS
 """The events that end a run."""
 
@@ -576,6 +585,29 @@ def gaps(
         for run in runs
         for row in conn.execute(_GAPS, {"machine": run.machine, "run": run.run, **window})
     ]
+
+
+# As the index `events_needs` is written, or it would not be used.
+_SLEEPS = (
+    "SELECT observed_at, attrs FROM events INDEXED BY events_needs WHERE name IN ("
+    "'permission.requested', 'permission.resolved', 'handoff.changed', 'machine.resumed') "
+    f"AND name = 'machine.resumed' AND machine = ? AND observed_at > ? AND {_IN_TIME}"
+    "ORDER BY observed_at, seq"
+)
+
+
+def sleeps(conn: sqlite3.Connection, machine: str, after: datetime) -> list[Sleep]:
+    """The times that `machine` was suspended and woke `after` a time, in the order it woke. Two
+    reports of one sleep are two of them."""
+    found = []
+    for row in conn.execute(_SLEEPS, (machine, to_db(after))):
+        woke = _time(row["observed_at"])
+        try:
+            slept = timedelta(milliseconds=json.loads(row["attrs"]).get("vigil.suspended_ms", 0))
+            found.append(Sleep(machine, woke - slept, woke))
+        except OverflowError:  # a count that a machine sends can be anything
+            continue
+    return found
 
 
 def _time(value: str) -> datetime:

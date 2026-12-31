@@ -35,6 +35,7 @@ from tests.conftest import (
     state_event,
 )
 from vigil.commands.serve import STOP_WITHIN
+from vigil.fleet.events import AttrValue, Event
 from vigil.fleet.feed import FleetFeed
 from vigil.fleet.store import append, open_store
 from vigil.web.fleet import LIVE_CSP, stream_events
@@ -91,6 +92,29 @@ def test_lanes_carry_states_and_links(hub_env: HubEnv, hub_client_for: ClientFor
     assert main["segments"][-1]["end"] == data["now"]
     assert (sub["run"], sub["parent"]) == ("a1", "s1")
     assert [(link["parent"], link["child"]) for link in data["links"]] == [("s1", "a1")]
+
+
+def test_lanes_say_when_each_machine_slept(hub_env: HubEnv, hub_client_for: ClientFor) -> None:
+    now = datetime.now(UTC)
+
+    def woke(ago: int, slept: int, machine: str = "desk") -> Event:
+        attrs: dict[str, AttrValue] = {"vigil.suspended_ms": slept}
+        at = now - timedelta(minutes=ago)
+        return make_event(name="machine.resumed", at=at, attrs=attrs, machine=machine)
+
+    hour = 3_600_000
+    with contextlib.closing(open_store(hub_env.data_dir / "fleet.db")) as conn:
+        append(conn, [state_event("s1", now, "running"), woke(30, hour), woke(10, 2**53)])
+        append(conn, [state_event("s1", now, "running", machine="laptop"), woke(400, hour)])
+    data = hub_client_for(READ).get("/api/v1/lanes").json()
+    # One that is longer than time itself says nothing.
+    assert data["sleeps"] == [
+        {
+            "machine": "desk",
+            "start": (now - timedelta(minutes=90)).isoformat(),
+            "end": (now - timedelta(minutes=30)).isoformat(),
+        }
+    ]
 
 
 def heartbeat(hub_app: FastAPI, name: str, ago: timedelta) -> datetime:
@@ -444,7 +468,7 @@ def test_the_live_page_is_strict_and_self_contained(hub_client_for: ClientFor) -
     linked = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
     assert linked == ["/static/vigil.css", "/static/fleet/live.css", "/static/fleet/live.js"]
     # With the map's: it shares two scripts with this page.
-    names = ("live.js", "feed.js", "panel.js", "map.js", "live.css", "map.css")
+    names = ("live.js", "lanes.js", "feed.js", "panel.js", "map.js", "live.css", "map.css")
     for asset in [f"/static/fleet/{name}" for name in names]:
         answer = client.get(asset)
         assert answer.status_code == 200

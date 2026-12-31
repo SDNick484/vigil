@@ -759,6 +759,7 @@ def test_the_page_has_words_for_every_reason(hub_client_for: ClientFor) -> None:
     page = client.get("/live").text
     assert page.index('id="needs"') < page.index('id="panel"')  # above the lanes
     script = client.get("/static/fleet/live.js").text
-    words = script.partition("const REASONS = {")[2].partition("};")[0]
+    reading = client.get("/static/fleet/lanes.js").text
+    words = reading.partition("const REASONS = {")[2].partition("};")[0]
     assert set(REASONS) == {line.split(":")[0].strip() for line in words.strip().splitlines()}
     assert json.dumps("/api/v1/needs-you") in script

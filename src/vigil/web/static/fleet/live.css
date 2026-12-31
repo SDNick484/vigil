@@ -28,7 +28,7 @@
     --quiet: #9fb0b0;
     --seam: #263235;
     --stop: #e5484d;
-    --on-stop: #172022;
+    --on-stop: #0a0f10;
     --caution-line: #d99a12;
     --clear: #3aa76b;
     --possession: #8797a3;
@@ -66,48 +66,48 @@ html { height: 100%; }
   padding: 0;
 }
 .live h1 { margin: 0; font-size: 20px; font-weight: 400; overflow-wrap: anywhere; }
-.live .needed::before {
-  content: "";
-  display: inline-block;
-  width: 14px;
-  height: 14px;
-  margin-right: 10px;
-  background: var(--stop);
-  border: 2px solid var(--ink);
-}
-.live .maybe::before { background: var(--panel); border: 2px dashed var(--stop); }
 .live p { margin: 0; }
 #notice:empty { margin-top: -14px; }
 #notice { max-width: 40em; font-size: 16px; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 
-/* What needs a person. A guess has a dashed mark, and what is only last known a hatched one. */
-#needs {
-  padding: 10px 16px 12px;
+/* What needs a person, a card for each. The mark on a card is the one its run has on the panel: red
+   when a harness reported it, a dashed outline for a guess, and hatched for what is only last known.
+   The card's own edge says the same. */
+#needs { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 24px; }
+#needs h2 { margin: 0; font-size: 20px; font-weight: 400; }
+#needs ol { display: flex; flex: 1; flex-wrap: wrap; gap: 10px; margin: 0; padding: 0; list-style: none; }
+#needs li {
+  position: relative;
+  min-width: 300px;
+  max-width: 560px;
+  padding: 8px 16px 9px 46px;
   background: var(--panel);
   border: 2px solid var(--ink);
   border-radius: 4px;
+  overflow-wrap: anywhere;
 }
-#needs h2 { margin: 0 0 6px; font-size: 14px; font-weight: 400; color: var(--quiet); }
-#needs ol { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-#needs li { position: relative; padding-left: 26px; font-size: 16px; overflow-wrap: anywhere; }
 #needs li::before {
   content: "";
   position: absolute;
-  top: 3px;
-  left: 0;
-  width: 14px;
-  height: 14px;
-  background: var(--stop);
+  top: 12px;
+  left: 14px;
+  width: 16px;
+  height: 16px;
+  background: linear-gradient(var(--on-stop), var(--on-stop)) center / 2px 8px no-repeat var(--stop);
   border: 2px solid var(--ink);
 }
+#needs .guess { border-style: dashed; }
 #needs .guess::before { background: var(--panel); border: 2px dashed var(--stop); }
+#needs .past { border-color: var(--possession); color: var(--quiet); }
 #needs .past::before {
   background: repeating-linear-gradient(45deg, var(--possession) 0 1.5px, var(--panel) 1.5px 5px);
   border: 2px solid var(--possession);
 }
-#needs .past .who, #needs .past .why { color: var(--quiet); }
-#needs .quiet { color: var(--quiet); font-size: 13px; }
+#needs .why { margin-right: 8px; font-size: 16px; }
+#needs .id, #needs .where { color: var(--quiet); }
+#needs p + p { font-size: 13px; }
+#needs .how::after { content: ","; }
 
 #panel {
   position: relative;
@@ -119,6 +119,21 @@ html { height: 100%; }
   overflow: hidden;
 }
 #art { position: absolute; inset: 0; display: block; }
+#folds button {
+  position: absolute;
+  right: 14px;
+  min-height: 24px;
+  padding: 2px 8px;
+  transform: translateY(-50%);
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#folds button:hover { background: var(--seam); }
+#folds button:focus-visible { outline-offset: 1px; }
 #empty { position: absolute; top: 96px; left: 16px; right: 16px; font-size: 16px; }
 #empty { width: fit-content; padding: 4px 8px 4px 0; background: var(--panel); }
 
@@ -168,7 +183,9 @@ html { height: 100%; }
 .line.clear { stroke: var(--clear); }
 .line.stop { stroke: var(--stop); }
 .line.caution { stroke: var(--caution-line); }
-.gap { fill: none; stroke: var(--panel); }
+.core { fill: none; stroke: var(--panel); }
+.handoff { fill: var(--ink); stroke: var(--panel); stroke-width: 2; }
+.handoff.closed { fill: var(--possession); }
 .mark { fill: var(--panel); stroke: var(--ink); stroke-width: 2; }
 .mark.closed { stroke: var(--possession); }
 .mark.stop { fill: var(--stop); stroke: var(--stop); }
@@ -178,13 +195,14 @@ html { height: 100%; }
 .lamp { fill: var(--panel); stroke: var(--ink); stroke-width: 2; }
 .lamp.clear { fill: var(--clear); }
 .lamp.stop { fill: var(--stop); }
+.lamp.maybe { stroke: var(--stop); stroke-dasharray: 4 2.5; }
 .lamp.caution { fill: var(--caution); }
 .lamp.guess { stroke-dasharray: 3 2.2; }
 .husk { stroke: var(--possession); stroke-width: 2; }
 .hatch { stroke: var(--possession); stroke-width: 1.5; }
 .glyph { stroke: var(--on-stop); stroke-width: 2.5; }
 
-/* The one motion: a branch is drawn once, when it first appears. */
+/* The one motion: a branch is drawn once, when its run first appears. */
 .fresh { stroke-dasharray: 1; animation: lay 600ms ease-out both; }
 @keyframes lay {
   from { stroke-dashoffset: 1; }
@@ -200,9 +218,53 @@ html { height: 100%; }
   .live h1 { font-size: 17px; }
   #notice { font-size: 14px; }
   #notice:empty { margin-top: -10px; }
-  #needs { padding: 8px 10px 10px; }
-  #needs li { font-size: 14px; }
-  #needs .quiet { display: block; font-size: 12px; }
+
+  /* The strip board's card: how long, in a band down its side, and beside it what, who, and how
+     certain that is. */
+  #needs { display: block; }
+  #needs h2 { margin-bottom: 6px; font-size: 14px; }
+  #needs ol { display: grid; gap: 8px; }
+  #needs li {
+    display: grid;
+    grid-template-columns: 92px 1fr auto;
+    gap: 1px 6px;
+    min-width: 0;
+    max-width: none;
+    padding: 9px 10px 10px 0;
+  }
+  #needs li::before { top: 11px; left: 11px; z-index: 1; width: 18px; height: 18px; }
+  #needs p { display: contents; }
+  #needs .wait {
+    grid-area: 1 / 1 / 5 / 2;
+    align-self: stretch;
+    margin: -9px 6px -10px 0;
+    padding: 36px 6px 8px 11px;
+    border-right: 2px solid var(--ink);
+    font-size: 14px;
+  }
+  #needs .why { grid-area: 1 / 2 / 2 / 4; margin: 0; font-size: 17px; line-height: 1.25; }
+  #needs .who { grid-area: 2 / 2 / 3 / 3; font-size: 14px; }
+  #needs .id { grid-area: 2 / 3 / 3 / 4; font-size: 12px; align-self: center; }
+  #needs .where { grid-area: 3 / 2 / 4 / 4; font-size: 12px; }
+  #needs .how {
+    grid-area: 4 / 2 / 5 / 4;
+    justify-self: start;
+    margin-top: 5px;
+    padding: 1px 6px;
+    border: 1px solid;
+    font-size: 12px;
+  }
+  #needs .how::after { content: none; }
+  #needs .sure .wait { background: var(--stop); color: var(--on-stop); }
+  #needs .sure::before {
+    background: linear-gradient(var(--stop), var(--stop)) center / 3px 10px no-repeat var(--on-stop);
+    border-color: var(--on-stop);
+  }
+  #needs .guess .wait { border-right: 2px dashed var(--ink); }
+  #needs .guess .how { border-style: dashed; }
+  #needs .past .wait { border-right-color: var(--possession); }
+
+  #folds button { right: 6px; min-width: 28px; min-height: 28px; padding: 2px 6px; }
   #panel { flex: none; }
   #empty { top: 90px; left: 10px; font-size: 14px; }
 }

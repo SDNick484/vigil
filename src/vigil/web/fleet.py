@@ -28,7 +28,7 @@ from vigil.fleet.needs import Contact, needs_you
 from vigil.fleet.needs import to_json as needs_to_json
 from vigil.fleet.needs_facts import read as read_facts
 from vigil.fleet.rollups import folded_rollups
-from vigil.fleet.store import gaps, last_seq, runs_between, state_changes
+from vigil.fleet.store import gaps, last_seq, runs_between, sleeps, state_changes
 from vigil.harness.adapters import VERIFIED_VERSIONS
 from vigil.index.db import to_db
 from vigil.web import state
@@ -74,7 +74,8 @@ def lanes(
     A run whose events in the window have expired (`vigil.fleet.retention`) is summarized: its lane
     has a `summary`, with its `start`, its `end`, its seconds per state in `states`, and `guessed`,
     which says that the run never got an end and `end` is its newest event, and segments only for
-    what is still known in detail.
+    what is still known in detail. Of a run's finished children only the newest get a lane: `folds`
+    says when the others ran, and how many they are. `sleeps` says when each machine was suspended.
 
     On a hub, `contact` says of each machine when it was last heard from, and whether it has been
     silent for too long to say that its runs still are as drawn. Elsewhere it is empty: the machine
@@ -94,6 +95,11 @@ def lanes(
             state_changes(conn, runs, start, end),
             gaps(conn, runs, start, end),
             folded_rollups(conn, [(run.machine, run.run) for run in runs]),
+            [
+                slept
+                for machine in sorted({run.machine for run in runs})
+                for slept in sleeps(conn, machine, start)
+            ],
             start=start,
             end=end,
         )
