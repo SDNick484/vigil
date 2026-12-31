@@ -404,6 +404,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/peers` | The configured [peers](#peers): `name`, `url`, `fetched_at`, `stale` (it could not be reached), `error` (why), `session_count`. Their sessions are not in `/api/v1/sessions`, which lists this machine's only. |
 | `GET /api/v1/machines` | On a hub, the machines it lists, in the config's order: `name`, `url` (null if not configured), `last_snapshot_at` (when it last pushed), `last_seen_at` (when it last pushed or sent a heartbeat), `live_checked_at` (when it last asked `claude` which sessions are live), `stale` (never heard from, or not within `hub_mode.stale_after` seconds), `session_count` and, only when `url` is configured, `machine_url` (the same address, the machine's own vigil: see [Starting a session from another tool](#starting-a-session-from-another-tool)); times are ISO 8601 in UTC or null. `[]` on a vigil that is not a hub. |
 | `GET /api/v1/lanes` | The agent runs of the last `minutes` (1 to 1440, default 180), or of the `minutes` up to `end` (a time with a zone, such as `2026-01-31T18:00:00Z`), laid out for the [live view](#live-view-experimental), which says which runs those are (one that is still running or waiting on you is there however old it is): `lanes`, `links`, `machines`, `start`, `end`, `now`, `cursor`, `contact` (on a hub, per machine: `at`, when it was last heard from, and `silent`), `unverified` (per machine, the harnesses that wrote with an [unverified version](#format-drift)), and `no_waiting` (the harnesses on this machine that cannot say that a session waits for you; empty on a hub, which does not know). A run whose events in that window have [expired](#what-is-kept-and-for-how-long) has a `summary` (`start`, `end`, seconds per state in `states`, and `guessed`, which is true when the run never got an end and `end` is its newest event), which is null for every other run, and segments only for what is still known in detail. 404 when `fleet.enabled` is off, except on a hub. |
+| `GET /api/v1/needs-you` | The runs that [need you](#what-needs-you): `items`, `now`, `next_at` (when the next item is due if nothing happens before then, or null), `no_waiting` (as in the lanes), and `cursor`. What is current comes first, then what was reported, then what has waited longest. Each item has `machine`, `session`, `run`, `harness`, `label`, `kind`, `parent` and `parent_label` (null for a run that no other started), `reason`, `certainty` (`reported` or `inferred`), `since`, `request` (the id of the request, or null), `last_known` (whether it may be out of date), and `known_at` (null when it is current, or when the machine was never heard from). Names, ids, and times only. 404 as above. |
 | `GET /api/v1/map` | One repository as the [map](#map) draws it, on a grid of `cols` (1 to 400) by `rows` (1 to 200) cells, both required, with what agents did in the last `minutes` (1 to 1440, default 180). `repo` is an `id` from `repositories`; without it, the repository used last. Returns `repositories` (`id`, `name`, `at`), `repo`, `listed` (whether git could list its files), `layout` (the name of this set of tiles), `tiles` and `headers` (null when `have` is that name), `changed` (the numbers of the tiles of files that are not committed), `files` (`path`, `tile`, `start` and `end` in a folder's tile, `total` lines, `ranges` of lines per operation, `whole`: the operations whose lines are not known, `agents`, `failed`, `changed`, `last`), `runs` (the agents, each with its `last` use), `harnesses` (`lines`, `paths`, or `none`), `elsewhere` (how many files used in the last day are in no repository; not on a hub), `now`, `minutes`, and `cursor`. 404 when touches are not kept. Needs `observe` or `full`: it holds file paths. On a hub it is about what machines share: each of `repositories` has its `machine`, and `sent` (`machine`, `at`, `silent`) says when the machine of `repo` last sent map data, and whether it is out of contact. |
 | `GET /api/v1/map/stream` | On a hub: `GET /api/v1/stream`, for the map data that machines send. |
 | `GET /api/v1/map/cursor` | On a hub: `{"cursor": <number>}`, which changes with every message of map data. |
@@ -857,6 +858,36 @@ it, is sent as `custom-` and 8 hex digits of its hash. A tool name that is not a
 always sent that way, and MCP tool names are always hashed.
 
 Claude Code and [Antigravity CLI](#antigravity-cli) are the harnesses it knows.
+
+### What needs you
+
+Above the lines, `/live` lists what needs you, on one machine and on a hub. `GET /api/v1/needs-you`
+gives the same list to other tools. Each item says why it is there, and whether the harness reported
+it or vigil inferred it, which the page calls "a guess" and marks with a dashed square:
+
+| Reason | What it means | Known |
+| --- | --- | --- |
+| `permission` | A permission prompt is open, or an agent asked for something and has no answer yet. | Reported |
+| `question` | Claude Code shows a question with answers to pick from. | Reported |
+| `waiting` | The harness says that the session waits for you, and not what for, as [Antigravity CLI](#antigravity-cli) does. | Reported |
+| `asked` | A turn ended, its last message looks like a question, the session is idle, and nothing runs in the background. | Inferred |
+| `failed` | An agent ended with an error, or a hand-off failed. | Reported |
+| `timed_out` | The same, because its time ran out. | Reported |
+| `stalled` | A session is said to be running, and neither it nor any agent it started has done anything for 10 minutes, not counting time that the machine is known to have slept. | Inferred |
+
+- **Subagents count too.** One that waits is listed even when the session that started it looks idle.
+- **An item goes when something happened,** and never because it is old: you answered, the session
+  went on or ended, or, for a failure, what started the agent took another turn.
+- **When a machine is silent, its items stay,** marked with a hatched square and "last known", with
+  the time of the last contact. No new stall is raised for it, because nobody knows. An item is also
+  "last known" while the harness's list of running sessions cannot be read.
+- **These are never listed:** a menu that you opened yourself (such as `/model`), a wait shorter than
+  2 seconds, and a turn that only ended.
+
+Whether a message looks like a question is decided on the machine, and only the yes or no is sent.
+It does when its last line ends in a question mark. So a question with a list of options after it is
+missed, and so is a request without a question mark. Turns that ended before vigil could tell are
+not listed. Red on the page means an item on this list and nothing else. vigil sends no notification.
 
 ### Antigravity CLI
 

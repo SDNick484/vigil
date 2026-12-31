@@ -173,7 +173,7 @@ def test_every_connection_is_closed(hub_app: FastAPI, hub_client_for: ClientFor)
             conn.execute("SELECT 1")
 
 
-API = ("/api/v1/lanes", "/api/v1/fleet/cursor", "/api/v1/stream")
+API = ("/api/v1/lanes", "/api/v1/needs-you", "/api/v1/fleet/cursor", "/api/v1/stream")
 
 
 @pytest.mark.parametrize("path", API)

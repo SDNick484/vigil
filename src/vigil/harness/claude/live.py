@@ -115,6 +115,8 @@ def _run(pid: int, data: Mapping[str, object], modified: float) -> LiveRun | Non
         at=_updated_at(data.get("statusUpdatedAt"), modified),
         version=version if isinstance(version, str) and VERSION.fullmatch(version) else None,
         pid=pid,
+        # The registry does not say how many shells.
+        background=1 if status == "shell" else 0,
     )
 
 
