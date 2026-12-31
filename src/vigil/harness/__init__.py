@@ -246,6 +246,8 @@ class Asked:
     """Everything the request holds, for the owner to read: names and texts."""
     command: str | None = None
     """The whole command line, of a `command`."""
+    paths: tuple[str, ...] = ()
+    """Every path that a `read` or an `edit` names, as the worker wrote them."""
 
 
 class Launcher(Protocol):

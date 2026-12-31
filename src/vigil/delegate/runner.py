@@ -264,6 +264,7 @@ class _Handoff:
         self._order, self._on, self._run, self._folder = order, on, run, folder
         self._commands, self._launcher, self._cancel = commands, launcher, cancel
         self._worker: Worker | None = None
+        self._workspace: Path | None = None
         self._calls = 0
         self._requests = 0
         self._waited = 0
@@ -291,6 +292,7 @@ class _Handoff:
         reason: str | None = "error"
         work = None
         began = time.monotonic()
+        self._workspace = workspace
         try:
             state, reason = self._work(argv, workspace)
         except (AuditError, sqlite3.Error) as error:
@@ -533,7 +535,7 @@ class _Handoff:
     def _asked(self, rpc_id: object, params: Mapping[str, Any]) -> None:
         call = params.get("toolCall")
         asked = self._launcher.asked(call) if isinstance(call, dict) else None
-        answer, rule = judge(asked, self._commands)
+        answer, rule = judge(asked, self._commands, self._workspace)
         if answer == "ask" and self._waited >= MAX_WAITING:
             answer, rule = "refuse", "too-many"
         self._requests += 1

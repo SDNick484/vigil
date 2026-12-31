@@ -625,9 +625,12 @@ command exits, so no polling and no mailbox are needed.
    work, and end with a short summary). The environment starts empty and receives a short list
    of allowed variables. The lead's own environment holds a messaging token, which must not
    reach a worker. The ACP client is vigil's own, about 100 lines, with no added dependency.
-5. **Answer permission requests by policy.** Antigravity does not ask about reads and edits
-   inside the workspace at all, so there is nothing to approve there, and containment is what
-   bounds them. Commands on the repository's allowlist are allowed, because every worker is
+5. **Answer permission requests by policy.** In the spike, with the owner's harness home,
+   Antigravity did not ask about reads and edits inside the workspace at all. With a harness home
+   of its own it does (seen with `agy` 1.6.4 on 2026-12-31): creating a file is a request of kind
+   `edit` with an absolute path. A read or an edit is allowed when every path it names is in the
+   workspace, with links followed, and not in its `.git` folder (ADR 0011, point 4); any other
+   request about a file waits for the owner. Containment is what bounds them either way. Commands on the repository's allowlist are allowed, because every worker is
    contained, and a command with shell syntax never matches. Everything else waits for the
    owner, appears in "needs you", and is denied when its timer runs out (15 minutes by default).
    A request the runner does not recognize is refused. Calls to MCP tools are always outside

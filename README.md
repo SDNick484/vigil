@@ -1315,7 +1315,7 @@ claim until somebody runs them. Work that is neither taken nor discarded is dele
 The exit status is 0 for a finished run, 1 for one that failed, timed out, or was cancelled, and 2
 when vigil refused to start one.
 
-**What the worker may do.** It reads and edits its copy without asking. A command on the list runs
+**What the worker may do.** It reads and edits the files of its copy without waiting for you (its `.git` folder is not among them). A command on the list runs
 without asking, when it is one plain command: one with shell syntax, even inside quotes, is never on
 the list. Everything else waits for you: `vigil delegate run` says so, and with the
 [live view](#live-view-experimental) on it is under [what needs you](#what-needs-you). A request

@@ -60,3 +60,5 @@ standard input and output and forwards permission requests to its client.
 - `agy acp` forwards structured permission requests (66 seen). It does not ask about reads and
   edits inside the workspace, and it ends the turn when a request is denied.
 - Antigravity updated itself from 1.6.3 to 1.6.4 during the spikes.
+- Later, with a harness home made for the run, `agy` 1.6.4 did ask about an edit inside the
+  workspace (2026-12-31). The policy allows it there by ADR 0011, point 4.

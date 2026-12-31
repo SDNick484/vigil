@@ -354,6 +354,25 @@ def test_a_denied_worker_is_asked_to_go_on(office: Office, hand: Hand) -> None:
     assert ("delegate-permission", "refused") in office.audit()
 
 
+def test_an_edit_in_the_workspace_is_allowed_without_the_owner(office: Office, hand: Hand) -> None:
+    """As `agy` 1.6.4 asks when it has a harness home of its own: an edit with an absolute path.
+    What is not in the workspace waits, as `tests/test_delegate_policy.py` shows."""
+    office.worker(
+        "import os\n"
+        "path = os.path.join(os.getcwd(), 'made.txt')\n"
+        "raw = {'Path': path, 'Content': 'made', 'Overwrite': True}\n"
+        "hello()\nprompt()\n"
+        "note(ask({'toolCallId': 'e', 'kind': 'edit', 'rawInput': raw,"
+        " 'locations': [{'path': path}]}))\n"
+        "commit()\nsay('Done.')\nend()\n"
+    )
+    status, out, _ = hand()
+    found = result_of(out)
+    assert (status, found["state"], found["denied_requests"]) == (0, "finished", 0)
+    assert True in office.notes
+    assert ("delegate-permission", "allowed") in office.audit()
+
+
 def test_a_worker_that_is_always_denied_is_asked_three_times(office: Office, hand: Hand) -> None:
     office.worker("hello()\nwhile True:\n    note(prompt())\n    ask({})\n    end()\n")
     status, out, _ = hand()

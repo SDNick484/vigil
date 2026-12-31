@@ -22,7 +22,8 @@ RULES: Mapping[str, str] = {
     "command-not-listed": "The command is not on the list for this repository.",
     "shell-syntax": "The command holds shell syntax, or characters that vigil does not compare.",
     "mcp-tool": "It is a call to an MCP tool, and no list covers those.",
-    "file-access": "It is about a file, and no list covers those.",
+    "file-in-workspace": "It reads or edits files of the workspace only.",
+    "file-access": "It is about a file outside the workspace, or one that vigil cannot place.",
     "unrecognized": "vigil does not know this kind of request.",
     "too-long": "The request is too long to be read.",
     "too-many": "The worker has asked too often in this run.",
@@ -55,8 +56,12 @@ def entry_for(config: DelegateConfig, repo: Path, harness: str | None = None) ->
     raise DelegationError(f"no `[[delegate.allow]]` entry of the config is for {repo.name}")
 
 
-def judge(asked: Asked | None, commands: Sequence[str]) -> tuple[Answer, str]:
-    """What to answer a request, and the code of the rule that says so (`RULES`)."""
+def judge(
+    asked: Asked | None, commands: Sequence[str], workspace: Path | None = None
+) -> tuple[Answer, str]:
+    """What to answer a request, and the code of the rule that says so (`RULES`). `workspace` is
+    the folder the worker is contained in: a read or an edit of its files alone is allowed there
+    (ADR 0011, point 4), and with no workspace every request about a file waits."""
     if asked is None:
         return "refuse", "unrecognized"
     if sum(len(name) + len(text) for name, text in asked.shown) > MAX_SHOWN:
@@ -64,6 +69,8 @@ def judge(asked: Asked | None, commands: Sequence[str]) -> tuple[Answer, str]:
     if asked.kind == "mcp":
         return "ask", "mcp-tool"
     if asked.kind != "command" or asked.command is None:
+        if workspace is not None and _all_inside(asked.paths, workspace):
+            return "allow", "file-in-workspace"
         return "ask", "file-access"
     words = _words(asked.command)
     if words is None:
@@ -73,6 +80,26 @@ def judge(asked: Asked | None, commands: Sequence[str]) -> tuple[Answer, str]:
         if words[: len(listed)] == listed:
             return "allow", "command-listed"
     return "ask", "command-not-listed"
+
+
+def _all_inside(paths: Sequence[str], workspace: Path) -> bool:
+    """Whether there is a path, and every one is absolute and, with its links followed as far as
+    they exist now, in `workspace` and not in its `.git`: a hook written there would run later."""
+    try:
+        root = workspace.resolve(strict=True)
+    except OSError:
+        return False
+    for text in paths:
+        path = Path(text)
+        if "\0" in text or not path.is_absolute():
+            return False
+        try:
+            real = path.resolve()
+        except OSError, RuntimeError:
+            return False
+        if real == root or not real.is_relative_to(root) or ".git" in real.relative_to(root).parts:
+            return False
+    return bool(paths)
 
 
 def _words(line: str) -> list[str] | None:

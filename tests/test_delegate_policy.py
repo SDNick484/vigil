@@ -135,7 +135,47 @@ def test_a_request_about_a_file_waits_and_shows_every_path(kind: str) -> None:
         ("More", "1"),
         ("new text", "placeholder"),
     )
+    assert asked.paths == ("/srv/a", "/srv/b", "/srv/c")
     assert judge(asked, COMMANDS) == ("ask", "file-access")
+
+
+def _file(kind: str, *paths: Path | str) -> Asked | None:
+    first, *rest = (str(path) for path in paths)
+    return LAUNCHER.asked(call(kind, Path=first) | {"locations": [{"path": one} for one in rest]})
+
+
+@pytest.mark.parametrize("kind", ["read", "edit"])
+def test_a_file_of_the_workspace_is_allowed_and_any_other_waits(kind: str, tmp_path: Path) -> None:
+    workspace, outside = tmp_path / "workspace", tmp_path / "outside"
+    (workspace / ".git" / "hooks").mkdir(parents=True)
+    (workspace / "src").mkdir()
+    outside.mkdir()
+    (workspace / "way-out").symlink_to(outside)
+    (workspace / "link-to-git").symlink_to(workspace / ".git")
+    inside = ("allow", "file-in-workspace")
+    waits = ("ask", "file-access")
+    assert judge(_file(kind, workspace / "new.txt"), COMMANDS, workspace) == inside
+    assert (
+        judge(_file(kind, workspace / "src" / "a.py", workspace / "b"), COMMANDS, workspace)
+        == inside
+    )
+    assert judge(_file(kind, workspace / "new" / "deep" / "c"), COMMANDS, workspace) == inside
+    # With no workspace named, nothing about a file is allowed.
+    assert judge(_file(kind, workspace / "new.txt"), COMMANDS) == waits
+    for path in (
+        outside / "a",
+        workspace / ".." / "outside" / "a",
+        workspace / "way-out" / "a",
+        workspace / ".git" / "hooks" / "pre-commit",
+        workspace / "link-to-git" / "config",
+        workspace,
+        "new.txt",
+        "~/new.txt",
+    ):
+        assert judge(_file(kind, path), COMMANDS, workspace) == waits, path
+    # One path outside is enough.
+    assert judge(_file(kind, workspace / "a", outside / "b"), COMMANDS, workspace) == waits
+    assert judge(_file(kind, workspace / "a"), COMMANDS, tmp_path / "gone") == waits
 
 
 @pytest.mark.parametrize(

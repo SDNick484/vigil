@@ -36,7 +36,7 @@ class AntigravityLauncher:
             if paths is None:
                 return None
             shown = (*(("path", path) for path in paths), *_rest(raw, _PATH), *_diffs(call))
-            return Asked(kind, shown)
+            return Asked(kind, shown, paths=paths)
         return None
 
 
