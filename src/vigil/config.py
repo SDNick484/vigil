@@ -10,6 +10,7 @@ from typing import Any, Literal, cast, get_args
 from urllib.parse import urlsplit
 
 from vigil.flags import FlagRefused, check
+from vigil.harness import ANTIGRAVITY
 from vigil.paths import config_path
 
 Launcher = Literal["auto", "bg", "tmux"]
@@ -211,12 +212,35 @@ class AntigravityConfig:
     says that a session waits for a person. The database holds message text too."""
 
 
+WORKERS = (ANTIGRAVITY,)
+"""The harnesses that `[[delegate.allow]]` may name: those that vigil can contain
+(`vigil.harness.adapters.SIGN_INS`)."""
+
+
+@dataclass(frozen=True)
+class DelegateAllow:
+    """One `[[delegate.allow]]` entry: who may work on a copy of one repository, and with which
+    commands the owner need not be asked about."""
+
+    repo: Path
+    harnesses: tuple[str, ...]
+    commands: tuple[str, ...] = ()
+    """Each is the first words of a command line: `git status` covers `git status --short`."""
+
+
 @dataclass(frozen=True)
 class DelegateConfig:
-    """`[delegate]`: handing tasks to other agents, which vigil cannot do yet."""
+    """`[delegate]`: handing tasks to other agents (`vigil delegate`)."""
 
     enabled: bool = False
-    """Needs `server.loopback_actions = "login"`: a worker can reach this machine's loopback."""
+    """Needs `server.loopback_actions = "login"`: a second way to keep a worker off the routes that
+    act, beside the network of its own that its sandbox has."""
+    max_concurrent: int = 2
+    max_minutes: int = 30
+    """How long a worker may take. The time a request waits for the owner does not count."""
+    approval_timeout_minutes: int = 15
+    """How long a request waits before it is denied."""
+    allow: tuple[DelegateAllow, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -610,7 +634,8 @@ def _parse_antigravity(raw: dict[str, Any]) -> AntigravityConfig:
 
 def _parse_delegate(raw: dict[str, Any], server: ServerConfig) -> DelegateConfig:
     table = _table(raw, "delegate")
-    _check_keys(table, {"enabled"}, "delegate")
+    limits = {"max_concurrent": 10, "max_minutes": 240, "approval_timeout_minutes": 240}
+    _check_keys(table, {"enabled", "allow", *limits}, "delegate")
     enabled = table.get("enabled", DelegateConfig().enabled)
     if not isinstance(enabled, bool):
         raise ConfigError("`delegate.enabled` must be true or false")
@@ -619,7 +644,44 @@ def _parse_delegate(raw: dict[str, Any], server: ServerConfig) -> DelegateConfig
             '`delegate.enabled = true` needs `server.loopback_actions = "login"`: a worker can '
             "reach vigil on 127.0.0.1, and could otherwise have it start an unconfined session"
         )
-    return DelegateConfig(enabled=enabled)
+    numbers: dict[str, int] = {}
+    for key, most in limits.items():
+        value = table.get(key, getattr(DelegateConfig(), key))
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= most:
+            raise ConfigError(f"`delegate.{key}` must be an integer from 1 to {most}")
+        numbers[key] = value
+    return DelegateConfig(enabled=enabled, allow=_delegate_allow(table.get("allow", [])), **numbers)
+
+
+_COMMAND_WORDS = re.compile(r"[A-Za-z0-9._/:=@%+,-]+( [A-Za-z0-9._/:=@%+,-]+)*")
+
+
+def _delegate_allow(value: Any) -> tuple[DelegateAllow, ...]:
+    if not isinstance(value, list) or not all(isinstance(item, dict) for item in value):
+        raise ConfigError("`delegate.allow` must be an array of tables ([[delegate.allow]])")
+    entries: list[DelegateAllow] = []
+    for number, table in enumerate(cast(list[dict[str, Any]], value), start=1):
+        where = f"delegate.allow[{number}]"
+        _check_keys(table, {"repo", "harnesses", "commands"}, where)
+        for key in ("repo", "harnesses"):
+            if key not in table:
+                raise ConfigError(f"`{where}.{key}` is missing")
+        repo = Path(os.path.normpath(_token_path(table["repo"], f"{where}.repo")))
+        if any(char in str(repo) for char in "*?["):
+            raise ConfigError(f"`{where}.repo` takes no wildcards: name the repository's folder")
+        harnesses = _string_list(table["harnesses"], f"{where}.harnesses")
+        if not harnesses or not set(harnesses) <= set(WORKERS):
+            raise ConfigError(f"`{where}.harnesses` must list one or more of {', '.join(WORKERS)}")
+        commands = _string_list(table.get("commands", []), f"{where}.commands")
+        for command in commands:
+            if len(command) > 200 or not _COMMAND_WORDS.fullmatch(command):
+                raise ConfigError(
+                    f"`{where}.commands`: {command!r} must be plain words, one space apart"
+                )
+        if any(entry.repo == repo for entry in entries):
+            raise ConfigError(f"`{where}.repo`: {table['repo']!r} is listed twice")
+        entries.append(DelegateAllow(repo, tuple(harnesses), tuple(commands)))
+    return tuple(entries)
 
 
 MACHINE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,62}")
@@ -893,8 +955,10 @@ def load_config(path: Path | None = None) -> Config:
     `[[machines]]` without it, a `[[machines]]` entry without a valid, unique name, or a `[hub]`
     without a valid URL, exactly one credential, a `live_interval` of 60 to 3600, a `share` of
     `snippets`, `titles`, or `none`, and `machine` set to a machine name (`MACHINE_NAME`), or
-    with `mode = "hub"`; and on `[delegate] enabled = true` without
-    `server.loopback_actions = "login"`.
+    with `mode = "hub"`; on `[delegate] enabled = true` without
+    `server.loopback_actions = "login"`; and on a `[delegate]` limit out of range, or a
+    `[[delegate.allow]]` entry without a folder of its own and a harness that can be a worker, or
+    with a command that is more than plain words.
     """
     path = path if path is not None else config_path()
     try:

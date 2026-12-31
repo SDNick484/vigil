@@ -1,6 +1,7 @@
-"""Antigravity CLI as a `vigil.harness.Harness`: observed only, from its transcripts, the link files
-of its subagents, the locks of its open sessions, and, when allowed, one flag of its summaries. The
-work is in the modules beside this one."""
+"""Antigravity CLI as a `vigil.harness.Harness`. The sessions its owner runs are only observed: from
+their transcripts, the link files of their subagents, the locks of the open ones, and, when allowed,
+one flag of the summaries. As a worker it is started by `vigil delegate` alone. The work is in the
+modules beside this one."""
 
 import os
 from collections.abc import Collection, Mapping
@@ -50,8 +51,8 @@ class Antigravity:
             waiting="unknown" if self.flags is None else "yes",
             subagents="yes",
             usage="yes",
-            launch="no",
-            answer="no",
+            launch="yes",
+            answer="yes",
             touches="paths",
         )
 
@@ -59,7 +60,10 @@ class Antigravity:
         return program.installed()
 
     def launcher(self) -> Launcher | None:
-        return None
+        # Here, because a hub loads this module and must not load that one.
+        from vigil.harness.antigravity.launch import AntigravityLauncher
+
+        return AntigravityLauncher()
 
     def root(self) -> Path:
         return files.brain(self.home)

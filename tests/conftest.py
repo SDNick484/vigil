@@ -826,3 +826,13 @@ def break_index(path: Path, table: str, key: str) -> None:
             entry,
         ),
     )
+
+
+# Hand-offs to a worker (#123).
+from tests.handoff import Office, make_office  # noqa: E402
+
+
+@pytest.fixture
+def office(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Office:
+    """A repository that may be delegated, with a fake `agy` to be scripted (`Office.worker`)."""
+    return make_office(tmp_path, monkeypatch.setenv)

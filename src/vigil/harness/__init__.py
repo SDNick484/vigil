@@ -5,7 +5,7 @@ is where the rest of vigil gets them. An adapter reads and never writes. Decisio
 
 import re
 from collections import Counter
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -16,7 +16,8 @@ from vigil.fleet.events import Event
 CLAUDE_CODE = "claude-code"
 """The `Harness.id` of Claude Code, the only harness that vigil can resume, start, and review."""
 ANTIGRAVITY = "antigravity"
-"""The `Harness.id` of Antigravity CLI, which vigil only observes."""
+"""The `Harness.id` of Antigravity CLI. vigil observes the sessions its owner runs, and starts it as
+a contained worker (`vigil delegate`)."""
 
 type Support = Literal["yes", "no", "unknown"]
 """Whether an adapter can tell or do something. `unknown`: it cannot tell, so a page must not say
@@ -39,7 +40,7 @@ class Capabilities:
     launch: Support
     """It has a `Launcher`."""
     answer: Support
-    """It can answer a permission request."""
+    """It can answer a permission request, of a worker that vigil started."""
     touches: Literal["lines", "paths", "none"]
     """What it tells of the files a tool call used (`Touch`): the files with their lines where they
     are known, the files only, or nothing."""
@@ -235,8 +236,31 @@ class LiveRun:
     does, whatever the harness says of how much."""
 
 
+@dataclass(frozen=True, slots=True)
+class Asked:
+    """What a worker asks permission for, when its shape is a known one. It holds the worker's own
+    words, so nothing of it goes into an event or the audit log."""
+
+    kind: Literal["command", "mcp", "read", "edit"]
+    shown: tuple[tuple[str, str], ...]
+    """Everything the request holds, for the owner to read: names and texts."""
+    command: str | None = None
+    """The whole command line, of a `command`."""
+    paths: tuple[str, ...] = ()
+    """Every path that a `read` or an `edit` names, as the worker wrote them."""
+
+
 class Launcher(Protocol):
-    """Starts workers. No adapter has one yet: `docs/design.md`, section 7."""
+    """What `vigil delegate` needs to run a harness as a worker over the Agent Client Protocol. Only
+    `vigil delegate run` asks for one, and a hub never loads an adapter's."""
+
+    @property
+    def args(self) -> Sequence[str]:
+        """The arguments that make the harness's program speak the protocol."""
+
+    def asked(self, call: Mapping[str, object]) -> Asked | None:
+        """The request in the `toolCall` of `session/request_permission`, or None when it is not
+        fully understood: then it is refused."""
 
 
 class Harness(Protocol):
@@ -253,7 +277,7 @@ class Harness(Protocol):
         """The installed program, or None when there is none that answers."""
 
     def launcher(self) -> Launcher | None:
-        """None: vigil only observes this harness."""
+        """What starts it as a worker. None: vigil only observes this harness."""
 
     # Where a session's transcript is.
 

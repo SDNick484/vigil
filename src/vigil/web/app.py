@@ -287,10 +287,14 @@ def create_app(
         # In the background: nothing waits for a store that somebody else holds.
         keep_or_discard = touches.run if config.fleet.keeps_touches else touches.discard
         expiring = asyncio.create_task(keep_or_discard(touches_path()), name="vigil-touches")
+        # Here, because a hub loads this module and nothing that could start a worker.
+        from vigil.delegate import upkeep
+
+        tidying = asyncio.create_task(upkeep.run(config), name="vigil-delegations")
         try:
             yield
         finally:
-            await fleet_service.end(expiring, sharing)
+            await fleet_service.end(expiring, sharing, tidying)
             if web.fleet_tasks is not None:
                 await fleet_service.stop(web.feed, web.fleet_tasks)
                 web.fleet_tasks = None

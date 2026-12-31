@@ -13,6 +13,9 @@ All notable changes to this project are recorded here, in the style of
 - The sandbox for a delegated worker (`vigil.delegate.sandbox`), which nothing uses yet: bubblewrap with a harness home made for the run, an environment that starts empty, and a network without this machine's loopback. Where it cannot start, vigil will start no worker (#122).
 - `vigil doctor` says whether that sandbox starts on this machine, and how to install what it needs. While `delegate.enabled` is off, one that does not start is only a warning (#122).
 - `scripts/manual/probe_sandbox.py`, run by hand, tries to get out of the sandbox and says what it hides (#122).
+- `vigil delegate`: a Claude Code session can hand a bounded task to a contained Antigravity worker, and take or discard the measured result. Off unless `[delegate] enabled = true` and the repository is in `[[delegate.allow]]`. What the policy does not cover waits for `vigil delegate answer` at a terminal. Upgrade a hub before the machines: an older one drops the event with the hash of the task (#123).
+- A delegated worker reads and edits the files of its workspace without waiting for the owner, when every path that the request names is in the workspace and not in its `.git` folder: with a harness home of its own, Antigravity asks about them (#123).
+- `scripts/manual/hand_off.py`, run by hand, makes one real hand-off with a request to answer, and reports it without any text of yours (#123).
 
 ### Fixed
 - Two tests of what is sent to a hub no longer fail now and then on a busy machine: they looked for the touches of a call a moment before they were stored.

@@ -23,18 +23,23 @@ from vigil.fleet.store import (
     append,
     batch_after,
     epoch,
+    gaps,
     get_cursor,
     get_source,
+    idle_sessions,
     ingest,
     last_seq,
     live_states,
     open_store,
     run_state,
     runs_between,
+    runs_named,
     set_cursor,
     set_source,
     state_changes,
+    stateless_sessions,
 )
+from vigil.index.db import to_db
 from vigil.paths import fleet_path
 
 HOUR = timedelta(hours=1)
@@ -486,6 +491,44 @@ def test_live_states_are_the_main_runs_not_known_to_be_idle(
         ("s3", "unknown", None, T0),
     ]
     assert live_states(fleet_db, "desk", "another-harness") == []
+
+
+def test_a_worker_is_not_among_the_runs_that_a_registry_would_list(
+    fleet_db: sqlite3.Connection,
+) -> None:
+    """A collector ends what its harness lists no more, and no harness lists a worker."""
+    worker = {"vigil.run.kind": "worker"}
+    for run, state in (("w1", "running"), ("w2", "idle"), ("w3", None)):
+        started = make_event(
+            name="session.started", at=T0, run=run, session=run, attrs=worker, source="runner"
+        )
+        said = [] if state is None else [state_event(run, T0 + minutes(1), state)]
+        append(fleet_db, [started, *said])
+    assert live_states(fleet_db, "desk", "claude-code") == []
+    assert idle_sessions(fleet_db, "desk", "claude-code") == []
+    assert stateless_sessions(fleet_db, "desk", "claude-code") == []
+
+
+def test_what_becomes_of_a_hand_off_does_not_reopen_its_run(fleet_db: sqlite3.Connection) -> None:
+    ended = make_event(name="session.ended", at=T0 + minutes(5), run="w1", session="w1")
+    append(fleet_db, [state_event("w1", T0, "running"), ended])
+    taken = make_event(
+        name="handoff.changed",
+        at=T0 + HOUR,
+        run="w1",
+        session="w1",
+        attrs={"vigil.handoff.id": "w1", "vigil.handoff.state": "taken"},
+    )
+    append(fleet_db, [taken])
+    [run] = runs_named(fleet_db, "desk", ["w1"]).values()
+    assert run.ended_at == run.last_event_at == T0 + minutes(5)
+    assert gaps(fleet_db, [run], T0, T0 + 2 * HOUR) == []
+    [rollup] = fleet_db.execute("SELECT * FROM rollups WHERE run = 'w1'")
+    assert (rollup["handoff"], rollup["ended_at"]) == ("taken", to_db(T0 + minutes(5)))
+    # The same event with a state of the run itself does.
+    append(fleet_db, [replace(taken, id="0" * 32, attrs={"vigil.handoff.state": "running"})])
+    [run] = runs_named(fleet_db, "desk", ["w1"]).values()
+    assert run.ended_at is None
 
 
 def test_run_state_is_the_recorded_state_of_a_main_run(fleet_db: sqlite3.Connection) -> None:

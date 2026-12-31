@@ -274,9 +274,11 @@ def test_no_code_makes_the_confinement_of_the_tests() -> None:
 
 
 def test_who_starts_a_program_and_who_uses_the_package() -> None:
-    """Only `gitsafe`, and `sandbox` to try whether a sandbox starts, start a program. Outside the
-    package, the map lists a repository's files with it and can do nothing else, and `vigil doctor`
-    tries the sandbox and can do nothing else."""
+    """Only `gitsafe`, `sandbox` to try whether a sandbox starts, and `worker` start a program, and
+    `worker` starts one. Outside the package, the map lists a repository's files with it and can do
+    nothing else, `vigil doctor` tries the sandbox and can do nothing else, the service looks after
+    what was left behind and can do nothing else, and `vigil delegate` is the one that runs a
+    worker."""
     package = SRC / "delegate"
     the_doctor = SRC / "commands" / "doctor.py"
     the_map = SRC / "touches" / "repository.py"
@@ -294,10 +296,20 @@ def test_who_starts_a_program_and_who_uses_the_package() -> None:
             ]
             used = set(re.findall(r"\bsandbox\.(\w+)", text))
             assert used == {"check", "SandboxError", "NotContained"}
+        elif path == SRC / "web" / "app.py":
+            assert re.findall(r"^[ \t]*(?:from|import) .*delegate.*$", text, re.MULTILINE) == [
+                "        from vigil.delegate import upkeep"
+            ]
+            assert set(re.findall(r"\bupkeep\.(\w+)", text)) == {"run"}
+        elif path == SRC / "commands" / "delegate.py":
+            assert "subprocess" not in text and "os.system" not in text
         elif package not in path.parents:
             assert "vigil.delegate" not in text, path
         elif path.name == "sandbox.py":
             assert re.findall(r"subprocess\.(run|Popen|call|check_\w+)\(", text) == ["run"]
+            assert "os.system" not in text
+        elif path.name == "worker.py":
+            assert re.findall(r"subprocess\.(run|Popen|call|check_\w+)\(", text) == ["Popen"]
             assert "os.system" not in text
         elif path.name != "gitsafe.py":
             assert "subprocess" not in text and "os.system" not in text, path
