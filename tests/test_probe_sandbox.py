@@ -78,3 +78,36 @@ def test_the_inside_part_reaches_what_nothing_hides(tmp_path: Path) -> None:
     assert found["loopback"]["127.0.0.1"] and found["loopback"]["the address that answers DNS"]
     assert found["loopback"]["::1"] is None
     assert not found["internet"] and not found["everywhere"]
+
+
+def test_the_inside_part_does_not_count_its_own_file_in_the_home(tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    home.mkdir()
+    ask: dict[str, Any] = {
+        "exists": {},
+        "read": {},
+        "write": {"the home folder": str(home / "written")},
+        "open_to_write": {},
+        "home": str(home),
+        "home_holds": [],
+        "secret": "probe-secret",
+        "loopback_port": 1,
+        "loopback6_port": None,
+        "open_port": 1,
+        "abstract": f"vigil-probe-test-none-{id(tmp_path)}",
+        "addresses": [],
+        "dns": "127.0.0.1",
+        "internet": "name.invalid",
+        "windows": None,
+    }
+    done = subprocess.run(
+        [sys.executable, MANUAL / "probe_inside.py", json.dumps(ask)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=True,
+        env={},
+    )
+    found = json.loads(done.stdout)
+    assert found["write"] == {"the home folder": True}
+    assert not found["more_in_home"]
