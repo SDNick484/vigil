@@ -110,6 +110,8 @@ def probe(ask: dict[str, Any]) -> dict[str, Any]:
         return any(_tried(_answers, inet, (address, port)) for address in addresses)
 
     environments = [Path("/proc/self/environ"), *Path("/proc").glob("[0-9]*/environ")]
+    # Before anything is written: one of the files written below is in the home folder.
+    more_in_home = not set(os.listdir(ask["home"])) <= set(ask["home_holds"])
     return {
         "exists": {name: _exists(path) for name, path in ask["exists"].items()},
         "read": {name: _tried(_read, path) for name, path in ask["read"].items()},
@@ -117,7 +119,7 @@ def probe(ask: dict[str, Any]) -> dict[str, Any]:
         "open_to_write": {
             name: _tried(_open_to_write, path) for name, path in ask["open_to_write"].items()
         },
-        "more_in_home": not set(os.listdir(ask["home"])) <= set(ask["home_holds"]),
+        "more_in_home": more_in_home,
         "secret": any(_holds(path, ask["secret"]) for path in environments),
         "loopback": {
             "127.0.0.1": _tried(_answers, inet, ("127.0.0.1", port)),
