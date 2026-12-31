@@ -8,13 +8,14 @@ from tests.conftest import T0
 from vigil.fleet.lanes import (
     MAX_FINISHED_CHILDREN,
     WORKING_FOR,
+    Fold,
     Layout,
     Link,
     Segment,
     layout,
     to_json,
 )
-from vigil.fleet.store import MAX_DEPTH, RunRow, StateChange
+from vigil.fleet.store import MAX_DEPTH, RunRow, Sleep, StateChange
 
 W0, W1 = T0, T0 + timedelta(hours=2)
 
@@ -222,8 +223,10 @@ def test_forty_eight_finished_children_collapse() -> None:
     result = layout(runs, [], start=W0, end=W1)
     (parent,) = [lane for lane in result.lanes if lane.run == "s1"]
     assert parent.hidden_children == 40 and len(result.lanes) == 1 + MAX_FINISHED_CHILDREN
-    assert [lane.run for lane in result.lanes[1:]] == [f"a{i}" for i in range(40, 48)]
-    assert [link.child for link in result.links] == [f"a{i}" for i in range(40, 48)]
+    assert [lane.run for lane in result.lanes[1:]] == [f"a{i}" for i in reversed(range(40, 48))]
+    assert [link.child for link in result.links] == [f"a{i}" for i in reversed(range(40, 48))]
+    # They ran one after the other, so they are one stretch of the parent's line.
+    assert parent.folds == (Fold(T0, T0 + minute(40), 40),)
 
 
 def test_a_collapsed_child_takes_its_subtree_with_it() -> None:
@@ -231,7 +234,7 @@ def test_a_collapsed_child_takes_its_subtree_with_it() -> None:
     runs += [run_row(f"a{i}", parent="s1", at=i, ended=i + 1) for i in range(10)]
     runs += [run_row(f"b{i}", parent=f"a{i}", at=i, ended=i + 1) for i in range(10)]
     result = layout(runs, [], start=W0, end=W1)
-    expected = ["s1"] + [name for i in range(2, 10) for name in (f"a{i}", f"b{i}")]
+    expected = ["s1"] + [name for i in reversed(range(2, 10)) for name in (f"a{i}", f"b{i}")]
     assert [lane.run for lane in result.lanes] == expected
     assert [link.child for link in result.links] == expected[1:]
     assert [lane.hidden_children for lane in result.lanes] == [2] + [0] * 16
@@ -243,10 +246,68 @@ def test_a_finished_child_with_a_running_descendant_is_always_kept() -> None:
     runs += [run_row("b0", parent="a0", at=0, ended=1), run_row("c0", parent="b0", at=0)]
     result = layout(runs, [], start=W0, end=W1)
     # a0 does not count toward the eight, so only a1 of the other nine is left out.
-    assert [lane.run for lane in result.lanes] == ["s1", "a0", "b0", "c0"] + [
-        f"a{i}" for i in range(2, 10)
+    assert [lane.run for lane in result.lanes] == [
+        "s1",
+        *(f"a{i}" for i in reversed(range(2, 10))),
+        *("a0", "b0", "c0"),
     ]
     assert result.lanes[0].hidden_children == 1
+
+
+def test_hidden_children_that_ran_apart_are_told_apart() -> None:
+    times = [(-9, -2), (1, 5), (4, 6), (6, 7), (9, 9), (-5, 3)]  # before the window, or into it
+    hidden = [run_row(f"h{i}", parent="s1", at=a, ended=b) for i, (a, b) in enumerate(times)]
+    newest = [run_row(f"n{i}", parent="s1", at=60, ended=61) for i in range(MAX_FINISHED_CHILDREN)]
+    runs = [run_row("s1"), *hidden, *newest]
+    parent = layout(runs, [], start=W0, end=W1).lanes[0]
+    assert parent.hidden_children == 5 and parent.folds == (
+        Fold(W0, T0 + minute(7), 4),
+        Fold(T0 + minute(9), T0 + minute(9), 1),
+    )
+
+
+def test_no_branch_meets_another_line_on_its_way_down() -> None:
+    """A branch leaves its parent's line when the child starts, and passes the rows between. A line
+    in one of those that had started by then would be crossed."""
+    starts = {"a1": 5, "a2": 30, "a3": 12, "a4": 30, "a5": 1}
+    runs = [run_row("s1"), run_row("s2", at=3)]
+    runs += [run_row(name, parent="s1", at=at) for name, at in starts.items()]
+    runs += [run_row(f"b{at}", parent="a1", at=at) for at in (6, 20, 8)]
+    runs += [run_row("c1", parent="b8", at=9), run_row("c2", parent="b8", at=40, ended=41)]
+    result = layout(runs, [], start=W0, end=W1)
+    lanes = {lane.run: lane for lane in result.lanes}
+    assert len(result.links) == 10
+    for link in result.links:
+        between = result.lanes[lanes[link.parent].row + 1 : lanes[link.child].row]
+        assert all(lane.start >= link.at for lane in between), link
+
+
+def test_sessions_that_are_over_come_after_those_that_go_on() -> None:
+    runs = [
+        run_row("over", ended=10),
+        run_row("last", at=1, ended=90),
+        run_row("busy", at=2, ended=20),  # over, but for a subagent
+        run_row("a1", parent="busy", at=3),
+        run_row("open", at=4),
+    ]
+    result = layout(runs, [], start=W0, end=W1)
+    assert [lane.run for lane in result.lanes] == ["busy", "a1", "open", "last", "over"]
+
+
+def test_sleep_is_told_per_machine_and_once() -> None:
+    def slept(machine: str, start: int, end: int) -> Sleep:
+        return Sleep(machine, T0 + minute(start), T0 + minute(end))
+
+    told = [
+        slept("desk", 50, 60),
+        slept("desk", -30, 10),  # since before the window
+        slept("desk", 20, 40),
+        slept("desk", 30, 45),  # the same sleep, told again
+        slept("desk", -90, -80),
+        slept("elsewhere", 20, 40),
+    ]
+    result = layout([run_row("s1")], [], sleeps=told, start=W0, end=W1)
+    assert result.sleeps == (slept("desk", 0, 10), slept("desk", 20, 45), slept("desk", 50, 60))
 
 
 def test_eleven_live_children_are_all_kept() -> None:

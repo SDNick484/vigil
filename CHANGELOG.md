@@ -8,6 +8,7 @@ All notable changes to this project are recorded here, in the style of
 
 ### Added
 - A Gentoo ebuild for the release, `dev-util/vigil-0.3.0` (`~amd64`), beside the live one.
+- The live page has its look, a signal panel: finished subagents fold into a numbered loop over their parent's line, a machine's sleep is a gap, a worker's line is two rails, and what needs you is a card, first on a phone. `GET /api/v1/lanes` has `folds` and `sleeps`, with sessions that are over last and the newest subagent first. CI runs the page's script in node (#118).
 - `vigil doctor` checks each of vigil's own databases for damage, `vigil doctor --repair` backs up a damaged one and builds its indexes again, and the service's log says that a store is damaged in place of `DatabaseError` (#175).
 - A "needs you" list above the lines of the live page and at `GET /api/v1/needs-you`, on a machine and on a hub: open permission prompts and questions, turns that ended with what looks like a question, and runs that failed, timed out, or stalled, each with its reason and whether it was reported or inferred. Upgrade the hub before the machines (fleet migration 0007).
 - The sandbox for a delegated worker (`vigil.delegate.sandbox`), which nothing uses yet: bubblewrap with a harness home made for the run, an environment that starts empty, and a network without this machine's loopback. Where it cannot start, vigil will start no worker (#122).

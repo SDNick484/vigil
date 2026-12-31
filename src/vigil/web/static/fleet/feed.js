@@ -16,19 +16,19 @@ const TOLD_WITHIN = 5_000;
 const STREAM_AGAIN = 5 * MIN;
 
 // Whether a read found news that the stream has not told of.
-const isBehind = (told, found) => found > told;
+export const isBehind = (told, found) => found > told;
 
 // Whether to give up on the stream and poll: it is closed for good, it keeps failing, it has been
 // `opening` for too long, or it is open and has been `behind` for too long. Both are times in
 // milliseconds, and null when it is not so.
-const givesUp = ({ closed, errors, opening, behind }) => closed || errors >= MAX_ERRORS
+export const givesUp = ({ closed, errors, opening, behind }) => closed || errors >= MAX_ERRORS
   || (opening !== null && opening >= OPEN_WITHIN) || (behind !== null && behind >= TOLD_WITHIN);
 
 // Whether a page that polls should try the stream again, `since` milliseconds after it gave up.
-const triesAgain = (since) => since >= STREAM_AGAIN;
+export const triesAgain = (since) => since >= STREAM_AGAIN;
 
 // Where that try starts: one before the last news, so that a stream that works tells it at once.
-const tryFrom = (cursor) => Math.max(0, cursor - 1);
+export const tryFrom = (cursor) => Math.max(0, cursor - 1);
 
 // `url()` is what to read. `take(raw)` keeps an answer, or returns a promise of having done so, and
 // `cursor()` is the one in it, or null with none. Then one of these shows it: `live()`; `stale(say)`,

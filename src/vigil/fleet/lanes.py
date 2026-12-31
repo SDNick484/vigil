@@ -5,13 +5,13 @@ machine whose clock is wrong cannot draw outside it."""
 
 import dataclasses
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
 from vigil.fleet.rollups import Rollup
-from vigil.fleet.store import LASTING, MAX_DEPTH, Gap, RunRow, StateChange
+from vigil.fleet.store import LASTING, MAX_DEPTH, Gap, RunRow, Sleep, StateChange
 
 MAX_FINISHED_CHILDREN = 8
 """How many of a parent's finished children get a lane, the newest ones, not counting those with a
@@ -46,6 +46,15 @@ class Summary:
 
 
 @dataclass(frozen=True, slots=True)
+class Fold:
+    """A time in which children that get no lane ran."""
+
+    start: datetime
+    end: datetime
+    count: int
+
+
+@dataclass(frozen=True, slots=True)
 class Lane:
     """One run's row."""
 
@@ -62,8 +71,12 @@ class Lane:
     """None while the run has not ended."""
     segments: tuple[Segment, ...]
     hidden_children: int
+    """How many of its finished children get no lane."""
     summary: Summary | None = None
     """Set when the run is summarized: its segments then start where its detail does, if at all."""
+    folds: tuple[Fold, ...] = ()
+    """When the hidden children ran, oldest first: those that overlap are one, so the counts add up
+    to `hidden_children`."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,6 +98,8 @@ class Layout:
     machines: tuple[str, ...]
     lanes: tuple[Lane, ...]
     links: tuple[Link, ...]
+    sleeps: tuple[Sleep, ...] = ()
+    """When each of `machines` slept, oldest first for each, and no two at one time."""
 
 
 def layout(
@@ -92,6 +107,7 @@ def layout(
     changes: Sequence[StateChange],
     gaps: Sequence[Gap] = (),
     rollups: Sequence[Rollup] = (),
+    sleeps: Sequence[Sleep] = (),
     *,
     start: datetime,
     end: datetime,
@@ -100,7 +116,8 @@ def layout(
     `vigil.fleet.store.runs_between` picks them): a block of rows for each machine, each child
     below its parent. A run that ended and went on is one lane, with a segment in the state "ended"
     for each of its `gaps`. One of `rollups` stands in for the detail of its run that has expired,
-    when any of the window is from before that."""
+    when any of the window is from before that. The `sleeps` of a machine that is not drawn are
+    left out."""
 
     def clamp(at: datetime) -> datetime:
         return min(max(at, start), end)
@@ -123,7 +140,7 @@ def layout(
 
     lanes: list[Lane] = []
     for machine in sorted(machines):
-        for run, hidden in _ordered(machines[machine], parents[machine]):
+        for run, left_out in _ordered(machines[machine], parents[machine]):
             ended = _ended_at(run)
             segments = []
             key = (machine, run.run)
@@ -149,10 +166,17 @@ def layout(
                     start=clamp(run.started_at),
                     end=None if ended is None else clamp(ended),
                     segments=tuple(segments),
-                    hidden_children=hidden,
+                    hidden_children=len(left_out),
                     summary=None
                     if rollup is None
                     else Summary(rollup.started_at, rollup.ended_at, rollup.states, rollup.guessed),
+                    folds=tuple(
+                        Fold(first, last, count)
+                        for first, last, count in _merged(
+                            (clamp(child.started_at), clamp(_ended_at(child) or end))
+                            for child in left_out
+                        )
+                    ),
                 )
             )
 
@@ -162,7 +186,34 @@ def layout(
         for lane in lanes
         if lane.parent is not None and (lane.machine, lane.parent) in kept
     )
-    return Layout(start, end, tuple(sorted(machines)), tuple(lanes), links)
+    asleep: defaultdict[str, list[tuple[datetime, datetime]]] = defaultdict(list)
+    for sleep in sleeps:
+        first, last = clamp(sleep.start), clamp(sleep.end)
+        if sleep.machine in machines and first < last:
+            asleep[sleep.machine].append((first, last))
+    slept = tuple(
+        Sleep(machine, first, last)
+        for machine in sorted(asleep)
+        for first, last, _ in _merged(asleep[machine])
+    )
+    return Layout(start, end, tuple(sorted(machines)), tuple(lanes), links, slept)
+
+
+def _merged(
+    times: Iterable[tuple[datetime, datetime]],
+) -> Iterator[tuple[datetime, datetime, int]]:
+    """`times` in order, those that overlap or touch as one, each with how many it is made of."""
+    first = last = None
+    count = 0
+    for start, end in sorted(times):
+        if first is None or last is None or start > last:
+            if first is not None and last is not None:
+                yield first, last, count
+            first, last, count = start, end, 0
+        last = max(last, end)
+        count += 1
+    if first is not None and last is not None:
+        yield first, last, count
 
 
 def to_json(result: Layout, *, cursor: int) -> dict[str, Any]:
@@ -270,12 +321,14 @@ def _stretch(
 
 def _ordered(
     runs: Sequence[RunRow], ancestry: Mapping[str, str | None]
-) -> list[tuple[RunRow, int]]:
-    """One machine's runs in row order, each with the number of its children left out. Main runs
-    come first, then the children whose parent is not among `runs`; each is followed by its
-    descendants. Siblings and each of those two groups are in order of `started_at`. A child that
-    is left out takes all its descendants with it. `ancestry` has the parent of every run that is
-    known, also of those that are not among `runs`."""
+) -> list[tuple[RunRow, list[RunRow]]]:
+    """One machine's runs in row order, each with those of its children that are left out. Main runs
+    come first: those that are not over, oldest first, and then those that are, the last to end
+    first. The children whose parent is not among `runs` come after them, oldest first. Each is
+    followed by its descendants, the newest child nearest to it: a branch goes down from the
+    parent's line at the time the child started, and so meets the line of no other on its way. A
+    child that is left out takes all its descendants with it. `ancestry` has the parent of every run
+    that is known, also of those that are not among `runs`."""
     runs = sorted(runs, key=lambda run: (run.started_at, run.run))
     parents = {run.run for run in runs}
     children: defaultdict[str, list[RunRow]] = defaultdict(list)
@@ -292,7 +345,7 @@ def _ordered(
                 busy.add(above)
                 above = ancestry.get(above)
 
-    placed: dict[str, tuple[RunRow, int]] = {}
+    placed: dict[str, tuple[RunRow, list[RunRow]]] = {}
     hidden: set[str] = set()
 
     def hide(top: RunRow) -> None:
@@ -313,14 +366,19 @@ def _ordered(
             own = children.get(run.run, [])
             finished = [c for c in own if c.ended_at is not None and c.run not in busy]
             left_out = finished[:-MAX_FINISHED_CHILDREN]
-            placed[run.run] = (run, len(left_out))
+            placed[run.run] = (run, left_out)
             for child in left_out:
                 hide(child)
-            stack.extend(child for child in reversed(own) if child.run not in hidden)
+            # The last one here is placed first.
+            stack.extend(child for child in own if child.run not in hidden)
 
-    for run in runs:
-        if run.parent_run is None:
+    mains = [run for run in runs if run.parent_run is None]
+    over = [(run.ended_at, run) for run in mains if run.ended_at and run.run not in busy]
+    for run in mains:
+        if run.ended_at is None or run.run in busy:
             place(run)
+    for _, run in sorted(over, key=lambda one: one[0], reverse=True):
+        place(run)
     for run in runs:
         if run.parent_run is not None and run.parent_run not in parents:
             place(run)

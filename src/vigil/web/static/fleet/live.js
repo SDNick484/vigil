@@ -1,205 +1,43 @@
 // The live page: which agent runs are running, waiting, or idle, on which machine.
 //
-// The server lays the runs out (vigil.fleet.lanes) and says which need a person (vigil.fleet.needs).
-// Part 1 reads its answers, part 2 draws the lanes, part 3 writes the list and the lanes as text, and
-// part 4 keeps them up to date.
+// The server lays the runs out (vigil.fleet.lanes) and says which need a person (vigil.fleet.needs),
+// and lanes.js reads its answers. Part 1 draws the lanes, part 2 writes the list and the lanes as
+// text, and part 3 keeps them up to date.
 
 import { follow } from "./feed.js";
-import { MIN, aside, at, byId, clean, fit, lasted, path, px, svg, when } from "./panel.js";
+import {
+  awake, cardOf, caveats, foldWords, loops, marksOf, read, rowsOf, sinceText, sleepText, summary,
+} from "./lanes.js";
+import { MIN, aside, at, byId, fit, path, px, svg, when } from "./panel.js";
 
-// ---- 1. Reading the lanes
+// ---- 1. Drawing
 
-const WAITING = {
-  permission: ["waiting for permission", "asks permission"],
-  question: ["asking a question", "asks a question"],
-  reply: ["waiting on a reply", "awaits a reply"],
-  other: ["in a menu", "in a menu"],
-};
 const LIT = { running: "clear", reply: "caution", unknown: "caution" };
 // Red is for what is on the list, and nothing else: a wait that has only just begun is not on it yet.
-const lit = (kind, needed) => (kind === "stop" ? (needed ? "stop" : "caution") : LIT[kind] ?? "");
-
-const keyOf = (machine, run) => JSON.stringify([machine, run]);
-
-function readSegment(raw) {
-  const waits = raw.state === "requires_action";
-  const guess = raw.inferred === true;
-  // The time between an end of a run and what reopened it.
-  if (raw.state === "ended") {
-    return { from: Date.parse(raw.start), to: Date.parse(raw.end), kind: "closed", guess: false, words: ["finished", "finished"] };
-  }
-  const kind = waits ? (guess || ["reply", "other"].includes(raw.waiting_on) ? "reply" : "stop")
-    : raw.state === "running" || raw.state === "idle" ? raw.state : "unknown";
-  const words = !waits ? [kind === "unknown" ? "state not known" : kind, kind]
-    : Object.hasOwn(WAITING, raw.waiting_on) ? WAITING[raw.waiting_on] : ["waiting on you", "needs you"];
-  return {
-    from: Date.parse(raw.start), to: Date.parse(raw.end), kind, guess,
-    words: guess && kind !== "unknown" ? words.map((word) => `probably ${word}`) : words,
-  };
-}
-
-// What a run is doing now: the last stretch of its lane that is all in one state.
-function present(segments, end) {
-  if (end !== null) return { kind: "closed", guess: false, words: ["finished", "finished"], from: end, lit: Infinity };
-  let first = segments.length - 1;
-  if (first < 0) return { kind: "unknown", guess: true, words: ["state not known", "unknown"], from: null, lit: Infinity };
-  const last = segments[first];
-  while (first > 0 && segments[first - 1].words[0] === last.words[0]) first -= 1;
-  return { ...last, from: segments[first].from, lit: first };
-}
-
-// What a run of a silent machine was last known to be doing. Its line goes no further than
-// `heard`. A subagent turns unknown some time after its last event: when that is only because the
-// machine went silent, it is left out, and what came before it is told.
-function lastKnown(segments, heard) {
-  const last = segments.at(-1);
-  const lapsed = segments.length > 1 && last.kind === "unknown" && last.guess && heard !== null && last.from > heard;
-  const kept = lapsed ? segments.slice(0, -1) : segments;
-  const state = present(kept, null);
-  const words = state.kind === "unknown" ? state.words : [`was ${state.words[0]}`, `was ${state.words[0]}`];
-  return { segments: kept, state: { ...state, words, past: state.lit, lit: Infinity, silent: true } };
-}
-
-// Why a run is on the list, in words that follow its name.
-const REASONS = {
-  permission: "asks for permission",
-  question: "asks a question",
-  waiting: "waits for you",
-  asked: "ended its turn with what looks like a question",
-  failed: "failed",
-  timed_out: "timed out",
-  stalled: "is said to be running, and does nothing",
-};
-
-function readItem(raw) {
-  const since = Date.parse(raw.since);
-  const known = Date.parse(raw.known_at ?? "");
-  return {
-    key: keyOf(raw.machine, raw.run), machine: clean(raw.machine), label: clean(raw.label), id: clean(raw.run).slice(0, 8),
-    parent: raw.parent_label === null ? null : clean(raw.parent_label),
-    words: Object.hasOwn(REASONS, raw.reason) ? REASONS[raw.reason] : "needs you",
-    guess: raw.certainty !== "reported", past: raw.last_known === true,
-    since: Number.isFinite(since) ? since : null, known: Number.isFinite(known) ? known : null,
-  };
-}
-
-function read(raw, needs) {
-  const next = Date.parse(needs.next_at ?? "");
-  const data = {
-    items: needs.items.map(readItem),
-    next: Number.isFinite(next) ? next - Date.parse(needs.now) : null,
-    cursor: Number(raw.cursor), start: Date.parse(raw.start), now: Date.parse(raw.now),
-    machines: raw.machines.map((key) => {
-      const name = String(key);
-      const contact = Object.hasOwn(raw.contact ?? {}, name) ? raw.contact[name] : {};
-      const heard = Date.parse(contact.at ?? "");
-      const unverified = Object.hasOwn(raw.unverified ?? {}, name) ? raw.unverified[name].map(clean) : [];
-      return { key: name, name: clean(name), lanes: [], unverified, blind: [], silent: contact.silent === true, heard: Number.isFinite(heard) ? heard : null };
-    }),
-  };
-  if (![data.cursor, data.start, data.now].every(Number.isFinite)) throw new Error("not lanes");
-  const machines = new Map(data.machines.map((machine) => [machine.key, machine]));
-  const lanes = new Map();
-  const needed = new Set(data.items.filter((item) => !item.past).map((item) => item.key));
-  for (const lane of raw.lanes) {
-    const segments = lane.segments.map(readSegment)
-      .filter((segment) => Number.isFinite(segment.from) && Number.isFinite(segment.to));
-    const end = lane.end === null ? null : Date.parse(lane.end);
-    const start = Date.parse(lane.start);
-    if (!Number.isFinite(start) || (end !== null && !Number.isFinite(end))) continue;
-    const machine = machines.get(lane.machine);
-    if (!machine) continue;
-    const known = machine.silent && end === null ? lastKnown(segments, machine.heard)
-      : { segments, state: present(segments, end) };
-    const entry = {
-      key: keyOf(lane.machine, lane.run), machine, label: clean(lane.label),
-      id: clean(lane.run).slice(0, 8), child: lane.depth > 0 || lane.parent !== null, parent: null,
-      start, end, more: Number(lane.hidden_children) || 0, needed: needed.has(keyOf(lane.machine, lane.run)), ...known,
-    };
-    lanes.set(entry.key, entry);
-    const harness = clean(lane.harness);
-    if ((raw.no_waiting ?? []).includes(lane.harness) && !machine.blind.includes(harness)) machine.blind.push(harness);
-    machine.lanes.push(entry);
-  }
-  for (const link of raw.links) {
-    const child = lanes.get(keyOf(link.machine, link.child));
-    if (child) child.parent = lanes.get(keyOf(link.machine, link.parent)) ?? null;
-  }
-  for (const machine of data.machines) {
-    // How far a silent machine's lines go. A state can arrive a moment after the last contact.
-    const latest = machine.lanes.map((lane) => lane.segments.at(-1)?.from ?? data.start);
-    machine.until = machine.silent && machine.heard !== null ? Math.max(machine.heard, ...latest) : null;
-    for (const lane of machine.lanes) lane.until = lane.end === null ? machine.until : null;
-  }
-  data.lanes = [...lanes.values()];
-  return data;
-}
-
-function sinceText(state, data) {
-  if (state.from === null || state.silent) return "";
-  if (state.kind === "closed") return ` ${at(state.from)}`;
-  return ` ${state.from <= data.start ? "over " : ""}${lasted(data.now - state.from)}`;
-}
-
-// Reported and probable states are counted apart, so that a guess is never told as a fact.
-const COUNTED = [
-  ["running", false, "running"], ["running", true, "probably running"],
-  ["reply", false, "waiting on a reply or in a menu"], ["reply", true, "probably waiting"],
-  ["idle", false, "idle"], ["idle", true, "probably idle"], ["unknown", true, "not known"],
-];
-
-function summary(data) {
-  const heard = data.machines.filter((machine) => !machine.silent).flatMap((machine) => machine.lanes);
-  const counts = COUNTED.map(([kind, guess, words]) => {
-    const count = heard.filter(({ state }) => state.kind === kind && (kind === "unknown" || state.guess === guess)).length;
-    return count ? `${count} ${words}` : "";
-  }).filter(Boolean).join(", ");
-  const silent = data.machines
-    .filter((machine) => machine.silent && machine.lanes.some((lane) => lane.end === null))
-    .map(({ name, heard: last }) => ({ name, since: last === null ? "" : when(last, data.now) }));
-  return headline(data.items.filter((item) => !item.past), counts, silent);
-}
-
-// Who needs a person. A run can have several requests, and is one agent. What is a guess is told as
-// one.
-function whoNeeds(items) {
-  const runs = [...new Map(items.map((item) => [item.key, item])).values()];
-  const sure = runs.filter((item) => !item.guess).length;
-  const maybe = runs.length - sure;
-  const [first] = runs;
-  if (!first) return "";
-  if (runs.length === 1) return `${aside(first.label)} on ${aside(first.machine)} ${sure ? "needs" : "may need"} you`;
-  if (!sure) return `${maybe} agents may need you`;
-  return `${sure} ${sure === 1 ? "agent needs" : "agents need"} you${maybe ? `, and ${maybe} more may` : ""}`;
-}
-
-// The page's first line: who needs a person, then how many are in each state, then the machines
-// that are not heard from.
-function headline(items, counts, silent) {
-  const who = whoNeeds(items);
-  const quiet = silent.map(({ name, since }) => `${aside(name)} has not been heard from${since && ` since ${since}`}`);
-  return [who, counts, ...quiet].filter(Boolean).join(". ") || "Nothing is running";
-}
-
-// ---- 2. Drawing
+const lit = (kind, need) => (kind === "stop" ? (need ? "stop" : "caution") : LIT[kind] ?? "");
 
 // The width of a line says the state, crossbars that a person is needed, dashes that it is a guess,
-// and dots that it is not known.
+// and dots that it is not known. Two rails are a worker's: another agent has the work.
 const WIDTH = { running: 6, idle: 2, stop: 3.5, reply: 3.5, unknown: 5 };
 
-function track(parent, d, kind, guess, color) {
-  const line = { class: `line ${color}`, d, "stroke-width": WIDTH[kind] };
+function track(parent, d, kind, guess, color, worker = false) {
+  const width = WIDTH[kind] + (worker ? 2 : 0);
+  const line = { class: `line ${color}`, d, "stroke-width": width };
   if (kind === "unknown") svg(parent, "path", { ...line, "stroke-dasharray": "0.1 8", "stroke-linecap": "round" });
   else svg(parent, "path", guess ? { ...line, "stroke-dasharray": "9 5" } : line);
+  if (worker && kind !== "unknown") svg(parent, "path", { class: "core", d, "stroke-width": width - 3 });
   if (kind === "stop") svg(parent, "path", { ...line, "stroke-width": 11, "stroke-dasharray": "2 6" });
 }
 
-function lamp(parent, { kind, guess, silent }, needed, x, y, r) {
+// What a run is doing now. One that is on the list has the list's mark, whatever its line says: a
+// red square, or a dashed one for a guess.
+function lamp(parent, { kind, guess, silent }, need, x, y, r) {
+  if (need) kind = "stop";
   const look = silent ? { class: "husk", fill: "url(#hatch)" }
-    : { class: `lamp ${lit(kind, needed)}${guess ? " guess" : ""}` };
+    : { class: `lamp ${need ?? `${lit(kind, need)}${guess ? " guess" : ""}`}` };
   if (kind === "stop" || kind === "reply") {
     svg(parent, "rect", { ...look, x: x - r, y: y - r, width: 2 * r, height: 2 * r });
-    if (kind === "stop" && needed && !silent) svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
+    if (need === "stop") svg(parent, "path", { class: "glyph", d: path`M${x} ${y - r / 2}V${y + r / 2}` });
   } else if (kind === "unknown") {
     const s = r + 2;
     svg(parent, "path", { ...look, d: path`M${x} ${y - s}l${s} ${s}l${-s} ${s}l${-s} ${-s}z` });
@@ -210,27 +48,21 @@ function lamp(parent, { kind, guess, silent }, needed, x, y, r) {
 
 const DESKTOP = {
   side: 340, left: 16, corner: 8, squeeze: 0.38, lamp: 20, name: 18, clock: "t34",
-  head: 64, machine: 36, main: 56, child: 27, closed: 30, pad: 12,
+  head: 64, machine: 36, main: 56, child: 27, closed: 30, loop: 16, pad: 12,
 };
 const PHONE = {
   side: 176, left: 8, corner: 5, squeeze: 0.24, lamp: 13, name: 13, clock: "t26",
-  head: 62, machine: 30, main: 46, child: 36, closed: 36, pad: 6,
+  head: 62, machine: 30, main: 50, child: 36, closed: 36, loop: 10, pad: 6,
 };
 const RECENT = 30 * MIN;
 
-// When each branch was first seen, so that it is drawn in only once.
+// When each run was first seen, so that its branch is drawn in only once.
 let branches = null;
 
-// What a reader should know of a machine's harnesses: a version that vigil was not verified with,
-// and that one cannot say that it waits for you, so that its silence is no sign that it does not.
-function caveats({ unverified, blind }) {
-  return [
-    unverified.length ? `${unverified.join(", ")}: unverified version` : "",
-    blind.length ? `${blind.join(", ")}: cannot report waiting` : "",
-  ].filter(Boolean);
-}
+// The keys of the runs whose finished children are unfolded.
+const opened = new Set();
 
-// They are small text with no color. Returns the width it takes.
+// The caveats are small text with no color. Returns the width it takes.
 function markCaveats(art, machine, x, y, room) {
   const text = caveats(machine).join("; ");
   if (!text || room <= 0) return 0;
@@ -243,7 +75,8 @@ function draw(data) {
   const width = panel.clientWidth;
   const phone = window.innerWidth <= 720;
   const size = phone ? PHONE : DESKTOP;
-  const plot = width - size.side; // where the present is
+  // Where the present is. With room to spare, the names get more of it.
+  const plot = width - size.side - (width >= 1100 ? 44 : 0);
   const lampX = plot + size.lamp;
   const nameX = lampX + size.name;
   const room = width - nameX - (phone ? 6 : 14);
@@ -264,10 +97,13 @@ function draw(data) {
   for (const machine of data.machines) {
     machine.top = y;
     y += size.machine;
-    for (const lane of machine.lanes) {
-      const height = lane.child ? size.child : lane.state.kind === "closed" ? size.closed : size.main;
-      rows.set(lane, { y: y + height / 2, order: rows.size });
-      y += height;
+    for (const row of rowsOf(machine.lanes, opened)) {
+      const { lane } = row;
+      const own = lane.child ? size.child : lane.state.kind === "closed" ? size.closed : size.main;
+      // A main run's row has the room for a loop over its line. The others get it.
+      const lift = row.folded.length && own < size.main ? size.loop : 0;
+      rows.set(lane, { ...row, y: y + lift + own / 2, order: rows.size });
+      y += lift + own;
     }
     machine.bottom = y;
     y += size.pad;
@@ -319,25 +155,36 @@ function draw(data) {
     let x = size.left + took + gap;
     const marked = markCaveats(art, machine, x, line, plot - 4 - x);
     if (marked) x += marked + gap;
-    if (!machine.silent) return;
+    const top = machine.top + size.machine;
+    const away = (from, to) => svg(art, "rect", {
+      fill: "url(#hatch)", x: from, y: top, width: Math.max(3, to - from), height: machine.bottom - top,
+    });
+    for (const sleep of machine.sleeps) away(X(sleep.from), X(sleep.to));
+    if (!machine.silent) {
+      const slept = sleepText(machine.sleeps, data.now);
+      if (slept && plot - 4 - x > 60) fit(art, { class: `${phone ? "t11" : "t13"} quiet over`, x, y: line }, slept, plot - 4 - x);
+      return;
+    }
     const last = machine.heard === null ? "not heard from" : `last heard ${when(machine.heard, data.now)}`;
     fit(art, { class: `${phone ? "t11" : "t13"} quiet over`, x, y: line }, last, plot - 4 - x);
     if (machine.until === null) return;
     // From the last contact on there is nothing to draw, and the hatching says so.
-    const from = Math.max(size.left, X(machine.until));
-    const top = machine.top + size.machine;
-    svg(art, "rect", { fill: "url(#hatch)", x: from, y: top, width: Math.max(3, plot - from), height: machine.bottom - top });
+    away(Math.max(size.left, X(machine.until)), plot);
   });
 
   const under = svg(art, "g", {});
   const lines = svg(art, "g", {});
   const marks = svg(art, "g", {});
 
-  // Branches: down from the parent's line at the time the child started, with cut corners.
+  // Branches: down from the parent's line at the time the child started, with cut corners. Each is
+  // one path. The server puts the newest child nearest to its parent, so on its way down a branch
+  // meets the line of no other run.
   const full = size.corner;
   const heads = new Map(); // where each lane's own line starts
   const risers = new Map(); // the last branch off each lane
+  const time = performance.now();
   const seen = branches ?? new Map();
+  for (const { key } of data.lanes) if (!seen.has(key)) seen.set(key, branches ? time : -Infinity);
   for (const lane of [...rows.keys()].sort((a, b) => a.start - b.start || rows.get(a).order - rows.get(b).order)) {
     const row = rows.get(lane);
     const up = lane.parent && rows.get(lane.parent);
@@ -350,29 +197,23 @@ function draw(data) {
     const c = Math.min(full, (plot - x) / 2);
     const head = Math.max(X(lane.start), x + 2 * c);
     heads.set(lane, head);
-    if (!seen.has(lane.key)) seen.set(lane.key, branches ? performance.now() : -Infinity);
-    const age = performance.now() - seen.get(lane.key);
-    const branch = svg(under, "path", {
-      class: `line ${lane.state.kind === "closed" || lane.state.silent ? "closed" : ""}${age < 600 ? " fresh" : ""}`,
-      d: path`M${x} ${up.y}l${c} ${c}V${row.y - c}l${c} ${c}H${head}`, "stroke-width": 2,
-    });
+    const age = time - seen.get(lane.key);
+    const dim = (lane.state.kind === "closed" && !lane.worker) || lane.state.silent ? "closed" : "";
+    const d = path`M${x} ${up.y}l${c} ${c}V${row.y - c}l${c} ${c}H${head}`;
+    const branch = svg(under, "path", { class: `line ${dim}${age < 600 ? " fresh" : ""}`, d, "stroke-width": lane.worker ? 6 : 2 });
     if (age < 600) {
       branch.setAttribute("pathLength", 1);
       branch.style.animationDelay = `${px(-age)}ms`;
     }
-    // A break where it passes under the line of another run, so that it does not seem to join it.
-    for (const [other, { y: line, order }] of rows) {
-      if (order <= up.order || order >= row.order || heads.get(other) === undefined) continue;
-      const stop = X(other.end ?? other.until ?? data.now);
-      if (heads.get(other) < x + c && stop > x + c) {
-        svg(under, "path", { class: "gap", d: path`M${x + c - 5} ${line}h10`, "stroke-width": 14 });
-      }
-    }
+    if (!lane.worker) continue;
+    svg(under, "path", { class: "core", d, "stroke-width": 3 });
+    svg(marks, "path", { class: `handoff ${dim}`, d: path`M${x} ${up.y - 8}l8 8l-8 8l-8 -8z` });
   }
-  branches = new Map([...seen].filter(([key]) => data.lanes.some((lane) => lane.key === key)));
+  branches = new Map(data.lanes.map(({ key }) => [key, seen.get(key)]));
 
-  for (const [lane, { y: line }] of rows) {
+  for (const [lane, row] of rows) {
     const { state } = lane;
+    const line = row.y;
     const closed = state.kind === "closed";
     const dim = closed || state.silent;
     const head = heads.get(lane);
@@ -383,28 +224,82 @@ function draw(data) {
         if (segment.from > data.start) svg(marks, "path", { class: "line closed", d: path`M${x} ${line - 7}V${line + 7}`, "stroke-width": 3 });
         return;
       }
-      const color = dim ? "closed" : index >= state.lit ? lit(segment.kind, lane.needed) : "";
-      const from = Math.max(head, X(segment.from));
+      const color = dim ? "closed" : index >= state.lit ? lit(segment.kind, lane.need) : "";
       const live = !closed && index === lane.segments.length - 1;
-      const to = live && lane.until === null ? lampX
-        : Math.max(X(live ? lane.until : segment.to), from + 1);
-      track(lines, path`M${from} ${line}H${to}`, segment.kind, segment.guess, color);
+      const until = live ? lane.until ?? data.now : segment.to;
+      // A machine that slept did nothing, so its lines have a gap. Hatching fills it.
+      const parts = awake(segment.from, until, lane.machine.sleeps).map(([from, to]) => {
+        const start = Math.max(head, X(from));
+        const end = live && lane.until === null && to === until ? lampX : Math.max(X(to), start + 1);
+        return path`M${start} ${line}H${end}`;
+      });
+      if (parts.length) track(lines, parts.join(""), segment.kind, segment.guess, color, lane.worker);
       if (segment.kind === "stop" || segment.kind === "reply") {
-        svg(marks, "rect", { class: `mark ${color}`, x: from - 4.5, y: line - 4.5, width: 9, height: 9 });
+        svg(marks, "rect", { class: `mark ${color}`, x: Math.max(head, X(segment.from)) - 4.5, y: line - 4.5, width: 9, height: 9 });
       }
     });
     if (closed) {
       const x = Math.max(X(lane.end), head);
       svg(marks, "path", { class: "line closed", d: path`M${x} ${line - 7}V${line + 7}`, "stroke-width": 3 });
     }
-    lamp(marks, state, lane.needed, lampX, line, lane.child ? 6.5 : 8);
-    name(art, lane, data, { x: nameX, y: line, room, phone });
+    for (const { a, b, count } of loops(row.folded, X)) {
+      const end = Math.max(Math.min(b, closed ? X(lane.end) : plot), a + 22);
+      svg(under, "path", { class: `line ${dim ? "closed" : ""}`, d: path`M${a} ${line}l9 -9H${end - 9}l9 9`, "stroke-width": 2 });
+      svg(marks, "text", { class: `${phone ? "t11" : "t12"} quiet over`, x: (a + end) / 2, y: line - 13, "text-anchor": "middle" }, String(count));
+    }
+    lamp(marks, state, lane.need, lampX, line, lane.child ? 6.5 : 8);
   }
+
+  const took = drawFolds([...rows.values()], phone);
+  for (const [lane, row] of rows) {
+    const button = took.get(lane.key);
+    name(art, lane, data, { x: nameX, y: row.y, room: room - (button ? button + 10 : 0), phone, more: button ? 0 : lane.more });
+  }
+  drawKey(marksOf(data, [...rows.values()]));
 }
 
-function name(art, lane, data, { x, y, room, phone }) {
+// The buttons that unfold and fold a row, each beside its name. They are kept from one drawing to
+// the next, so that the one in use keeps its focus. Returns the width of each by its lane's key.
+const buttons = new Map();
+function drawFolds(rows, phone) {
+  const box = byId("folds");
+  const took = new Map();
+  let next = box.firstElementChild;
+  for (const row of rows.filter(({ done }) => done > 0)) {
+    const { key } = row.lane;
+    let button = buttons.get(key);
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      button.addEventListener("click", () => {
+        if (!opened.delete(key)) opened.add(key);
+        redraw();
+      });
+      buttons.set(key, button);
+    }
+    if (button === next) next = next.nextElementSibling;
+    else {
+      const used = document.activeElement === button;
+      box.insertBefore(button, next);
+      if (used) button.focus({ preventScroll: true });
+    }
+    const words = foldWords(row, phone);
+    if (button.textContent !== words.text) button.textContent = words.text;
+    button.setAttribute("aria-label", words.name);
+    button.setAttribute("aria-expanded", String(row.opened));
+    button.style.top = `${px(row.y)}px`;
+    took.set(key, 0);
+  }
+  for (const [key, button] of buttons) {
+    if (took.has(key)) took.set(key, button.offsetWidth);
+    else { button.remove(); buttons.delete(key); opened.delete(key); }
+  }
+  return took;
+}
+
+function name(art, lane, data, { x, y, room, phone, more: hidden }) {
   const closed = lane.state.kind === "closed";
-  const more = lane.more ? (phone ? `, +${lane.more} done` : `, ${lane.more} more finished`) : "";
+  const more = hidden ? (phone ? `, +${hidden} done` : `, ${hidden} more finished`) : "";
   const words = lane.state.words[lane.child || phone ? 1 : 0] + sinceText(lane.state, data) + more;
   const quiet = closed || lane.state.silent ? " quiet" : "";
   let top = y;
@@ -423,65 +318,70 @@ function name(art, lane, data, { x, y, room, phone }) {
   if (took + 7 + id.getComputedTextLength() > left) id.remove();
 }
 
-function drawKey() {
-  const entries = [
-    ["Running", "running", false], ["Idle", "idle", false], ["Needs you", "stop", false],
-    ["Waiting on a reply, or in a menu", "reply", false], ["Not known", "unknown", true],
-    ["Dashed: probably, not reported", "running", true],
-    ["Hatched: machine not heard from", null, false],
-  ];
-  for (const [text, kind, guess] of entries) {
+// The key: each mark that is drawn now, with its words. The last two are pictures of their own.
+const KEY = [
+  ["running", "Running", "running"], ["idle", "Idle", "idle"], ["stop", "Needs you", "stop", "stop"],
+  ["maybe", "May need you", "running", "maybe"], ["reply", "Waiting on a reply, or in a menu", "reply"],
+  ["unknown", "Not known", "unknown"], ["guess", "Dashed: probably, not reported", "running"],
+  ["closed", "Finished", "running"], ["worker", "Handed to a worker", "running"],
+  ["folded", "Finished subagents, folded"], ["away", "Machine asleep, or not heard from"],
+];
+let keyed = "";
+
+function drawKey(marks) {
+  const entries = KEY.filter(([mark]) => marks.has(mark));
+  const text = entries.map(([mark]) => mark).join();
+  if (text === keyed) return;
+  keyed = text;
+  byId("key").replaceChildren(...entries.map(([mark, words, kind, need = null]) => {
     const item = document.createElement("li");
     const picture = svg(item, "svg", { viewBox: "0 0 44 18", "aria-hidden": "true" });
-    if (kind === null) {
-      svg(picture, "rect", { fill: "url(#hatch)", x: 0, y: 2, width: 44, height: 14 });
-      item.append(text);
-      byId("key").append(item);
-      continue;
+    if (mark === "away") svg(picture, "rect", { fill: "url(#hatch)", x: 0, y: 2, width: 44, height: 14 });
+    else if (mark === "folded") svg(picture, "path", { class: "line", d: "M0 14H44M8 14l9 -9H27l9 9", "stroke-width": 2 });
+    else if (mark === "closed") {
+      svg(picture, "path", { class: "line closed", d: "M0 9H34", "stroke-width": WIDTH.running });
+      svg(picture, "path", { class: "line closed", d: "M34 2V16", "stroke-width": 3 });
+    } else if (mark === "worker") {
+      track(picture, "M8 9H44", kind, false, "", true);
+      svg(picture, "path", { class: "handoff", d: "M8 1l8 8l-8 8l-8 -8z" });
+    } else {
+      const guess = mark === "guess" || kind === "unknown";
+      if (mark !== "maybe") track(picture, "M0 9H32", kind, guess, lit(kind, need));
+      lamp(picture, { kind, guess }, need, mark === "maybe" ? 22 : 34, 9, 6.5);
     }
-    track(picture, "M0 9H32", kind, guess, lit(kind, true));
-    lamp(picture, { kind, guess }, true, 34, 9, 6.5);
-    item.append(text);
-    byId("key").append(item);
-  }
+    item.append(words);
+    return item;
+  }));
 }
 
-// ---- 3. The list, and the lanes as text for who does not see the drawing
+// ---- 2. The list, and the lanes as text for who does not see the drawing
 
 let listed = "";
 
-// Each item says why it is there, since when, and how certain that is. A guess has a dashed mark, and
-// what is only last known a hatched one.
+// A card for each item: why it is there, which agent it is, since when, and how certain that is. On
+// a phone its time stands in a band down its side, which is filled red only for what is reported.
 function list(data) {
-  const rows = data.items.map((item) => ({
-    look: item.past ? "past" : item.guess ? "guess" : "sure",
-    who: `${aside(item.label)} ${item.id}`,
-    why: item.words,
-    where: `on ${aside(item.machine)}${item.parent === null ? "" : `, started by ${aside(item.parent)}`}`,
-    // Not how long ago for a silent machine: whether it still waits is not known.
-    since: item.since === null ? "" : item.past ? `since ${when(item.since, data.now)}` : `for ${lasted(data.now - item.since)}`,
-    sure: [
-      item.guess ? "a guess" : "",
-      item.past ? `last known${item.known === null ? "" : ` ${when(item.known, data.now)}`}` : "",
-    ].filter(Boolean).join(", "),
-  }));
-  byId("needs").hidden = rows.length === 0;
-  const text = JSON.stringify(rows);
+  const cards = data.items.map((item) => cardOf(item, data.now));
+  byId("needs").hidden = cards.length === 0;
+  const text = JSON.stringify(cards);
   if (text === listed) return;
   listed = text;
-  byId("needs-list").replaceChildren(...rows.map(({ look, who, why, where, since, sure }) => {
-    const line = document.createElement("li");
-    line.className = look;
-    const say = (name, words) => {
-      const node = document.createElement("span");
-      node.className = name;
-      node.textContent = words;
-      line.append(node, " ");
+  byId("needs-list").replaceChildren(...cards.map((card) => {
+    const item = document.createElement("li");
+    item.className = card.look;
+    const line = (...parts) => {
+      const node = document.createElement("p");
+      for (const part of parts.filter((name) => card[name])) {
+        const words = document.createElement("span");
+        words.className = part;
+        words.textContent = card[part];
+        node.append(words, " ");
+      }
+      item.append(node);
     };
-    say("who", who);
-    say("why", why);
-    say("quiet", [where, since, sure].filter(Boolean).join(", "));
-    return line;
+    line("why", "who", "id");
+    line("how", "wait", "where");
+    return item;
   }));
 }
 
@@ -491,7 +391,8 @@ function write(data) {
   const silent = new Map(data.machines.filter((machine) => machine.silent)
     .map((machine) => [machine, machine.heard === null ? ", not heard from" : `, last heard ${when(machine.heard, data.now)}`]));
   const cells = data.lanes.map((lane) => [
-    aside(lane.machine.name) + (silent.get(lane.machine) ?? "") + (lane.machine.unverified.length ? ", unverified version" : "")
+    aside(lane.machine.name) + (silent.get(lane.machine) ?? "")
+      + (lane.machine.sleeps.length ? `, ${sleepText(lane.machine.sleeps, data.now)}` : "") + (lane.machine.unverified.length ? ", unverified version" : "")
       + (lane.machine.blind.length ? `, ${lane.machine.blind.join(", ")} cannot report waiting` : ""),
     `${aside(lane.label)} ${lane.id}`,
     lane.parent ? `${aside(lane.parent.label)} ${lane.parent.id}` : "",
@@ -513,16 +414,13 @@ function write(data) {
   }));
 }
 
-// ---- 4. Keeping it up to date
+// ---- 3. Keeping it up to date
 
 let data = null;
 
 function tell(title, notice, state) {
   if (byId("summary").textContent !== title) byId("summary").textContent = title;
   if (byId("notice").textContent !== notice) byId("notice").textContent = notice;
-  const current = state === "live" ? data.items.filter((item) => !item.past) : [];
-  byId("summary").classList.toggle("needed", current.length > 0);
-  byId("summary").classList.toggle("maybe", current.length > 0 && current.every((item) => item.guess));
   for (const part of ["needs", "panel"]) byId(part).classList.toggle("stale", state === "stale");
   byId("panel").hidden = byId("key").hidden = data === null;
 }
@@ -560,7 +458,6 @@ function lookAgain() {
   if (data.next !== null) soon = setTimeout(readAgain, Math.max(100, Math.min(data.next + 50, 60 * MIN)));
 }
 
-drawKey();
 const readAgain = follow({
   url: () => "/api/v1/lanes",
   take: async (raw) => { data = read(raw, await readNeeds()); },

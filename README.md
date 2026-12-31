@@ -834,6 +834,24 @@ A session ends when it leaves its harness's list of running sessions, and so do 
 subagents. When it is resumed, or a finished subagent is sent a message, the same line goes on
 after a break. After `/clear` the old session ends and a new line starts.
 
+How to read it:
+
+- **Only the present is lit.** What a run did before is drawn by width and pattern, without color.
+  Red means that you are needed, and nothing else. Every state has a shape too, and the key under
+  the lines explains the ones that are on the page right now.
+- **Dashes are a guess**, and dots mean that the state is not known. A subagent reports no state, so
+  its line is dashed.
+- **Hatching is a machine that slept**, or that has not been heard from. The lines have a gap there.
+- **Finished subagents are folded** into a numbered loop over the line of what started them. The
+  button beside the name unfolds them. One that needs you is never folded.
+- **There are two time scales.** The last 30 minutes are large, and all before them is squeezed to the
+  left of the double line.
+
+On a phone, what needs you comes first, as cards. In `GET /api/v1/lanes`, `folds` of a lane says when
+the finished children that get no lane ran (`start`, `end`, and `count`), and `sleeps` when each
+machine was suspended. The typeface is B612, under the SIL Open Font License 1.1, which is beside it
+in `src/vigil/web/static/fleet`.
+
 It is off by default. To turn it on, add this to the machine's config and restart vigil:
 
     [fleet]

@@ -28,11 +28,12 @@ RDEPEND="
 	dev-python/pyjwt[${PYTHON_USEDEP}]
 	dev-python/cryptography[${PYTHON_USEDEP}]
 "
-# The tests run git and shellcheck, and fail without them. pytest and the
+# The tests run git, shellcheck, and node, and fail without them. pytest and the
 # run-time dependencies, httpx among them, come from distutils_enable_tests.
 BDEPEND="
 	test? (
 		dev-vcs/git
+		net-libs/nodejs
 		|| ( dev-util/shellcheck-bin dev-util/shellcheck )
 	)
 "

@@ -540,6 +540,21 @@ lamps whose colors each mean exactly one thing.
 
 All three read the same recorded fixture, made from real sessions with all content removed.
 
+**The choice** (2026-12-31): the signal panel, with the strip board's "needs you" card at phone
+width. What was settled while building it:
+
+- The newest child is nearest to its parent, so that no branch crosses the line of another run. Each
+  branch is one path, and the drawing grows with the number of runs.
+- Finished children fold in the browser, which knows which parents the owner unfolded. The server
+  sends a lane for the newest, and only the times of the others. What needs the owner is not folded,
+  and neither is a worker's line while its lead has one.
+- A run that is on the "needs you" list has the list's mark for its lamp: a red square, or a dashed
+  red outline when the item is a guess. Its line still says only what its harness reported.
+- The one motion is a branch that is drawn when its run first appears.
+- What the page decides is in modules that touch no element while they load (`lanes.js`, `feed.js`),
+  and `tests/test_live_script.py` runs them, and the page's own script, in node.
+- Not drawn yet: when a worker's result was taken back, which the lanes do not say.
+
 ## 11. "Needs you" and presence
 
 One list, on the collector and on the hub. An item is admitted for exactly one of four reasons, and
