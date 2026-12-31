@@ -267,7 +267,9 @@ Start with `vigil doctor`. It checks, without changing anything (only `--repair`
 home and write its index, how the service notices changed transcripts, that the config loads, whether a display and a terminal for Resume are
 available, whether the port is free or already answered by vigil, and whether an autostart entry
 or user service is installed and points at a file that exists. With a fleet store, it also checks
-[its size](#what-is-kept-and-for-how-long) and what waits to be sent. It has SQLite check each of
+[its size](#what-is-kept-and-for-how-long) and what waits to be sent. It starts the
+[sandbox of a delegated worker](#containment-of-a-delegated-worker) for a moment to see whether it
+works here; that it does not is only a warning while delegation is off. It has SQLite check each of
 vigil's own databases for damage, which takes about a second for 100 MB. It prints one line per check
 (`ok`, `warning` or `PROBLEM`), says how to fix each problem, and exits 1 if there is one;
 `vigil doctor --json` prints the same as data. The list below covers the same ground by hand.
@@ -1265,6 +1267,38 @@ last hash. On the hub, in vigil's data folder, this prints the newest ones it ha
 
     sqlite3 -readonly fleet.db "SELECT observed_at, attrs FROM events
         WHERE name = 'audit.recorded' AND machine = 'laptop' ORDER BY seq DESC LIMIT 5"
+
+## Containment of a delegated worker
+
+vigil cannot hand a task to another agent yet. What is there is the sandbox that such a worker will
+run in, because a worker that may run your tests can run any code. vigil will start no worker on a
+machine where the sandbox does not start: there is no mode without it.
+
+It needs [bubblewrap](https://github.com/containers/bubblewrap) 0.10 or later,
+[passt](https://passt.top/) (for its program `pasta`), and a kernel that allows unprivileged user
+namespaces. As root:
+
+    emerge --ask sys-apps/bubblewrap net-misc/passt     # Gentoo
+    pacman -S bubblewrap passt                          # Arch
+    apk add bubblewrap passt                            # Alpine
+
+`vigil doctor` then says `containment works`, or what is wrong.
+
+| Hidden from a worker | Still there |
+| --- | --- |
+| Your home folder: SSH keys, `~/.claude`, other agents' folders, other repositories, and vigil's config and data | The workspace, a copy of one repository, which it can write to |
+| Your settings, skills, MCP servers, and saved permissions for the worker's own harness: each run gets an empty folder in their place | **The harness's sign-in files**, read-only. A worker can read them |
+| The container socket, `/run`, `/var`, and the machine's `/tmp` | `/usr`, and what every user can read in `/etc`, read-only |
+| Your environment variables, but for your login name, language, and time zone | **The network**: the internet and your local network. A worker can send what it can read to anyone |
+| Services on this machine's `127.0.0.1` | Services on this machine that listen on every address |
+| Under WSL2, the Windows drives and Windows programs | |
+
+The row about `127.0.0.1` has not been checked on a real machine yet, and it does not replace
+[the login on this machine](#a-login-on-this-machine), which `delegate.enabled` needs. The sandbox
+filters no system calls, so it is as strong as the kernel's namespaces. To see for yourself, run
+this in a checkout of the repository. It starts no agent, and its output names nothing of yours:
+
+    .venv/bin/python scripts/manual/probe_sandbox.py
 
 ## Joining from a phone
 

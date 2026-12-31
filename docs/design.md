@@ -625,8 +625,8 @@ command exits, so no polling and no mailbox are needed.
    reach a worker. The ACP client is vigil's own, about 100 lines, with no added dependency.
 5. **Answer permission requests by policy.** Antigravity does not ask about reads and edits
    inside the workspace at all, so there is nothing to approve there, and containment is what
-   bounds them. Commands on the repository's allowlist are allowed **only when the worker is
-   contained**, and a command with shell syntax never matches. Everything else waits for the
+   bounds them. Commands on the repository's allowlist are allowed, because every worker is
+   contained, and a command with shell syntax never matches. Everything else waits for the
    owner, appears in "needs you", and is denied when its timer runs out (15 minutes by default).
    A request the runner does not recognize is refused. Calls to MCP tools are always outside
    policy, and they arrive with the same kind as a command, so the runner tells them apart by
@@ -669,18 +669,22 @@ they are.
   private home also drops the owner's skills, MCP servers, and saved tool grants, which is what
   a bounded worker should have. What happens when the sign-in needs refreshing during a run is
   UNVERIFIED.
-- **The network is open, and that includes the machine's own loopback.** A contained worker
-  reached a service on the host's `127.0.0.1` in the spike. vigil's existing resume and start
-  routes accept loopback without a login, so a worker could ask vigil to start an unconfined
-  session. Delegation does not ship until this is closed. The two ways, and the owner's choice
-  between them, are in section 17.
+- **The internet is open, and the machine's own loopback is closed in two ways** (decided
+  2026-12-30). In the spike a contained worker reached a service on the host's `127.0.0.1`, and
+  vigil's resume and start routes accept loopback without a login by default. So `[delegate]
+  enabled = true` requires `server.loopback_actions = "login"`, and the sandbox has a network
+  namespace of its own, made by `pasta` with every way to the host's loopback turned off. The
+  namespace is UNVERIFIED on a real machine until `scripts/manual/probe_sandbox.py` has run. A
+  service that listens on every address of the machine can still be reached.
+- **The environment starts empty for every program in the chain**, not for the worker alone.
+  bubblewrap's own process in the sandbox keeps the environment that it was started with, and
+  the worker could read it in `/proc`.
 - vigil does not rely on the worker's own sandbox. Antigravity's is a second layer if it works.
-- **If bubblewrap is missing or cannot start, the run is uncontained.** Then no command is ever
-  approved by policy: every command waits for the owner, and the result and the live view mark the
-  run "uncontained". Spike D found this weaker than it sounds: an uncontained `agy` read and
-  wrote files under `/tmp`, outside the workspace, without raising any request, and under WSL2
-  it can run Windows programs. The spike recommends refusing to run instead. That reopens the
-  owner's fourth approval decision (section 17).
+- **If bubblewrap or pasta is missing or cannot start, vigil refuses to run a worker** (decided
+  2026-12-30, section 17), and says how to install them. There is no uncontained run. Spike D
+  found that such a run is weaker than it sounds: an uncontained `agy` read and wrote files under
+  `/tmp`, outside the workspace, without raising any request, and under WSL2 it can run Windows
+  programs. `vigil doctor` says whether containment works on a machine.
 - `agy acp` ran inside bubblewrap in 14 runs, with unprivileged user namespaces only. A test file
   the worker wrote and ran under the allowlist could not reach outside the sandbox. An escape
   through a kernel or bubblewrap flaw was not attempted, and no system call filter is used.
@@ -858,13 +862,15 @@ Stated plainly, because several of these cannot be fixed by vigil:
    user. vigil's bubblewrap sandbox confined `agy` in spike D's probes: the home directory, SSH
    keys, other harness homes, and the container socket were absent, and writes stayed inside.
    That is a test of the setup, not of bubblewrap or the kernel.
-3. **An uncontained worker can read what the owner can read**, including credentials in the home
-   directory. The cleaned environment and the remote-less clone remove the easy paths only. Its
-   harness does not even ask before reading and writing under `/tmp`.
+3. **An uncontained worker could read what the owner can read**, including credentials in the home
+   directory. So vigil starts none (section 17). The cleaned environment and the remote-less clone
+   would remove the easy paths only.
 4. **A contained worker still has its sign-in files and the network.** It can read its own
-   harness's credentials and send anything it can read to anywhere. Until loopback is closed, it
-   can also reach every service on the machine's `127.0.0.1`. vigil's own routes that act are
-   closed by `server.loopback_actions = "login"`; its pages stay readable.
+   harness's credentials and send anything it can read to anywhere, the local network included.
+   Its network namespace keeps it off the machine's `127.0.0.1` (UNVERIFIED, section 19), and not
+   off a service that listens on every address. vigil's own routes that act are also closed by
+   `server.loopback_actions = "login"`. Everything in `/etc` that every user can read stays
+   readable.
 5. **The lead is not confined by vigil either.** The gate on what the lead does with a result is
    Claude Code's own permission mode and the owner's review.
 6. **The terminal check on `answer` is a speed bump.** A determined process can fake a terminal.
@@ -874,7 +880,8 @@ Stated plainly, because several of these cannot be fixed by vigil:
    `server.loopback_actions = "login"`, which delegation requires. Two gaps are left. A browser
    sends its cookies to every port of a host, so a page that a worker serves on the host name the
    owner uses for vigil receives the login. And a worker that takes vigil's port while vigil is
-   down receives a one-time link that is opened then.
+   down receives a one-time link that is opened then. A worker in a network namespace of its own
+   can do neither, because no port of it appears on the machine.
 8. **The hub operator and the access proxy can read everything the hub holds.** That is why events
    hold no content. The session snapshot does hold snippets unless `hub.share` is tightened.
 9. **A push credential can forge events for its own machine**, which can change that machine's
@@ -976,8 +983,9 @@ and one live page, with the Claude Code adapter only.
   finished children, a sleep gap, and an inferred state.
 - **Delegation.** Tests never start a real agent. A fake `agy` on `PATH` speaks a scripted ACP
   session. Covered: the policy check, path rules (symlinks and `..`), timeouts, cancellation, the
-  result block, the hostile workspace test from section 13, the audit hash chain, and both
-  containment branches (contained, and uncontained with no command approved by policy).
+  result block, the hostile workspace test from section 13, the audit hash chain, and the sandbox's
+  command line, with a refusal where no sandbox starts. What the sandbox hides is probed by hand,
+  with `scripts/manual/probe_sandbox.py`.
 - **Security.** The stream needs a credential. The answer route refuses loopback without a login.
   Every string on a page is escaped.
 - **Manual scripts** under `scripts/manual/` run real `claude` and `agy` sessions. They are never
@@ -1008,7 +1016,7 @@ that first needs it.
 3. **The old loopback rule is left alone in this effort.** Requiring a login for the existing local
    resume and start routes is a separate, breaking change with its own issue.
 4. **An uncontained worker may still run**, marked "uncontained", with every command waiting for the
-   owner.
+   owner. **Reversed on 2026-12-30:** see the second decision below.
 
 ### Decisions the spikes reopened
 
@@ -1023,10 +1031,14 @@ Antigravity adapter. Each blocks the issue named.
    **Decided 2026-12-25 for the second part:** the owner said yes to a setting,
    `server.loopback_actions = "open" | "login"`. It defaults to `open`, so nothing changes until it
    is turned on, and `[delegate] enabled = true` requires `login`. This replaces decision 3 above.
-   The network namespace is still open.
+   **Decided 2026-12-30 for the first part:** try the network namespace, in addition to the login.
+   It is built with `pasta`, and a worker does not run without it. If the probe shows that it cannot
+   be made to work, the login alone is what remains.
 2. **Refuse to run uncontained** (blocks delegation). Decision 4 above allowed it. Recommended:
    reverse it, and make bubblewrap a requirement of delegation, because an uncontained worker's
    file access under `/tmp` never reaches the gate.
+   **Decided by the owner on 2026-12-30: refuse.** When bubblewrap is missing or cannot start,
+   vigil says so with the install command, and starts no worker. This reverses decision 4 above.
 3. **Read Antigravity's summaries database for "waiting"** (blocks only that part of the
    Antigravity adapter). It is the one on-disk signal for a terminal session that waits, and it
    was right in five of five waits. It also holds message text, and its schema is unpublished.
@@ -1084,7 +1096,8 @@ Still UNVERIFIED:
 5. The laptop's session profile resembles the desktop's. Only the desktop was measured.
 6. A person answering a worker's request at a real terminal. The spike played the owner.
 7. A network namespace with a user-mode helper keeps a worker off the host's loopback and still
-   reaches the model.
+   reaches the model. It is built (`vigil.delegate.sandbox`), and the owner runs
+   `scripts/manual/probe_sandbox.py`. That `agy` itself works in it is not known either.
 8. A worker's sign-in refreshes correctly when its sign-in files are mounted read-only.
 9. Antigravity forwards a subagent's permission requests to the ACP client.
 10. Claude Code's `sandbox request` and `worker request` waiting reasons, background sessions,

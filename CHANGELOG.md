@@ -10,6 +10,9 @@ All notable changes to this project are recorded here, in the style of
 - A Gentoo ebuild for the release, `dev-util/vigil-0.3.0` (`~amd64`), beside the live one.
 - `vigil doctor` checks each of vigil's own databases for damage, `vigil doctor --repair` backs up a damaged one and builds its indexes again, and the service's log says that a store is damaged in place of `DatabaseError` (#175).
 - A "needs you" list above the lines of the live page and at `GET /api/v1/needs-you`, on a machine and on a hub: open permission prompts and questions, turns that ended with what looks like a question, and runs that failed, timed out, or stalled, each with its reason and whether it was reported or inferred. Upgrade the hub before the machines (fleet migration 0007).
+- The sandbox for a delegated worker (`vigil.delegate.sandbox`), which nothing uses yet: bubblewrap with a harness home made for the run, an environment that starts empty, and a network without this machine's loopback. Where it cannot start, vigil will start no worker (#122).
+- `vigil doctor` says whether that sandbox starts on this machine, and how to install what it needs. While `delegate.enabled` is off, one that does not start is only a warning (#122).
+- `scripts/manual/probe_sandbox.py`, run by hand, tries to get out of the sandbox and says what it hides (#122).
 
 ### Fixed
 - Two tests of what is sent to a hub no longer fail now and then on a busy machine: they looked for the touches of a call a moment before they were stored.

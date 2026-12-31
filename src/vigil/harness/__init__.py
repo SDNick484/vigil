@@ -76,6 +76,22 @@ class Installed:
     version: str
 
 
+@dataclass(frozen=True, slots=True)
+class SignIn:
+    """What a harness needs of its home to be signed in, for a worker's sandbox, which gets these
+    files and nothing else of that home. Decision: ADR 0017."""
+
+    program: str
+    """The name of the harness's program on `PATH`."""
+    home: str
+    """The harness's home, relative to the user's home folder."""
+    files: tuple[str, ...]
+    """The files that hold the sign-in, relative to `home`. vigil never reads them."""
+    checked: str
+    """The version of the harness that worked with these files and no others. No harness documents
+    their names, so they can change with any version."""
+
+
 # Sessions, for the index.
 
 FeatureKind = Literal[

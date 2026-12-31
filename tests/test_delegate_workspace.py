@@ -273,9 +273,12 @@ def test_no_code_makes_the_confinement_of_the_tests() -> None:
     assert [path for path, text in texts.items() if "UnconfinedForTests" in text] == []
 
 
-def test_only_gitsafe_starts_a_program_and_nothing_uses_the_package_yet() -> None:
-    """But for the map, which lists a repository's files with it and can do nothing else."""
+def test_who_starts_a_program_and_who_uses_the_package() -> None:
+    """Only `gitsafe`, and `sandbox` to try whether a sandbox starts, start a program. Outside the
+    package, the map lists a repository's files with it and can do nothing else, and `vigil doctor`
+    tries the sandbox and can do nothing else."""
     package = SRC / "delegate"
+    the_doctor = SRC / "commands" / "doctor.py"
     the_map = SRC / "touches" / "repository.py"
     for path in SRC.rglob("*.py"):
         text = path.read_text()
@@ -285,8 +288,17 @@ def test_only_gitsafe_starts_a_program_and_nothing_uses_the_package_yet() -> Non
             ]
             used = set(re.findall(r"\bgitsafe\.(\w+)", text))
             assert used == {"listing", "worktrees", "GitError"}
+        elif path == the_doctor:
+            assert re.findall(r"^[ \t]*(?:from|import) .*delegate.*$", text, re.MULTILINE) == [
+                "from vigil.delegate import sandbox"
+            ]
+            used = set(re.findall(r"\bsandbox\.(\w+)", text))
+            assert used == {"check", "SandboxError", "NotContained"}
         elif package not in path.parents:
             assert "vigil.delegate" not in text, path
+        elif path.name == "sandbox.py":
+            assert re.findall(r"subprocess\.(run|Popen|call|check_\w+)\(", text) == ["run"]
+            assert "os.system" not in text
         elif path.name != "gitsafe.py":
             assert "subprocess" not in text and "os.system" not in text, path
 

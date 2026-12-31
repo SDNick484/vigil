@@ -19,8 +19,18 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
-from vigil.harness import Source
+from vigil.harness import SignIn, Source
 from vigil.harness.records import identifier, utf8
+
+SIGN_IN = SignIn(
+    program="agy",
+    home=".gemini",
+    files=(
+        "antigravity-cli/antigravity-oauth-token-unified",
+        "antigravity-cli/antigravity-oauth-token-unified-session",
+    ),
+    checked="1.6.4",
+)
 
 _GENERATED = ".system_generated"
 _TRANSCRIPT = (_GENERATED, "logs", "transcript.jsonl")

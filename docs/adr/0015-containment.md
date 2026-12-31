@@ -1,7 +1,8 @@
-# ADR 0015: vigil contains a worker itself, and approves no command for an uncontained one
+# ADR 0015: vigil contains a worker itself, and starts none that it cannot contain
 
 Status: Accepted (2026-12-23), with the design. Raised by an independent review of the design.
 Tested in spike D, which confirmed the approach and changed point 2. ADR 0017 holds the changes.
+Point 4 was reversed by the owner on 2026-12-30: vigil refuses to run a worker uncontained.
 
 ## Context
 
@@ -57,3 +58,13 @@ research machine. Unprivileged user namespaces are available there.
 - **Point 3 needs a limit.** An open network includes the machine's own loopback (ADR 0017).
 - **Point 4 is weaker than it reads.** An uncontained worker reads and writes under `/tmp` without
   raising a request. Spike D recommends refusing to run uncontained. The owner decides.
+
+## Decided on 2026-12-30
+
+- **Point 4 is reversed.** bubblewrap is a requirement of delegation. When it is missing or cannot
+  start, vigil says so, with the command that installs it, and starts no worker. There is no
+  uncontained mode, so nothing marks a run "uncontained".
+- **Point 3 has its limit.** The sandbox gets a network of its own, without the machine's loopback
+  (ADR 0017).
+- `vigil.delegate.sandbox` builds the command line, and `vigil doctor` starts a sandbox to say
+  whether containment works on a machine.
