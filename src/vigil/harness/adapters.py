@@ -3,8 +3,9 @@
 from pathlib import Path
 
 from vigil.config import Config
-from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, VersionRange
+from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, SignIn, VersionRange
 from vigil.harness.antigravity import adapter as antigravity_cli
+from vigil.harness.antigravity import files as antigravity_files
 from vigil.harness.antigravity.summaries import Summaries
 from vigil.harness.claude.adapter import VERIFIED, ClaudeCode
 
@@ -13,6 +14,12 @@ VERIFIED_VERSIONS: dict[str, VersionRange] = {
     ANTIGRAVITY: antigravity_cli.VERIFIED,
 }
 """`Harness.verified` by harness id. A hub shows runs of harnesses that it has no home of."""
+
+SIGN_INS: dict[str, SignIn] = {
+    ANTIGRAVITY: antigravity_files.SIGN_IN,
+}
+"""What a contained worker gets of its harness's home, by harness id, with the version each was
+checked against. A harness that is not here cannot be a worker."""
 
 
 def claude_code(home: Path) -> Harness:

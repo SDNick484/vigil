@@ -45,6 +45,8 @@ class Doctor:
         monkeypatch.setenv("DISPLAY", ":0")
         env.bin.install("claude", stdout=CLAUDE_OUT)
         env.bin.install("xterm")
+        env.bin.install("bwrap")
+        env.bin.install("pasta")
         # Broken on purpose, so it has format drift.
         shutil.rmtree(env.claude_home / "projects" / HANDMADE_PROJECT_DIR)
         self.port(UP)
@@ -112,6 +114,7 @@ def test_json_has_every_check_as_data(healthy: Doctor) -> None:
         "terminal",
         "port",
         "autostart",
+        "containment",
     ]
     assert all(set(c) == {"id", "status", "message", "fix"} for c in data["checks"])
     assert {c["status"] for c in data["checks"]} == {"ok"}
@@ -575,3 +578,48 @@ def test_a_store_that_cannot_be_read_is_a_problem_but_not_damage(healthy: Doctor
     fleet_path().chmod(0)
     check = healthy.checks()["store_fleet"]
     assert check.status == "problem" and "could not be checked" in check.message
+
+
+# Containment (`vigil.delegate.sandbox`).
+
+DELEGATE = '[server]\nloopback_actions = "login"\n[delegate]\nenabled = true\n'
+
+
+def test_containment_is_tried_by_starting_a_sandbox_that_runs_true(healthy: Doctor) -> None:
+    check = healthy.checks()["containment"]
+    assert check.status == "ok" and "containment works" in check.message
+    [worker], [fetch] = healthy.env.bin.calls("pasta"), healthy.env.bin.calls("bwrap")
+    assert worker.argv[-2:] == fetch.argv[-2:] == ["--", "true"]
+
+
+@pytest.mark.parametrize("name", ["bwrap", "pasta"])
+def test_containment_without_its_programs(healthy: Doctor, name: str) -> None:
+    (healthy.env.bin.directory / name).unlink()
+    check = healthy.checks()["containment"]
+    assert check.status == "warning" and "containment does not work here" in check.message
+    assert name in check.message
+    assert check.fix and "emerge --ask sys-apps/bubblewrap net-misc/passt" in check.fix
+    assert "yours is off" in check.fix
+
+
+def test_containment_that_does_not_start_is_a_problem_when_delegation_is_on(
+    healthy: Doctor,
+) -> None:
+    healthy.config(DELEGATE)
+    assert healthy.checks()["containment"].status == "ok"
+    healthy.env.bin.install("pasta", exit_code=1)
+    check = healthy.checks()["containment"]
+    assert check.status == "problem" and "could not start" in check.message
+    assert check.fix and "user namespaces" in check.fix and "yours is off" not in check.fix
+
+
+def test_a_hub_does_not_try_containment(healthy: Doctor) -> None:
+    healthy.config('mode = "hub"\n')
+    assert "containment" not in healthy.checks()
+    assert healthy.env.bin.calls("pasta") == []
+
+
+def test_containment_is_not_tried_with_a_config_that_does_not_load(healthy: Doctor) -> None:
+    healthy.config('port = "x"\n')
+    assert "not checked" in healthy.checks()["containment"].message
+    assert healthy.env.bin.calls("pasta") == []

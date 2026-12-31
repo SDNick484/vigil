@@ -2,8 +2,9 @@
 what cannot.
 
 Read-only: it looks at files, parses the recently changed transcripts for what the adapter does
-not understand, runs `claude --version` and `--help`, asks 127.0.0.1 for `/api/v1/health`, and has
-SQLite check vigil's own databases. It changes nothing. Exit status 0 when no check is a problem,
+not understand, runs `claude --version` and `--help`, asks 127.0.0.1 for `/api/v1/health`, has
+SQLite check vigil's own databases, and starts the sandbox of a delegated worker to run `true` in
+it. It changes nothing. Exit status 0 when no check is a problem,
 else 1.
 
 Only `--repair` writes: for each of vigil's databases that is damaged, a backup beside it and its
@@ -31,6 +32,7 @@ from typing import Literal
 
 from vigil import paths, setup
 from vigil.config import Config, ConfigError, load_config
+from vigil.delegate import sandbox
 from vigil.fleet.outbox import HUB
 from vigil.harness import CLAUDE_CODE, Harness
 from vigil.harness.adapters import claude_code, others
@@ -590,6 +592,27 @@ def _fleet_unsent(conn: sqlite3.Connection, now: datetime) -> Check:
     )
 
 
+def _containment(config: Config) -> list[Check]:
+    """Whether the sandbox of a delegated worker starts here. A hub runs no agent."""
+    if config.mode == "hub":
+        return []
+    try:
+        sandbox.check()
+    except sandbox.SandboxError as error:
+        reason = error.reason if isinstance(error, sandbox.NotContained) else str(error)
+        fix = error.fix if isinstance(error, sandbox.NotContained) else None
+        unused = "" if config.delegate.enabled else " Only delegation needs it, and yours is off."
+        return [
+            Check(
+                "containment",
+                "problem" if config.delegate.enabled else "warning",
+                f"containment does not work here, so vigil starts no worker: {reason}",
+                (fix or "Move them, or leave `delegate.enabled` off.") + unused,
+            )
+        ]
+    return [Check("containment", "ok", "containment works: the sandbox of a worker starts")]
+
+
 def run_checks(env: Mapping[str, str]) -> list[Check]:
     """Every check, in the order they are shown."""
     config, config_check = _config()
@@ -613,6 +636,7 @@ def run_checks(env: Mapping[str, str]) -> list[Check]:
     checks += _startup(config_home())
     checks += _fleet(settings, datetime.now(UTC)) if config is not None else []
     checks += _hub_maps(settings) if config is not None else []
+    checks += _containment(config) if config is not None else [_not_checked("containment")]
     return checks
 
 
