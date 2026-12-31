@@ -498,6 +498,8 @@ def test_the_hub_has_no_route_that_starts_or_answers_anything(hub_app: FastAPI) 
         if route.path is not None and "POST" in (route.methods or ())
     }
     assert allowed_posts < posts  # the list below is not empty by mistake
+    paths = [route.path or "" for route in iter_route_contexts(hub_app.routes)]
+    assert not [path for path in paths if "delegat" in path or "answer" in path]
     for path in posts - allowed_posts:
         with TestClient(
             hub_app,

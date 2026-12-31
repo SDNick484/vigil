@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from vigil.config import Config
-from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, SignIn, VersionRange
+from vigil.harness import ANTIGRAVITY, CLAUDE_CODE, Harness, Launcher, SignIn, VersionRange
 from vigil.harness.antigravity import adapter as antigravity_cli
 from vigil.harness.antigravity import files as antigravity_files
 from vigil.harness.antigravity.summaries import Summaries
@@ -36,6 +36,12 @@ def antigravity(home: Path, *, read_summaries: bool = False) -> Harness:
 
 def others(config: Config) -> list[Harness]:
     """The harnesses besides Claude Code, whether or not this machine has them
-    (`vigil.harness.here`). vigil only observes these."""
+    (`vigil.harness.here`). vigil only observes the sessions that the owner runs in them."""
     own = config.antigravity
     return [antigravity(own.home, read_summaries=own.read_summaries)]
+
+
+def launcher(harness: str, config: Config) -> Launcher | None:
+    """What starts `harness` as a worker, for `vigil delegate run` alone; None when nothing
+    does."""
+    return next((one.launcher() for one in others(config) if one.id == harness), None)

@@ -7,7 +7,8 @@ two states with the same time it keeps the last to arrive. Every function that w
 before it returns.
 
 A run has ended when nothing of it is later than its last end event (`ENDS`). Any other event after
-that reopens it: `ended_at` is cleared, and the time between the two is a `Gap`. A run that has
+that reopens it, but for what became of a hand-off (`vigil.fleet.events.SETTLED_HANDOFFS`):
+`ended_at` is cleared, and the time between the two is a `Gap`. A run that has
 ended has a rollup (`vigil.fleet.rollups`), which outlives its events (`vigil.fleet.retention`), and
 so has one that never got an end and was quiet for longer than events are kept. That rollup's end is
 a guess, and `ended_at` stays empty."""
@@ -22,7 +23,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from vigil.fleet import rollups
-from vigil.fleet.events import SEMCONV, Event, to_wire
+from vigil.fleet.events import SEMCONV, SETTLED_HANDOFFS, Event, to_wire
 from vigil.index.db import connect, from_db, to_db
 
 
@@ -191,6 +192,8 @@ def append(
 
 
 def _update_run(conn: sqlite3.Connection, event: Event) -> None:
+    if event.attrs.get("vigil.handoff.state") in SETTLED_HANDOFFS:
+        return
     at = to_db(event.observed_at)
     key = (event.machine, event.run)
     main = event.run == event.session
@@ -447,10 +450,11 @@ def runs_named(conn: sqlite3.Connection, machine: str, runs: Sequence[str]) -> d
 
 def live_states(conn: sqlite3.Connection, machine: str, harness: str) -> list[RunRow]:
     """The main runs of `harness` on `machine` whose last recorded state is not `idle`. A run with
-    no state event is left out."""
+    no state event is left out, and so is a worker: `vigil delegate` records all of it, and no
+    registry lists it."""
     rows = conn.execute(
         "SELECT * FROM runs WHERE machine = ? AND harness = ? AND run = session "
-        "AND state != 'idle' AND state_at != '' ORDER BY run",
+        "AND kind != 'worker' AND state != 'idle' AND state_at != '' ORDER BY run",
         (machine, harness),
     )
     return [_run_row(row) for row in rows]
@@ -479,11 +483,11 @@ def last_event_at(conn: sqlite3.Connection, machine: str, run: str) -> datetime 
 _IDLE = (
     "SELECT * FROM runs INDEXED BY runs_listed WHERE ended_at IS NULL AND state = 'idle' "
     "AND machine = ? AND harness = ? AND run = session "
-    "AND (listed OR state_source = 'registry')"
+    "AND (listed OR state_source = 'registry') AND kind != 'worker'"
 )
 _STATELESS = (
     "SELECT * FROM runs INDEXED BY runs_stateless WHERE ended_at IS NULL AND state = 'unknown' "
-    "AND machine = ? AND harness = ? AND run = session AND state_at = ''"
+    "AND machine = ? AND harness = ? AND run = session AND state_at = '' AND kind != 'worker'"
 )
 
 
@@ -558,6 +562,7 @@ _GAPS = (
     "SELECT max(ended) AS ended, reopened FROM (SELECT observed_at AS ended, ("
     "SELECT observed_at FROM events AS later WHERE later.machine = last.machine "
     f"AND later.run = last.run AND later.observed_at > last.observed_at AND NOT {_IS_END}"
+    f"AND NOT {rollups.IS_SETTLED}"
     f"AND {_IN_TIME}ORDER BY later.observed_at LIMIT 1) AS reopened "
     f"FROM events AS last INDEXED BY events_ended WHERE {_IS_END}AND machine = :machine "
     f"AND run = :run AND observed_at <= :end AND {_IN_TIME}) "

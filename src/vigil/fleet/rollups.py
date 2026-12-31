@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from vigil.fleet.events import SETTLED_HANDOFFS
 from vigil.index.db import from_db, to_db
 
 ENDS = ("session.ended", "agent.finished")
@@ -30,6 +31,12 @@ ENDS = ("session.ended", "agent.finished")
 
 IN_TIME = "(received_at IS NULL OR julianday(observed_at) <= julianday(received_at) + 1) "
 """SQL: whether an event may change its run (`vigil.fleet.store.MAX_AHEAD`)."""
+
+IS_SETTLED = (
+    "(name = 'handoff.changed' AND coalesce(json_extract(attrs, '$.\"vigil.handoff.state\"'), '') "
+    f"IN {SETTLED_HANDOFFS}) "
+)
+"""SQL: whether an event says what became of a hand-off after its run was over."""
 
 _TOKENS = {
     "gen_ai.usage.input_tokens": "input_tokens",
@@ -133,15 +140,17 @@ def _measure(
         if name in ENDS:
             ended = at
             continue
+        attrs = json.loads(row["attrs"])
+        if name == "handoff.changed":
+            found.handoff = attrs.get("vigil.handoff.state", found.handoff)
+            if found.handoff in SETTLED_HANDOFFS:
+                continue
         if ended is not None and at > ended:
             spans += _spans(changes, begin, ended, reopened=reopened)
             begin, ended, reopened, changes = at, None, True, []
-        attrs = json.loads(row["attrs"])
         found.model = attrs.get("gen_ai.response.model", found.model)
         if name == "session.state_changed":
             changes.append((at, attrs.get("vigil.state", "unknown"), row["source"]))
-        elif name == "handoff.changed":
-            found.handoff = attrs.get("vigil.handoff.state", found.handoff)
         if (since is not None and at < since) or (until is not None and at >= until):
             continue
         if name == "tool.started":

@@ -13,6 +13,7 @@ from vigil.fleet.events import (
     SEMCONV,
     Choice,
     Count,
+    Digest,
     EventError,
     Flag,
     Ident,
@@ -39,7 +40,7 @@ def test_event_id_is_stable_and_depends_on_every_part() -> None:
 def test_the_names_and_attribute_keys_of_the_design() -> None:
     assert len(EVENT_NAMES) == 16
     assert {"session.started", "usage.recorded", "adapter.drift"} <= EVENT_NAMES
-    assert len(ATTRS) == 42
+    assert len(ATTRS) == 43
     assert ATTRS["vigil.run.kind"] == Choice(frozenset({"main", "subagent", "workflow", "worker"}))
     assert ATTRS["vigil.pending_background"] == Count()
     assert ATTRS["vigil.project"] == Name()
@@ -143,11 +144,12 @@ def test_clean_attrs_keeps_only_listed_keys_with_valid_values() -> None:
         ),
         (Count(), [0, 2**53], [-1, 2**53 + 1, True, 1.0, "1"]),
         (Flag(), [True, False], [0, 1, "true"]),
+        (Digest(), ["0a" * 32], ["0A" * 32, "0a" * 31, "0a" * 32 + "\n", "g" * 64, 1]),
         (Choice(frozenset({"a"})), ["a"], ["b", 1, ["a"]]),
     ],
 )
 def test_attribute_kinds(
-    kind: Name | Ident | Model | Count | Flag | Choice, good: list[Any], bad: list[Any]
+    kind: Name | Ident | Model | Count | Flag | Choice | Digest, good: list[Any], bad: list[Any]
 ) -> None:
     assert all(kind.accepts(value) for value in good)
     assert not any(kind.accepts(value) for value in bad)

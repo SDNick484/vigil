@@ -375,7 +375,7 @@ def test_delegation_with_a_login_starts(vigil_env: VigilEnv, served: list[uvicor
         ('[server]\nloopback_actions = "closed"\n', "must be one of open, login"),
         ("[server]\nloopback_actions = true\n", "must be one of open, login"),
         ('[delegate]\nenabled = "yes"\n', "must be true or false"),
-        ("[delegate]\nmax_minutes = 5\n", "unknown config key: delegate.max_minutes"),
+        ("[delegate]\nmax_hours = 5\n", "unknown config key: delegate.max_hours"),
     ],
 )
 def test_settings_that_do_not_load(vigil_env: VigilEnv, text: str, problem: str) -> None:

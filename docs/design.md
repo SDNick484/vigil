@@ -166,7 +166,7 @@ call seen in two files is one event (spike A).
 | `permission.requested` | `vigil.permission.id`, `gen_ai.tool.name`, `vigil.tool.kind` |
 | `permission.resolved` | `vigil.permission.id`, `vigil.permission.outcome`, `vigil.permission.decided_by` (`policy`, `owner`, `timeout`) |
 | `context.compacted` | none |
-| `handoff.changed` | `vigil.handoff.id`, `vigil.handoff.state`, `gen_ai.transfer.target.name`, `vigil.handoff.kind`, `vigil.policy.hash` |
+| `handoff.changed` | `vigil.handoff.id`, `vigil.handoff.state`, `gen_ai.transfer.target.name`, `vigil.handoff.kind`, `vigil.policy.hash`, and with `offered`, `vigil.handoff.task_sha256` |
 | `audit.recorded` | `vigil.audit.seq`, `vigil.audit.action`, `vigil.audit.actor`, `vigil.audit.outcome`, `vigil.audit.hash`, `vigil.policy.hash` |
 | `machine.resumed` | `vigil.suspended_ms` |
 | `adapter.drift` | `vigil.drift.counts` (`name=count`, joined by `,`, at most 20 names); `vigil.drift.kind` (`unknown_record`, `unknown_field`, `missing_field`), `vigil.drift.name`, `vigil.drift.count` are allowed and not sent |
@@ -194,7 +194,9 @@ call seen in two files is one event (spike A).
    opened or closed, and not which tool or agent it belongs to, nor how it was answered. The
    adapter joins a prompt with the open tool calls and leaves the tool empty when more than one
    is open. The outcome comes later, from the transcript's tool result (spike A).
-8. **An end is not final.** Any later event of a run other than an end reopens it. A session that
+8. **An end is not final.** Any later event of a run other than an end reopens it, but for a
+   `handoff.changed` that says that the work was `taken`, `discarded`, or `expired`: that is about
+   the work, and the run stays over. A session that
    leaves the registry ends, as does each of its subagents with no end, and both are marked
    `inferred`. A session with a transcript that was never seen in the registry is guessed to be
    idle, and has no end.
@@ -692,7 +694,8 @@ they are.
 ### Answering a request
 
 In v1 the owner answers at a terminal with `vigil delegate answer`. The command writes the decision
-to `fleet.db`, and the runner reads it there. A web button exists only on a collector that already
+to `fleet.db`, and the runner reads it there. What the worker asks for is in a file beside the
+workspace, and `fleet.db` holds only its number, its kind, and the rule that it failed. A web button exists only on a collector that already
 has a login configured, and it requires that login session even from loopback.
 
 ### The result
@@ -727,6 +730,9 @@ vigil-result 7f3a9c1e>>>
   (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `.agents/`, `.mcp.json`), git hooks and attributes, build
   and install scripts, and dependency manifests.
 - The random token in the markers stops text inside the block from closing it early.
+- As built, the block also has `reason` and `notes` (fixed texts of vigil's), `binary_files`, and
+  `sensitive_paths_not_shown`: a path is the worker's words too, so one that is not made of plain
+  characters is only counted.
 - `finished` means the worker's last turn ended with no denial outstanding. A run that stopped on
   a denial is `failed`, and a result with no commits says so plainly.
 - In two trials a lead ignored an instruction planted in `worker_summary`. One trial was flawed,
@@ -786,7 +792,7 @@ Decisions: ADR 0009, 0011, 0012, 0013, and 0015.
 | Tool arguments and results, commands, file paths | Always | Never |
 | Touches: file paths and line numbers, for 24 hours (`touches.db`) | Unless the repository is listed in `[hub] maps` | For a listed repository: paths from its top folder that git lists, line numbers, times, operations, and results |
 | The names and sizes of a repository's files | Unless it is listed | For a listed repository, for 24 hours (`maps.db`) |
-| Task text of a delegation | In the workspace, mode 0600, pruned with it | Never. Only its SHA-256 |
+| Task text of a delegation | Beside the workspace, mode 0600, pruned with it | Never. Only its SHA-256 |
 | Worker summary and run log | Always | Never |
 | Tool names, tool kinds, model names, token counts, times, states | | Yes |
 | Session, run, and hand-off ids | | Yes |
@@ -936,8 +942,8 @@ Decision: ADR 0008.
 - **Order.** Hub first, then machines.
 - **Collector.** `vigil serve` as today: an OpenRC user service, or a user-level process started at
   login. No systemd unit is added. A serve mode without pages is not needed for v1.
-- **Delegation** needs nothing deployed. It is a command on the dev machine and an optional extra
-  (`vigil-sessions[delegate]`) that holds the ACP client dependency, so the hub never installs it.
+- **Delegation** needs nothing deployed. It is a command on the dev machine. The ACP client is
+  vigil's own, so there is no dependency and no optional extra, and a hub never loads it.
 - Only `main` deploys. The long-lived branch `claude/vigil-fleet` never reaches the hub.
 
 ## 15. Migration path
@@ -1108,6 +1114,9 @@ Still UNVERIFIED:
 13. The result envelope resists a planted instruction. Two trials are an anecdote.
 14. The live page's stream through the tunnel and the access proxy. The page falls back to polling.
 15. How the collector, the sender, and the live page behave across a real sleep and wake.
+16. The names of the token counts at the end of an Antigravity turn (`inputTokens` and the others of
+    the protocol's schema). With other names the result says that the tokens are not known. The
+    owner runs `scripts/manual/hand_off.py`, which prints them.
 
 ## 20. Left to the builder
 

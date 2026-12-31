@@ -357,7 +357,14 @@ type or a disallowed value stops vigil with an error that names it. The index is
 | `hub.maps` | `[]` | The repositories whose [map](#map) is sent to the hub, with their file names: at most 20 folders, each the top folder of one repository, such as `["~/src/example-app"]`. No wildcards. See [The map on the hub](#the-map-on-the-hub). |
 | `harness.antigravity.home` | `~/.gemini/antigravity-cli` | The folder of [Antigravity CLI](#antigravity-cli), which vigil only observes. Nothing happens while it holds no sessions. |
 | `harness.antigravity.read_summaries` | `false` | Read a copy, in memory, of Antigravity's summaries database, for the flag that says that a session [waits for you](#antigravity-cli). The database also holds titles and message text, which vigil does not ask for. |
-| `delegate.enabled` | `false` | Reserved for handing tasks to other agents, which vigil cannot do yet. `true` needs `server.loopback_actions = "login"`, or vigil does not start. Not allowed with `mode = "hub"`. |
+| `delegate.enabled` | `false` | Let a Claude Code session [hand tasks to a worker](#handing-a-task-to-a-worker). `true` needs `server.loopback_actions = "login"`, or vigil does not start. Nothing of `[delegate]` is allowed with `mode = "hub"`. |
+| `delegate.max_concurrent` | `2` | How many workers may run at once, 1 to 10. |
+| `delegate.max_minutes` | `30` | How long a worker may take, 1 to 240. The time that a request waits for you does not count. |
+| `delegate.approval_timeout_minutes` | `15` | How long a request waits for you before it is denied, 1 to 240. |
+| `delegate.allow` | `[]` | The repositories that may be worked on, as `[[delegate.allow]]` tables. No others are. |
+| `delegate.allow[].repo` | required | The top folder of the repository, an absolute path (a leading `~` is expanded). No wildcards, and each once. |
+| `delegate.allow[].harnesses` | required | Who may work on it. Only `"antigravity"` can be a worker. |
+| `delegate.allow[].commands` | `[]` | The commands a worker may run without asking you, each as its first words: `"git status"` covers `git status --short`. Plain words only. |
 | `fleet.enabled` | `false` | Collect content-free events about this machine's agents for the [live view](#live-view-experimental), and send them to the hub when `[hub]` is set. A hub collects nothing itself and ignores it. |
 
 Example:
@@ -892,7 +899,8 @@ not listed. Red on the page means an item on this list and nothing else. vigil s
 ### Antigravity CLI
 
 vigil also reads the sessions of Antigravity CLI (`agy`), and **only observes them**: it cannot
-resume, start, restart, review, or analyze one, and says so when asked. Its sessions are in the list
+resume, start, restart, review, or analyze one, and says so when asked. (An `agy` that vigil starts
+as [a worker](#handing-a-task-to-a-worker) is another matter, and is not among them.) Its sessions are in the list
 with Claude Code's, marked `antigravity`, and on the live page when the live view is on. There is
 nothing to turn on. A machine without Antigravity pays for one look a minute for its folder. If yours
 is not `~/.gemini/antigravity-cli`, set it:
@@ -1228,7 +1236,8 @@ To log every browser out, delete `$XDG_DATA_HOME/vigil/session.key` and restart 
 
 vigil keeps a record of what it did on this machine: every Resume, Restart with Remote Control,
 Start, Review, Apply, and Always use, from the web and from `vigil resume` and `vigil review`. The
-record is a table in `$XDG_DATA_HOME/vigil/fleet.db`, which the first such action creates, with the
+record also has every step of [handing a task to a worker](#handing-a-task-to-a-worker). It
+is a table in `$XDG_DATA_HOME/vigil/fleet.db`, which the first such action creates, with the
 [live view](#live-view-experimental) on or off. vigil never changes or deletes a row. A row holds:
 
 | | |
@@ -1236,7 +1245,7 @@ record is a table in `$XDG_DATA_HOME/vigil/fleet.db`, which the first such actio
 | When, and what | The time and the action. |
 | Who asked | `loopback` (this machine), `cli` (a command), the token's `name` (`server.token_file` for the token in that file), `login` (a browser that [logged in on this machine](#a-login-on-this-machine), or any browser when there is more than one `full` token), or the email or client ID that Cloudflare Access vouches for. Never a token. |
 | On what | The session's id, the review and the suggestion, or the project folder's name. Never a path, and nothing at all about a prompt. |
-| Under which settings | A SHA-256 of `[resume]` and `[review]`, which changes when they do. |
+| Under which settings | A SHA-256 of `[resume]` and `[review]`, which changes when they do. For a step of a delegation, one of `[delegate]`. |
 | The outcome | `allowed`, `joined` (the session was running, and its link was given), or `refused`. An action that was allowed and then went wrong has a second row, `failed`. |
 | The chain | The hash of the row before it, and its own. |
 
@@ -1268,11 +1277,79 @@ last hash. On the hub, in vigil's data folder, this prints the newest ones it ha
     sqlite3 -readonly fleet.db "SELECT observed_at, attrs FROM events
         WHERE name = 'audit.recorded' AND machine = 'laptop' ORDER BY seq DESC LIMIT 5"
 
+## Handing a task to a worker
+
+A Claude Code session, the lead, can hand a bounded task to another agent, the worker, and review
+what it did. The worker is [Antigravity CLI](#antigravity-cli) (`agy`), signed in on this machine.
+It is off by default. **No real hand-off has been made with this version yet**: the tests use a
+stand-in for `agy`. To turn it on, install what the
+[sandbox](#containment-of-a-delegated-worker) needs, and add this to the config:
+
+    [server]
+    loopback_actions = "login"
+
+    [delegate]
+    enabled = true
+
+    [[delegate.allow]]
+    repo = "~/src/example"
+    harnesses = ["antigravity"]
+    commands = ["ls", "git status", "git diff", "git add", "git commit", "pytest"]
+
+Then tell the lead about these commands, in its `CLAUDE.md` for example:
+
+| Command | What it does |
+| --- | --- |
+| `vigil delegate run --kind tests < task.md` | Hands over the task on standard input (or in `--file`), waits, and prints the result. The lead should run it in the background: Claude Code wakes it when the command ends. `--kind` is `tests`, `refactor`, `docs`, `review`, `research`, or `other`. |
+| `vigil delegate status [ID]` | Lists the hand-offs, or shows one. |
+| `vigil delegate take ID` | Makes the branch `delegate/ID` from the work. It merges, pushes, and checks out nothing. |
+| `vigil delegate discard ID` | Deletes the work. |
+| `vigil delegate answer ID REQUEST` | For you, at a terminal: shows what the worker asks for, and lets you allow or deny it, once. |
+| `vigil delegate policy` | Prints what the config allows, and the hash of it. |
+
+**What happens.** The worker gets a fresh copy of the repository at `HEAD` (or `--revision`),
+without uncommitted changes. When it is done, vigil fetches its commits into the hidden ref
+`refs/vigil/delegations/ID` and measures them there. The result is a marked block with what vigil
+measured, and with one text by the worker, `worker_summary`. Whether tests pass is the worker's
+claim until somebody runs them. Work that is neither taken nor discarded is deleted after 14 days.
+The exit status is 0 for a finished run, 1 for one that failed, timed out, or was cancelled, and 2
+when vigil refused to start one.
+
+**What the worker may do.** It reads and edits its copy without asking. A command on the list runs
+without asking, when it is one plain command: one with shell syntax, even inside quotes, is never on
+the list. Everything else waits for you: `vigil delegate run` says so, and with the
+[live view](#live-view-experimental) on it is under [what needs you](#what-needs-you). A request
+that vigil does not understand is refused. After a denial the worker is asked to go on without it,
+at most three times.
+
+**What is kept.** The task, the log, and the result stay in vigil's data folder on this machine, in
+files that only you can read, and are deleted with the work. Every step is in the
+[audit log](#audit-log), with the hash of the policy. With the live view on, the worker is a line
+under the lead's, and a hub gets the events of it: names, ids, counts, times, and the SHA-256 of the
+task. It never gets the task, its title, the summary, or a request. Upgrade the hub first: one that
+is older drops the event that holds the hash.
+
+**Where there is no boundary.** vigil limits a worker, and not everybody else:
+
+- **Anything that runs as you can do what vigil can.** It can edit the policy, run `agy` itself, and
+  write to vigil's records. The hash of the policy and the hub's copy of the audit log make that
+  visible, and do not prevent it.
+- **The list of commands is no boundary.** A worker that may run your tests can run any code, because
+  it can write a test. The sandbox is what limits it, and is as strong as bubblewrap and the kernel.
+- **A worker has its sign-in files and the network.** It can read the first, and send what it can
+  read to anyone, your repository included. It reaches your local network, and services on this
+  machine that listen on every address.
+- **The lead is not confined.** What it does with a result is up to Claude Code's permissions and
+  your review. The result says that it is no message from you, and a lead can still fall for it.
+- **That `answer` needs a terminal is a speed bump.** A determined program can fake one.
+- **The hub and its access proxy can read all that the hub holds.** That is why events hold no text.
+
+A hub does none of this: every one of these commands is refused there.
+
 ## Containment of a delegated worker
 
-vigil cannot hand a task to another agent yet. What is there is the sandbox that such a worker will
-run in, because a worker that may run your tests can run any code. vigil will start no worker on a
-machine where the sandbox does not start: there is no mode without it.
+A worker that may run your tests can run any code, so a worker runs in a sandbox. vigil starts none
+on a machine where the sandbox does not start: there is no mode without it.
 
 It needs [bubblewrap](https://github.com/containers/bubblewrap) 0.10 or later,
 [passt](https://passt.top/) (for its program `pasta`), and a kernel that allows unprivileged user

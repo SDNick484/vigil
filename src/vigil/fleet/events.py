@@ -41,6 +41,10 @@ EVENT_NAMES = frozenset(
 
 type AttrValue = str | int | bool
 
+SETTLED_HANDOFFS = ("taken", "discarded", "expired")
+"""The states of a hand-off that say what became of the work, some time after its run ended. They
+are no part of the run: such an event neither reopens it nor moves its times."""
+
 _MAX_STRING = 200
 """The longest string `parse_event` takes in any field."""
 _MAX_COUNT = 2**53
@@ -49,6 +53,7 @@ _NAME = re.compile(r"[a-z]+(\.[a-z_]+)+")
 _ID = re.compile(r"[0-9a-f]{32}")
 _IDENT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 _MODEL = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:@\[\]-]*(/[A-Za-z0-9_.:@\[\]-]+)?")
+_DIGEST = re.compile(r"[0-9a-f]{64}")
 _DIGITS = re.compile(r"[0-9]{1,16}")
 VERSION = re.compile(r"[0-9A-Za-z][0-9A-Za-z.+_-]{0,39}")
 """What a `harness_version` may be."""
@@ -170,7 +175,15 @@ class Choice:
         return isinstance(value, str) and value in self.values
 
 
-type AttrKind = Name | Ident | Model | Count | Counts | Flag | Choice
+@dataclass(frozen=True, slots=True)
+class Digest:
+    """A SHA-256, as 64 lowercase hexadecimal digits."""
+
+    def accepts(self, value: object) -> bool:
+        return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
+
+
+type AttrKind = Name | Ident | Model | Count | Counts | Flag | Choice | Digest
 
 
 def _choice(*values: str) -> Choice:
@@ -220,6 +233,7 @@ ATTRS: Mapping[str, AttrKind] = {
     ),
     "gen_ai.transfer.target.name": Ident(),
     "vigil.handoff.kind": Name(),
+    "vigil.handoff.task_sha256": Digest(),
     "vigil.policy.hash": Ident(),
     "vigil.audit.action": Name(),
     "vigil.audit.actor": Name(),
