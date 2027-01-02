@@ -48,6 +48,7 @@ from vigil.web import (
     maps,
     pages,
     review,
+    scorecard,
     start_pages,
     watcher,
 )
@@ -69,6 +70,7 @@ ROUTERS: list[APIRouter] = [
     healthz.router,
     fleet.router,
     maps.router,
+    scorecard.router,
 ]
 
 FLEET_CHANGES_KEPT = 4096

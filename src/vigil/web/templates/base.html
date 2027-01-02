@@ -16,6 +16,7 @@
       {% if request.app.state.vigil.config.mode != "hub" %}<a href="/usage">Usage</a>{% endif %}
       <a href="/live">Live</a>
       <a href="/map">Map</a>
+      <a href="/scorecard">Scorecard</a>
       {# Add a nav link by appending one line here. #}
       {% if request.scope.get("vigil.access") == "cookie" %}<form method="post" action="/logout"><button type="submit">Log out</button></form>{% endif %}
       {% if request.scope.get("vigil.login") %}<a href="/login">Log in</a>{% endif %}

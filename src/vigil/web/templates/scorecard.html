@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+{# Not an extension of base.html: that one has inline script, which this page's policy refuses. #}
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scorecard - vigil</title>
+  <link rel="stylesheet" href="/static/vigil.css">
+  <link rel="stylesheet" href="/static/fleet/live.css">
+  <link rel="stylesheet" href="/static/fleet/scorecard.css">
+</head>
+<body class="live scorecard">
+  <header>
+    <a class="brand" href="/">vigil</a>
+    <nav>
+      <a href="/">Sessions</a>
+      {% if request.app.state.vigil.config.mode != "hub" %}<a href="/usage">Usage</a>{% endif %}
+      <a href="/live">Live</a>
+      <a href="/map">Map</a>
+      <a href="/scorecard" aria-current="page">Scorecard</a>
+    </nav>
+  </header>
+  <main>
+    <h1>Handed-off work, last {{ days }} day{{ "s" if days != 1 }}</h1>
+    {% if not kept %}
+    <p class="say">This vigil keeps no events, so it has no scorecard: that needs the live view (<code>[fleet] enabled = true</code>).</p>
+    {% else %}
+    <nav class="windows" aria-label="Time">
+      {% for choice in choices %}<a href="/scorecard?days={{ choice }}"{% if choice == days %} aria-current="true"{% endif %}>{{ choice }} days</a>{% endfor %}
+    </nav>
+    {% if not rows %}
+    <p class="say">No handed-off work finished that started in the last {{ days }} day{{ "s" if days != 1 }}.</p>
+    {% endif %}
+    <div class="board">
+      <table>
+        <caption class="unseen">Hand-offs per harness, kind of task, and model</caption>
+        <thead>
+          <tr>
+            <th scope="col">Harness and task</th><th scope="col">Runs</th><th scope="col">Taken</th>
+            <th scope="col">Discarded</th><th scope="col">Expired</th><th scope="col">Failed</th>
+            <th scope="col">Open</th><th scope="col">Median time</th><th scope="col">Total time</th>
+            <th scope="col">Tokens in</th><th scope="col">Tokens out</th><th scope="col">Denied</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr>
+            <th scope="row"><span class="kind">{{ row.kind }}</span> <span class="who">{{ row.harness }}, model {{ row.model }}</span></th>
+            <td data-label="Runs">{{ row.runs }}</td>
+            {% for one in row.outcomes %}
+            <td data-label="{{ one.name|capitalize }}"{% if not one.count %} class="none"{% endif %}>{{ one.count }}{% if one.share %} <small>{{ one.share }}</small>{% endif %}</td>
+            {% endfor %}
+            <td data-label="Median time">{{ row.median }}{% if row.untimed %} <small>{{ row.untimed }}</small>{% endif %}</td>
+            <td data-label="Total time">{{ row.total }}</td>
+            <td data-label="Tokens in">{{ row.input }}{% if row.cached %} <small>and {{ row.cached }} cached</small>{% endif %}{% if row.untold %} <small>{{ row.untold }}</small>{% endif %}</td>
+            <td data-label="Tokens out">{{ row.output }}</td>
+            <td data-label="Denied">{{ row.denied }}{% if row.uncounted %} <small>{{ row.uncounted }}</small>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <ul class="notes">
+      <li>Taken is what you or the lead declared with <code>vigil delegate take</code>. Failed did not finish and was not taken. Open has no decision yet.</li>
+      <li>Only finished runs are counted. A row has percentages from {{ percent_from }} runs on.</li>
+    </ul>
+    {% endif %}
+  </main>
+</body>
+</html>

@@ -147,6 +147,9 @@ def test_a_run_gets_a_rollup_when_it_ends(fleet_db: sqlite3.Connection) -> None:
         "handoff": "taken",
         "states": {"running": 180.0, "requires_action": 120.0},
         "guessed": 0,
+        "handoff_kind": None,
+        "handoff_result": None,
+        "denied": 0,
     }
 
 

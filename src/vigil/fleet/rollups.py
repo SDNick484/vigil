@@ -1,5 +1,6 @@
-"""The rollup of a finished run: when it started and ended, its tool calls per kind, its tokens, the
-outcome of its hand-off, and its seconds per state. It stays when the run's events expire
+"""The rollup of a finished run: when it started and ended, its tool calls per kind, its tokens, its
+requests that were denied, the kind, result, and outcome of its hand-off, and its seconds per state.
+It stays when the run's events expire
 (`vigil.fleet.retention`).
 
 `vigil.fleet.store.append` writes a rollup when a run ends, and again whenever an ended run gets
@@ -70,22 +71,39 @@ class _Totals:
     tools: Counter[str] = field(default_factory=Counter)
     tokens: Counter[str] = field(default_factory=Counter)
     states: dict[str, float] = field(default_factory=dict)
+    denied: int = 0
+    """Requests that were answered with a denial."""
 
     @classmethod
     def load(cls, text: str | None) -> _Totals:
         data: dict[str, Any] = json.loads(text) if text else {}
         return cls(
-            Counter(data.get("tools", {})), Counter(data.get("tokens", {})), data.get("states", {})
+            Counter(data.get("tools", {})),
+            Counter(data.get("tokens", {})),
+            data.get("states", {}),
+            data.get("denied", 0),
         )
 
     def dump(self) -> str:
-        return json.dumps({"tools": self.tools, "tokens": self.tokens, "states": self.states})
+        return json.dumps(
+            {
+                "tools": self.tools,
+                "tokens": self.tokens,
+                "states": self.states,
+                "denied": self.denied,
+            }
+        )
 
     def plus(self, other: _Totals) -> _Totals:
         states = dict(self.states)
         for state, seconds in other.states.items():
             states[state] = round(states.get(state, 0.0) + seconds, 3)
-        return _Totals(self.tools + other.tools, self.tokens + other.tokens, states)
+        return _Totals(
+            self.tools + other.tools,
+            self.tokens + other.tokens,
+            states,
+            self.denied + other.denied,
+        )
 
 
 @dataclass(slots=True)
@@ -93,6 +111,9 @@ class _Measured:
     totals: _Totals
     model: str | None = None
     handoff: str | None = None
+    handoff_kind: str | None = None
+    handoff_result: str | None = None
+    """The last state of the hand-off before anything was said of what became of the work."""
 
 
 type _Change = tuple[datetime, str, str]
@@ -122,7 +143,8 @@ def _measure(
     until: datetime | None,
 ) -> _Measured:
     """What the stored events of a `run` (its row in `runs`) that ended at `end` say: the totals of
-    the time from `since` up to and without `until`, and the model and hand-off of the whole run."""
+    the time from `since` up to and without `until`, and the model and hand-off of the whole run.
+    Hand-off events never expire, so those are read from all of them."""
     found = _Measured(_Totals(), model=run["model"])
     totals = found.totals
     spans: list[tuple[datetime, datetime, str]] = []
@@ -143,8 +165,10 @@ def _measure(
         attrs = json.loads(row["attrs"])
         if name == "handoff.changed":
             found.handoff = attrs.get("vigil.handoff.state", found.handoff)
+            found.handoff_kind = attrs.get("vigil.handoff.kind", found.handoff_kind)
             if found.handoff in SETTLED_HANDOFFS:
                 continue
+            found.handoff_result = found.handoff
         if ended is not None and at > ended:
             spans += _spans(changes, begin, ended, reopened=reopened)
             begin, ended, reopened, changes = at, None, True, []
@@ -158,6 +182,8 @@ def _measure(
         elif name == "usage.recorded":
             for key, column in _TOKENS.items():
                 totals.tokens[column] += attrs.get(key, 0)
+        elif name == "permission.resolved":
+            totals.denied += attrs.get("vigil.permission.outcome") == "denied"
     spans += _spans(changes, begin, datetime.fromisoformat(end), reopened=reopened)
     for first, last, state in spans:
         first = first if since is None else max(first, since)
@@ -192,17 +218,23 @@ def refresh(conn: sqlite3.Connection, machine: str, run: str, *, guess: bool = F
     found = _measure(conn, row, end, folded_to, None)
     totals = _Totals.load(None if old is None else old["folded"]).plus(found.totals)
     model = found.model or (None if old is None else old["model"])
+    # Not known of a run whose detail was deleted by a vigil that did not count them.
+    unknown = old is not None and old["folded_to"] is not None and old["denied"] is None
+    denied = None if unknown else totals.denied
     conn.execute(
         "INSERT INTO rollups (machine, run, harness, model, started_at, ended_at, tools, "
         "input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, handoff, states, "
-        "guessed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "guessed, handoff_kind, handoff_result, denied) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT (machine, run) DO UPDATE SET "
         "harness = excluded.harness, model = excluded.model, started_at = excluded.started_at, "
         "ended_at = excluded.ended_at, tools = excluded.tools, "
         "input_tokens = excluded.input_tokens, output_tokens = excluded.output_tokens, "
         "cache_read_tokens = excluded.cache_read_tokens, "
         "cache_write_tokens = excluded.cache_write_tokens, handoff = excluded.handoff, "
-        "states = excluded.states, guessed = excluded.guessed",
+        "states = excluded.states, guessed = excluded.guessed, "
+        "handoff_kind = excluded.handoff_kind, handoff_result = excluded.handoff_result, "
+        "denied = excluded.denied",
         (
             machine,
             run,
@@ -215,6 +247,9 @@ def refresh(conn: sqlite3.Connection, machine: str, run: str, *, guess: bool = F
             found.handoff,
             json.dumps(totals.states),
             guessed,
+            found.handoff_kind,
+            found.handoff_result,
+            denied,
         ),
     )
 

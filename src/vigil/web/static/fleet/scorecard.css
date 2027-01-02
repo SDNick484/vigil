@@ -1,0 +1,55 @@
+/* The scorecard, on the live page's panel (live.css): a table, and a card per row on a phone. */
+.scorecard .say { max-width: 40em; font-size: 16px; }
+.windows { display: flex; flex-wrap: wrap; gap: 8px; }
+.windows a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 2px 14px;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--ink);
+  border-radius: 3px;
+  text-decoration: none;
+}
+.windows a[aria-current] { background: var(--ink); color: var(--panel); }
+
+.board {
+  background: var(--panel);
+  border: 2px solid var(--ink);
+  border-radius: 4px;
+  overflow-x: auto;
+}
+.board table { font-variant-numeric: tabular-nums; }
+.board th, .board td { padding: 10px 10px; border-bottom: 1px solid var(--seam); text-align: right; }
+.board thead th { color: var(--quiet); border-bottom: 1px solid var(--ink); font-size: 12px; font-weight: 400; text-transform: none; vertical-align: bottom; }
+.board tbody th { color: var(--ink); font-size: 14px; font-weight: 400; text-transform: none; }
+.board th:first-child { text-align: left; }
+.board tbody tr:last-child > * { border-bottom: 0; }
+.board .kind { display: block; font-size: 16px; overflow-wrap: anywhere; }
+.board .who { display: block; color: var(--quiet); font-size: 12px; overflow-wrap: anywhere; }
+.board small { display: block; color: var(--quiet); font-size: 12px; }
+.board td.none { color: var(--quiet); }
+
+.notes { margin: 0; padding: 0; list-style: none; color: var(--quiet); font-size: 12px; }
+.notes li + li { margin-top: 4px; }
+
+@media (max-width: 960px) {
+  .board { background: none; border: 0; overflow: visible; }
+  .board table, .board tbody, .board tr, .board th, .board td { display: block; }
+  .board thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .board tr {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px 8px;
+    padding: 12px 14px;
+    background: var(--panel);
+    border: 2px solid var(--ink);
+    border-radius: 4px;
+  }
+  .board tr + tr { margin-top: 10px; }
+  .board th, .board td, .board tbody tr:last-child > * { padding: 0; border: 0; text-align: left; overflow-wrap: anywhere; }
+  .board tbody th { grid-column: 1 / -1; padding-bottom: 8px; border-bottom: 1px solid var(--seam); }
+  .board td::before { content: attr(data-label); display: block; color: var(--quiet); font-size: 11px; }
+  .board tbody:empty { display: none; }
+}

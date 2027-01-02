@@ -415,6 +415,7 @@ reference is at `/docs` while the service runs.
 | `GET /api/v1/map` | One repository as the [map](#map) draws it, on a grid of `cols` (1 to 400) by `rows` (1 to 200) cells, both required, with what agents did in the last `minutes` (1 to 1440, default 180). `repo` is an `id` from `repositories`; without it, the repository used last. Returns `repositories` (`id`, `name`, `at`), `repo`, `listed` (whether git could list its files), `layout` (the name of this set of tiles), `tiles` and `headers` (null when `have` is that name), `changed` (the numbers of the tiles of files that are not committed), `files` (`path`, `tile`, `start` and `end` in a folder's tile, `total` lines, `ranges` of lines per operation, `whole`: the operations whose lines are not known, `agents`, `failed`, `changed`, `last`), `runs` (the agents, each with its `last` use), `harnesses` (`lines`, `paths`, or `none`), `elsewhere` (how many files used in the last day are in no repository; not on a hub), `now`, `minutes`, and `cursor`. 404 when touches are not kept. Needs `observe` or `full`: it holds file paths. On a hub it is about what machines share: each of `repositories` has its `machine`, and `sent` (`machine`, `at`, `silent`) says when the machine of `repo` last sent map data, and whether it is out of contact. |
 | `GET /api/v1/map/stream` | On a hub: `GET /api/v1/stream`, for the map data that machines send. |
 | `GET /api/v1/map/cursor` | On a hub: `{"cursor": <number>}`, which changes with every message of map data. |
+| `GET /api/v1/scorecard` | The [scorecard](#scorecard): the finished hand-offs that started from `from` up to and without `to` (times with a zone, such as `2026-01-31T18:00:00Z`; `to` defaults to now, and `from` to 30 days before `to`). Returns `from`, `to`, and `rows`, one per `harness`, `model`, and `kind` of task (`model` and `kind` are null when not known): `runs`; `outcomes` (`taken`, `discarded`, `expired`, `failed`, `open`, which add up to `runs`); `wall_seconds` (`median`, `total`); `tokens` (`input`, `output`, `cache_read`, `cache_write`); and `denied_requests` (`count`). The last three each say in `runs` how many of the row's runs they are about, and their values are null when that is none. 404 when `fleet.enabled` is off, except on a hub, 422 when `from` is after `to`. |
 | `GET /api/v1/fleet/cursor` | `{"cursor": <int>}`: the number of the newest event stored. When it changes, so have the lanes. 404 as above. |
 | `GET /api/v1/stream` | Server-sent events: `{"cursor": <int>}` each time there is something new after `Last-Event-ID` (or the `after` parameter), and a comment every 15 seconds of silence. 404 as above. |
 
@@ -1363,6 +1364,29 @@ is older drops the event that holds the hash.
 - **The hub and its access proxy can read all that the hub holds.** That is why events hold no text.
 
 A hub does none of this: every one of these commands is refused there.
+
+### Scorecard
+
+`/scorecard` answers whether handing work off is worth it: a table with a row for each harness,
+model, and kind of task (`--kind`), over the last 30 days (or 7, 90, or 365), and the same rows at
+`GET /api/v1/scorecard` (see the [API](#api)). An `observe` credential may read both.
+
+Each finished run that was handed off is in one column:
+
+- **Taken:** you or the lead ran `vigil delegate take`, whatever the run did.
+- **Failed:** it did not finish (it failed, timed out, or was cancelled), and was not taken.
+- **Discarded** or **expired:** it finished, and the work was thrown away or left for 14 days.
+- **Open:** it finished, and nothing is decided yet.
+
+"Taken" is what was declared. vigil does not check whether the commits reached the default branch.
+A row also has the median and total time from start to end (with the time a request waited for
+you), tokens in and out, and the requests that were denied. It shows counts, and percentages too
+from 10 runs on. What vigil does not know is shown as `unknown`, not as zero: tokens of a worker
+that reported none, and the model, which no worker reports today. There is no cost in money.
+
+The page is made from the summaries that outlive a run's events, so it needs the
+[live view](#live-view-experimental) on (`fleet.enabled`), which is also what records a hand-off. A
+hub shows the hand-offs of all its machines, from what they sent.
 
 ## Containment of a delegated worker
 

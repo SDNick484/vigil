@@ -7,6 +7,7 @@ All notable changes to this project are recorded here, in the style of
 ## [Unreleased]
 
 ### Added
+- A scorecard of handed-off work, at `/scorecard` and `GET /api/v1/scorecard`: per harness, model, and kind of task, the runs, their median and total time, tokens, denied requests, and what became of them. A hub answers from its own rollups; upgrade it for its own page (fleet migration 0009) (#124).
 - A Gentoo ebuild for the release, `dev-util/vigil-0.3.0` (`~amd64`), beside the live one.
 - The live page has its look, a signal panel: finished subagents fold into a numbered loop over their parent's line, a machine's sleep is a gap, a worker's line is two rails, and what needs you is a card, first on a phone. `GET /api/v1/lanes` has `folds` and `sleeps`, with sessions that are over last and the newest subagent first. CI runs the page's script in node (#118).
 - `vigil doctor` checks each of vigil's own databases for damage, `vigil doctor --repair` backs up a damaged one and builds its indexes again, and the service's log says that a store is damaged in place of `DatabaseError` (#175).
