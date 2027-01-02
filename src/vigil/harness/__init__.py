@@ -79,8 +79,8 @@ class Installed:
 
 @dataclass(frozen=True, slots=True)
 class SignIn:
-    """What a harness needs of its home to be signed in, for a worker's sandbox, which gets these
-    files and nothing else of that home. Decision: ADR 0017."""
+    """What a harness needs to be signed in, for a worker's sandbox, which gets these files and
+    nothing else of the harness's home. Decision: ADR 0017."""
 
     program: str
     """The name of the harness's program on `PATH`."""
@@ -91,6 +91,11 @@ class SignIn:
     checked: str
     """The version of the harness that worked with these files and no others. No harness documents
     their names, so they can change with any version."""
+    also: tuple[str, ...] = ()
+    """Files beside them, relative to `home`, that the harness looks for and that hold no sign-in:
+    with these alone it is not signed in."""
+    environment: tuple[tuple[str, str], ...] = ()
+    """What the harness must find in its environment to read `files`. Never a secret."""
 
 
 # Sessions, for the index.

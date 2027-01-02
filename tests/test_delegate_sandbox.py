@@ -209,6 +209,30 @@ def test_one_of_the_sign_in_files_is_enough_and_none_is_refused(world: World) ->
         world.command("acp")
 
 
+def test_a_file_that_holds_no_sign_in_is_mounted_beside_one_and_does_not_count_as_one(
+    world: World,
+) -> None:
+    sign_in = SIGN_INS[ANTIGRAVITY]
+    (marker,) = (world.home / ".gemini" / name for name in sign_in.also)
+    assert str(marker) not in world.command("acp")
+    marker.touch()
+    assert ("--ro-bind", str(marker), str(marker)) in mounts(bwrap_part(world.command("acp")))
+    for name in sign_in.files:
+        (world.home / ".gemini" / name).unlink()
+    with pytest.raises(SandboxError, match="`agy` is not signed in"):
+        world.command("acp")
+
+
+def test_a_worker_gets_the_address_of_no_session_bus_and_never_the_owners(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus")
+    command = world.command("acp")
+    address = environment(bwrap_part(command))["DBUS_SESSION_BUS_ADDRESS"]
+    assert address == "unix:path=/nonexistent/bus"
+    assert not any("/run/user" in part for part in command)
+
+
 def test_names_are_asked_of_pasta(world: World) -> None:
     found = [mount for mount in mounts(bwrap_part(world.command("acp"))) if "resolv" in mount[1]]
     if not os.path.lexists("/etc/resolv.conf"):
@@ -250,6 +274,7 @@ def test_the_environment_of_a_worker(world: World, monkeypatch: pytest.MonkeyPat
     assert options.index("--clearenv") < options.index("--setenv")
     assert environment(options) == {
         **sandbox.SET,
+        **dict(SIGN_INS[ANTIGRAVITY].environment),
         "LANG": "en_US.UTF-8",
         "HOME": str(world.home),
     }

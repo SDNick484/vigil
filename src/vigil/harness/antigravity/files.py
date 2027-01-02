@@ -30,6 +30,11 @@ SIGN_IN = SignIn(
         "antigravity-cli/antigravity-oauth-token-unified-session",
     ),
     checked="1.6.4",
+    # Versions 1.6.1 and 1.6.7 loaded the sign-in file only with both of these. The first is an
+    # empty file. The second is the address of a session bus that is not there: without an address
+    # `agy` passes the file over, and with this one it finds no keyring and reads the file.
+    also=("antigravity-unified-session",),
+    environment=(("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus"),),
 )
 
 _GENERATED = ".system_generated"
