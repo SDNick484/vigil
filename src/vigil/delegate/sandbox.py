@@ -15,7 +15,8 @@ A worker's sandbox is bubblewrap (`bwrap`) inside pasta (from `passt`):
   into it, read-only (`vigil.harness.adapters.SIGN_INS`).
 - **Environment.** `env -i` starts the whole chain, so that no program in it ever holds the caller's
   environment. `bwrap --clearenv` alone does not do that: bubblewrap's own process in the sandbox
-  keeps the environment that it was started with where `/proc/1/environ` shows it.
+  keeps the environment that it was started with where `/proc/1/environ` shows it. There is no
+  session bus: a harness that wants the address of one gets one that leads nowhere.
 - **Network.** pasta gives the sandbox a network of its own, in which `127.0.0.1` is the sandbox's.
   Left to itself pasta connects the two loopbacks, by port and through the gateway's address, and
   every option in `_PASTA` that says `none` turns one of those ways off. The internet stays
@@ -188,9 +189,8 @@ def contain(
         mounts += _harness_home(sign_in, home, private_home)
     if program is not None:
         mounts += _program(program)
-    environment = [
-        part for name, value in _environment(home).items() for part in ("--setenv", name, value)
-    ]
+    variables = _environment(home) | dict(sign_in.environment if sign_in is not None else ())
+    environment = [part for name, value in variables.items() for part in ("--setenv", name, value)]
     return [
         *(_ENV, "-i"),
         *(tools.pasta, *_PASTA, "--"),
@@ -359,8 +359,9 @@ def _harness_home(sign_in: SignIn, home: Path, private_home: Path) -> list[str]:
             f"`{sign_in.program}` is not signed in, or keeps its sign-in elsewhere than version "
             f"{sign_in.checked} did: none of its sign-in files is in ~/{sign_in.home}"
         )
+    also = [owners / name for name in sign_in.also if (owners / name).is_file()]
     parts = ["--bind", str(private_home), str(owners)]
-    for file in files:
+    for file in (*files, *also):
         parts += ["--ro-bind", str(file), str(file)]
     return parts
 
