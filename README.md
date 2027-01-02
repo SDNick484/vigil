@@ -1355,6 +1355,9 @@ is older drops the event that holds the hash.
   visible, and do not prevent it.
 - **The list of commands is no boundary.** A worker that may run your tests can run any code, because
   it can write a test. The sandbox is what limits it, and is as strong as bubblewrap and the kernel.
+- **A sign-in in the desktop's keyring does not reach a worker.** It gets `agy`'s sign-in files, and
+  no session bus. Version 1.6.4 worked that way. Version 1.6.1 was seen to refuse its own sign-in
+  file without the bus, and a run then fails with `not-signed-in`.
 - **A worker has its sign-in files and the network.** It can read the first, and send what it can
   read to anyone, your repository included. It reaches your local network, and services on this
   machine that listen on every address.

@@ -593,6 +593,12 @@ def _run_of(pid: int, start: int | None, boot: str | None) -> Any:
         ("hello()\nprompt()\ncommit()\n", "worker-ended"),
         ('send(id=read()["id"], result={"protocolVersion": 2})\nread()\n', "protocol"),
         ('send(id=read()["id"], error={"code": 1, "message": "no"})\nread()\n', "protocol"),
+        (
+            'send(id=read()["id"], result={"protocolVersion": 1})\n'
+            'send(id=read()["id"], error={"code": -32000, "message": "Authentication required"})\n'
+            "read()\n",
+            "not-signed-in",
+        ),
         ("hello()\nprompt()\nend('max_tokens')\n", "stopped"),
         ("print('x' * 2000, flush=True)\nread()\n", "worker-ended"),
     ],

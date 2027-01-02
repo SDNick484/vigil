@@ -21,6 +21,8 @@ REASONS: Mapping[str, str] = {
     "denied": "The worker's last turn ended because a request of its was denied.",
     "stopped": "The worker stopped before it was done.",
     "protocol": "The worker answered in a way that vigil does not understand.",
+    "not-signed-in": "The worker's program says that it is not signed in. It gets its sign-in "
+    "files and no session bus, so a sign-in in the desktop's keyring does not reach it.",
     "worker-ended": "The worker's program ended by itself.",
     "too-many-requests": "The worker asked for permission more often than vigil answers.",
     "time": "The worker reached the time limit.",

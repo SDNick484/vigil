@@ -43,6 +43,8 @@ MAX_REQUESTS = 1000
 MAX_TOOL_CALLS = 5000
 """How many tool calls of one run become events."""
 MINUTE = 60.0
+AUTH_REQUIRED = -32000
+"""The Agent Client Protocol's error code for a program that is not signed in."""
 POLL = 0.2
 """Seconds between two looks at the clock, the owner's answers, and whether to stop."""
 
@@ -440,6 +442,9 @@ class _Handoff:
                 self._handle(message)
             elif message.get("id") == self._calls:
                 found = message.get("result")
+                error = message.get("error")
+                if isinstance(error, dict) and error.get("code") == AUTH_REQUIRED:
+                    raise _Stop("failed", "not-signed-in")
                 if not isinstance(found, dict):
                     raise _Stop("failed", "protocol")
                 return found
